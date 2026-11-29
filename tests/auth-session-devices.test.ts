@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { LoginSchema } from "@edgeever/shared";
+import { classifySessionPlatform, LoginSchema, resolveSessionPlatform } from "@edgeever/shared";
 import {
   classifySessionUserAgent,
   groupLoginDeviceSessions,
@@ -14,6 +14,20 @@ describe("login device sessions", () => {
       .toBe("web-device-123456");
     expect(LoginSchema.parse({ username: "owner", password: "secret" }).deviceId).toBeUndefined();
     expect(() => LoginSchema.parse({ username: "owner", password: "secret", deviceId: "short" })).toThrow();
+  });
+
+  test("accepts optional platform metadata and detects legacy OS without browser-specific slots", () => {
+    expect(LoginSchema.parse({ username: "owner", password: "secret", clientKind: "mobile", clientPlatform: "android" }).clientPlatform).toBe("android");
+    expect(() => LoginSchema.parse({ username: "owner", password: "secret", clientPlatform: "chrome" })).toThrow();
+    expect(classifySessionPlatform("Mozilla/5.0 (Windows NT 10.0) Chrome/130")).toBe("windows");
+    expect(classifySessionPlatform("Mozilla/5.0 (Windows NT 10.0) Firefox/132")).toBe("windows");
+    expect(classifySessionPlatform("Mozilla/5.0 (Linux; Android 14) Mobile")).toBe("android");
+    expect(classifySessionPlatform("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)")).toBe("macos");
+    expect(classifySessionPlatform("Mozilla/5.0 (Macintosh) Mobile Safari")).toBe("ios");
+    expect(classifySessionPlatform("EdgeEver/1.0 CFNetwork/1490 Darwin/23")).toBe("ios");
+    expect(classifySessionPlatform("okhttp/4.12.0")).toBe("android");
+    expect(classifySessionPlatform(null)).toBe("unknown");
+    expect(resolveSessionPlatform("android", null)).toBe("android");
   });
 
   test("falls back to a stable legacy user-agent device id", () => {
@@ -55,6 +69,7 @@ describe("login device sessions", () => {
         id: "sess_current",
         userAgent: "EdgeEver/1.4.0",
         clientKind: "desktop",
+        clientPlatform: "unknown",
         label: "手机",
         ipAddress: "203.0.113.11",
         ipCountry: "CN",
@@ -68,12 +83,13 @@ describe("login device sessions", () => {
   });
 
   test("classifies terminals from the reported kind or the user agent", () => {
-    expect(classifySessionUserAgent("Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile")).toBe("mobile");
+    expect(classifySessionUserAgent("Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile")).toBe("web");
     expect(classifySessionUserAgent("EdgeEver/1.0 CFNetwork/1490.0.4 Darwin/23.2.0")).toBe("mobile");
     expect(classifySessionUserAgent("Mozilla/5.0 (Windows NT 10.0) EdgeEver/1.106.1 Chrome/130")).toBe("desktop");
     expect(classifySessionUserAgent("Mozilla/5.0 (Windows NT 10.0) Chrome/130")).toBe("web");
     expect(classifySessionUserAgent(null)).toBe("web");
-    expect(resolveSessionClientKind("mobile", "Mozilla/5.0 (Windows NT 10.0) Chrome/130")).toBe("mobile");
+    expect(resolveSessionClientKind("mobile", "Mozilla/5.0 (Windows NT 10.0) Chrome/130")).toBe("web");
+    expect(resolveSessionClientKind("mobile", "okhttp/4.12.0")).toBe("mobile");
     expect(resolveSessionClientKind("invalid", "Mozilla/5.0 (Windows NT 10.0) Chrome/130")).toBe("web");
   });
 });

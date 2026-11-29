@@ -34,6 +34,13 @@ describe("mobile login error messages", () => {
     expect(formatMobileLoginError(forbidden, "en-US")).toContain("The instance rejected the login request");
   });
 
+  test("explains that a platform conflict refuses this login and preserves the old session", () => {
+    const error = new ApiRequestError("Conflict", 409, "session_platform_conflict");
+    expect(formatMobileLoginError(error, "zh-CN")).toContain("原会话保持有效");
+    expect(formatMobileLoginError(error, "en-US")).toContain("existing session remains active");
+    expect(formatMobileLoginError(error, "zh-CN")).toContain("session_platform_conflict");
+  });
+
   test("provides actionable network and server messages", () => {
     expect(formatMobileLoginError(new TypeError("Failed to fetch"), "en-US"))
       .toContain("Unable to reach the instance");

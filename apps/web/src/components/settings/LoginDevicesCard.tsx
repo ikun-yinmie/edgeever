@@ -13,6 +13,7 @@ import {
   SETTINGS_ITEM_TITLE_CLASSNAME,
 } from "./settings-ui";
 import { Input } from "@/components/ui/input";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
 import { LoginSessionRevokeDialog, type LoginSessionRevokeTarget } from "./LoginSessionRevokeDialog";
 
@@ -137,7 +138,10 @@ export const LoginDevicesCard = ({ authRequired, isLoggingOut, onLogout }: Login
               {sessionsQuery.data.sessions.map((session) => {
                 const { deviceKind, os, browser } = describeUserAgent(session.userAgent);
                 const DeviceIcon = getDeviceIcon(deviceKind);
-                const details = [os, browser || t("loginDevices.unknownBrowser")].filter(Boolean).join(" · ");
+                const platform = session.clientPlatform && session.clientPlatform !== "unknown"
+                  ? { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android", ios: "iOS" }[session.clientPlatform]
+                  : os;
+                const details = [platform, browser || t("loginDevices.unknownBrowser")].filter(Boolean).join(" · ");
                 const location = [session.ipAddress, session.ipCountry, session.ipRegion].filter(Boolean).join(" · ");
                 const isEditing = editingSessionId === session.id;
 
@@ -175,7 +179,12 @@ export const LoginDevicesCard = ({ authRequired, isLoggingOut, onLogout }: Login
                           </span>
                         ) : null}
                       </div>
-                      <p className="mt-0.5 truncate text-xs text-slate-500" title={session.userAgent ?? undefined}>{details}</p>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <p tabIndex={0} className="mt-0.5 truncate text-xs text-slate-500">{details}</p>
+                        </TooltipTrigger>
+                        <TooltipContent className="max-w-sm break-words">{session.userAgent || details}</TooltipContent>
+                      </Tooltip>
                       {location ? <p className="mt-0.5 truncate text-xs text-slate-500">{t("loginDevices.location", { location })}</p> : null}
                       <p className="mt-1 text-xs text-slate-500">
                         {t("loginDevices.lastSeen", { time: formatSessionTime(session.lastSeenAt, locale) })}

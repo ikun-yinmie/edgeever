@@ -15,6 +15,7 @@ export type LoginProblem = LoginProblemDetails & (
   | { kind: "sessionExpired"; diagnosticCode: "session_expired" }
   | { kind: "loginRateLimited"; diagnosticCode: "login_rate_limited" }
   | { kind: "terminalIpConflict"; diagnosticCode: "terminal_ip_conflict" }
+  | { kind: "sessionPlatformConflict"; diagnosticCode: "session_platform_conflict" }
   | { kind: "authNotConfigured"; diagnosticCode: "auth_not_configured" }
   | { kind: "databaseNotReady"; diagnosticCode: "database_not_ready" }
   | { kind: "passwordHashInvalid"; diagnosticCode: "password_hash_invalid" }
@@ -35,6 +36,7 @@ export type LoginProblemMessageKey =
   | "login.sessionExpired"
   | "login.loginRateLimited"
   | "login.terminalIpConflict"
+  | "login.sessionPlatformConflict"
   | "login.authNotConfigured"
   | "login.databaseNotReady"
   | "login.passwordHashInvalid"
@@ -60,6 +62,7 @@ export const getLoginProblemMessageKey = (problem: LoginProblem): LoginProblemMe
     case "sessionExpired": return "login.sessionExpired";
     case "loginRateLimited": return "login.loginRateLimited";
     case "terminalIpConflict": return "login.terminalIpConflict";
+    case "sessionPlatformConflict": return "login.sessionPlatformConflict";
     case "authNotConfigured": return "login.authNotConfigured";
     case "databaseNotReady": return "login.databaseNotReady";
     case "passwordHashInvalid": return "login.passwordHashInvalid";
@@ -90,6 +93,9 @@ export const classifyLoginError = (error: unknown, phase: LoginErrorPhase): Logi
     }
     if (error.code === "password_hash_invalid") {
       return withRayId({ kind: "passwordHashInvalid", diagnosticCode: "password_hash_invalid" }, error);
+    }
+    if (error.code === "session_platform_conflict") {
+      return withRayId({ kind: "sessionPlatformConflict", diagnosticCode: "session_platform_conflict" }, error);
     }
     if (error.code === "terminal_ip_conflict") {
       return withRayId({ kind: "terminalIpConflict", diagnosticCode: "terminal_ip_conflict" }, error);

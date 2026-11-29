@@ -1514,7 +1514,7 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
         body: JSON.stringify(payload),
       }),
 
-    createUser: (payload: { username: string; displayName?: string | null; password: string }) =>
+    createUser: (payload: { username: string; displayName?: string | null; password: string; accountType?: "user" | "group" }) =>
       request<UserResponse>("/api/v1/users", {
         method: "POST",
         body: JSON.stringify(payload),
@@ -1776,6 +1776,7 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
         isDisabled?: boolean;
         isDeleted?: boolean;
         role?: "admin" | "member";
+        accountType?: "user" | "group";
       },
     ) =>
       request<UserResponse>(`/api/v1/users/${userId}`, {

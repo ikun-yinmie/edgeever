@@ -1,10 +1,11 @@
-import type { LoginDeviceSession, SessionClientKind } from "@edgeever/shared";
+import { resolveSessionPlatform, type LoginDeviceSession, type SessionClientKind } from "@edgeever/shared";
 
 export type LoginDeviceSessionRow = {
   id: string;
   device_id: string | null;
   user_agent: string | null;
   client_kind?: string | null;
+  client_platform?: string | null;
   device_label: string | null;
   ip_address: string | null;
   ip_country: string | null;
@@ -22,12 +23,7 @@ export type SessionClientKindRow = {
   ip_address: string | null;
 };
 
-/**
- * A personal account is limited to one login per terminal, and that terminal is
- * pinned to the IP it signed in from. Native apps report the kind explicitly
- * (the desktop shell and the mobile app do not share a browser user agent
- * shape); anything older is classified from its user agent.
- */
+/** Native shells report their kind explicitly; older clients use their user agent. */
 export const isSessionClientKind = (value: unknown): value is SessionClientKind =>
   value === "desktop" || value === "web" || value === "mobile";
 
@@ -36,7 +32,7 @@ export const classifySessionUserAgent = (userAgent: string | null): SessionClien
   if (!ua.trim()) return "web";
   // Apple's native networking stack reports "CFNetwork/Darwin" instead of a
   // mobile browser token, so an iOS app would otherwise look like Electron.
-  if (/iPhone|iPad|iPod|Android|Mobile|IEMobile|Opera Mini|okhttp|CFNetwork|Darwin/i.test(ua)) return "mobile";
+  if (/okhttp|CFNetwork|Darwin/i.test(ua)) return "mobile";
   // Electron appends "<productName>/<version>" to the Chromium user agent.
   if (/EdgeEver/i.test(ua)) return "desktop";
   return "web";
@@ -45,12 +41,39 @@ export const classifySessionUserAgent = (userAgent: string | null): SessionClien
 export const resolveSessionClientKind = (
   requestedClientKind: unknown,
   userAgent: string | null,
-): SessionClientKind => (isSessionClientKind(requestedClientKind)
-  ? requestedClientKind
-  : classifySessionUserAgent(userAgent));
+): SessionClientKind => {
+  // Older mobile browsers reported "mobile" too. Keep them in the web family.
+  if (requestedClientKind === "mobile" && /Mozilla\//i.test(userAgent ?? "")
+    && !/EdgeEver|okhttp|CFNetwork|Darwin/i.test(userAgent ?? "")) return "web";
+  return isSessionClientKind(requestedClientKind) ? requestedClientKind : classifySessionUserAgent(userAgent);
+};
 
 export const sessionClientKind = (row: Pick<SessionClientKindRow, "client_kind" | "user_agent">) =>
-  isSessionClientKind(row.client_kind) ? row.client_kind : classifySessionUserAgent(row.user_agent);
+  resolveSessionClientKind(row.client_kind, row.user_agent);
+
+// These expressions also cover sessions inserted by an older server after the
+// migration. The guard runs inside INSERT, never as a separate preflight read.
+export const sessionPlatformSql = `COALESCE(NULLIF(s.client_platform, 'unknown'), CASE
+  WHEN LOWER(COALESCE(s.user_agent, '')) LIKE '%android%' OR LOWER(COALESCE(s.user_agent, '')) LIKE '%okhttp%' THEN 'android'
+  WHEN LOWER(COALESCE(s.user_agent, '')) LIKE '%iphone%' OR LOWER(COALESCE(s.user_agent, '')) LIKE '%ipad%'
+    OR LOWER(COALESCE(s.user_agent, '')) LIKE '%ipod%' OR LOWER(COALESCE(s.user_agent, '')) LIKE '%cfnetwork%'
+    OR LOWER(COALESCE(s.user_agent, '')) LIKE '%darwin%'
+    OR (LOWER(COALESCE(s.user_agent, '')) LIKE '%macintosh%' AND LOWER(COALESCE(s.user_agent, '')) LIKE '%mobile%') THEN 'ios'
+  WHEN LOWER(COALESCE(s.user_agent, '')) LIKE '%windows%' THEN 'windows'
+  WHEN LOWER(COALESCE(s.user_agent, '')) LIKE '%macintosh%' OR LOWER(COALESCE(s.user_agent, '')) LIKE '%mac os x%'
+    OR LOWER(COALESCE(s.user_agent, '')) LIKE '%macos%' THEN 'macos'
+  WHEN LOWER(COALESCE(s.user_agent, '')) LIKE '%linux%' OR LOWER(COALESCE(s.user_agent, '')) LIKE '%x11%' THEN 'linux'
+  ELSE 'unknown' END)`;
+
+export const sessionFamilySql = `CASE
+  WHEN s.client_kind = 'web' THEN 'web'
+  WHEN s.client_kind = 'desktop' THEN 'native'
+  WHEN LOWER(COALESCE(s.user_agent, '')) LIKE '%okhttp%'
+    OR LOWER(COALESCE(s.user_agent, '')) LIKE '%cfnetwork%'
+    OR LOWER(COALESCE(s.user_agent, '')) LIKE '%darwin%'
+    OR LOWER(COALESCE(s.user_agent, '')) LIKE '%edgeever%' THEN 'native'
+  WHEN s.client_kind = 'mobile' AND LOWER(COALESCE(s.user_agent, '')) NOT LIKE '%mozilla/%' THEN 'native'
+  ELSE 'web' END`;
 
 export const resolveSessionDeviceId = (
   requestedDeviceId: string | undefined,
@@ -86,6 +109,7 @@ export const groupLoginDeviceSessions = (
     id: representative.id,
     userAgent: representative.user_agent,
     clientKind: sessionClientKind(representative),
+    clientPlatform: resolveSessionPlatform(representative.client_platform, representative.user_agent),
     label: representative.device_label,
     ipAddress: representative.ip_address,
     ipCountry: representative.ip_country,

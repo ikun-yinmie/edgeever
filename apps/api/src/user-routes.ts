@@ -124,7 +124,7 @@ export const registerUserRoutes = (
     const includeDeleted = context.req.query("includeDeleted") === "1";
     const rows = await context.env.storage.db.prepare(
       `SELECT u.id, u.username, u.password_hash, u.display_name, u.email, u.is_disabled,
-              u.is_deleted, u.last_login_at, u.created_at, wm.role
+              u.is_deleted, u.last_login_at, u.created_at, u.account_type, wm.role
        FROM users u
        INNER JOIN workspace_members wm ON wm.user_id = u.id
        WHERE (? = 1 OR u.is_deleted = 0)
@@ -139,6 +139,18 @@ export const registerUserRoutes = (
     if (denied) return denied;
 
     const input = context.req.valid("json");
+    if (input.accountType === "group") {
+      // Keep the legacy shared-account creation path and its username policy.
+      const created = await createGroupAccount(context.env.storage.db, {
+        name: input.username,
+        displayName: input.displayName ?? null,
+        password: input.password,
+        createdBy: context.get("auth").actorId,
+      });
+      if (!created.ok) return conflict(context, "username_exists", "Username already exists.");
+      const user = await dependencies.getInstanceUser(context.env.storage.db, created.userId);
+      return context.json({ user: user ? mapInstanceUser(user) : null }, 201);
+    }
     const existing = await context.env.storage.db.prepare(`SELECT id FROM users WHERE username = ?`)
       .bind(input.username)
       .first();
@@ -151,9 +163,9 @@ export const registerUserRoutes = (
     const notebooks = createDefaultNotebookRows(workspaceId);
     const statements = [
       context.env.storage.db.prepare(
-        `INSERT INTO users (id, username, password_hash, display_name, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      ).bind(userId, input.username, passwordHash, input.displayName ?? input.username, now, now),
+        `INSERT INTO users (id, username, password_hash, display_name, account_type, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(userId, input.username, passwordHash, input.displayName ?? input.username, input.accountType ?? "user", now, now),
       context.env.storage.db.prepare(
         `INSERT INTO workspaces (id, name, is_personal, created_at, updated_at) VALUES (?, ?, 1, ?, ?)`,
       ).bind(workspaceId, `${input.displayName ?? input.username}'s workspace`, now, now),
@@ -213,6 +225,14 @@ export const registerUserRoutes = (
     if (input.role !== undefined && actorRole !== "owner") {
       return forbidden(context, "Only the site owner can change member roles.");
     }
+    if (input.accountType !== undefined && current.role !== "member") {
+      return badRequest(context, "Only regular member accounts can change account identity.");
+    }
+    const nextAccountType = input.accountType ?? current.account_type ?? "user";
+    const nextRole = input.role ?? current.role;
+    if (nextRole !== "member" && nextAccountType === "group") {
+      return badRequest(context, "Shared accounts must remain regular members.");
+    }
     if (current.role === "owner" && (input.isDisabled === true || input.isDeleted === true)) {
       return badRequest(context, "The instance owner cannot be disabled.");
     }
@@ -266,11 +286,20 @@ export const registerUserRoutes = (
       updates.push("is_deleted = ?");
       binds.push(input.isDeleted ? 1 : 0);
     }
+    if (input.accountType !== undefined) {
+      updates.push("account_type = ?");
+      binds.push(input.accountType);
+    }
     updates.push("updated_at = ?");
     binds.push(isoNow(), userId);
 
+    // Recheck the role at write time: a simultaneous promotion must not turn
+    // an administrator into a shared account after the earlier read.
+    const identityGuard = input.accountType !== undefined
+      ? " AND NOT EXISTS (SELECT 1 FROM workspace_members WHERE user_id = users.id AND role IN ('owner', 'admin'))"
+      : "";
     const statements = [
-      context.env.storage.db.prepare(`UPDATE users SET ${updates.join(", ")} WHERE id = ?`).bind(...binds),
+      context.env.storage.db.prepare(`UPDATE users SET ${updates.join(", ")} WHERE id = ?${identityGuard}`).bind(...binds),
       auditStatement(context.env.storage.db, "user", context.get("auth").actorId, "user.update", "user", userId, {
         username: input.username,
         displayName: input.displayName,
@@ -279,12 +308,15 @@ export const registerUserRoutes = (
         isDisabled: input.isDisabled,
         isDeleted: input.isDeleted,
         role: input.role,
+        accountType: input.accountType,
       }),
     ];
     if (input.role !== undefined) {
       statements.push(
         context.env.storage.db
-          .prepare(`UPDATE workspace_members SET role = ? WHERE user_id = ?`)
+          .prepare(`UPDATE workspace_members SET role = ? WHERE user_id = ?${input.role === "admin"
+            ? " AND EXISTS (SELECT 1 FROM users WHERE id = workspace_members.user_id AND COALESCE(account_type, 'user') = 'user')"
+            : ""}`)
           .bind(input.role, userId),
       );
     }
@@ -295,7 +327,23 @@ export const registerUserRoutes = (
         ).bind(isoNow(), userId),
       );
     }
-    await context.env.storage.db.batch(statements);
+    if (current.account_type === "group" && (input.password !== undefined || input.isDisabled === true || input.isDeleted === true)) {
+      // The member console must keep the same credential-rotation guarantees
+      // as the dedicated legacy shared-account endpoint.
+      statements.push(context.env.storage.db.prepare(
+        `UPDATE api_tokens SET is_revoked = 1
+         WHERE is_revoked = 0 AND workspace_id IN (
+           SELECT workspace_id FROM workspace_members WHERE user_id = ?
+         )`,
+      ).bind(userId));
+    }
+    const results = await context.env.storage.db.batch(statements);
+    if (
+      (input.accountType !== undefined && results[0]?.meta?.changes === 0)
+      || (input.role === "admin" && results[2]?.meta?.changes === 0)
+    ) {
+      return conflict(context, "user_changed", "Account identity or role changed. Refresh the member list and retry.");
+    }
 
     const user = await dependencies.getInstanceUser(context.env.storage.db, userId);
     return context.json({ user: user ? mapInstanceUser(user) : null });

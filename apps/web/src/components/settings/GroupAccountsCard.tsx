@@ -40,7 +40,10 @@ export const GroupAccountsCard = () => {
   const accounts = accountsQuery.data?.accounts ?? [];
   const groups = groupsQuery.data?.groups ?? [];
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ["group-accounts"] });
+  const refresh = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ["group-accounts"] }),
+    queryClient.invalidateQueries({ queryKey: ["users"] }),
+  ]);
 
   const reportError = (mutationError: unknown) => {
     setError(

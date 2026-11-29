@@ -121,7 +121,8 @@ describe("mobile app scope", () => {
   });
 
   test("carries workspace search into note detail and scrolls active matches", () => {
-    expect(workspaceSource).toContain('initialSearchQuery={selectedMemoId ? searchText.trim() : ""}');
+    expect(workspaceSource).toContain('initialSearchQuery={selectedMemoId ? activeView === "tasks" ? taskSearchText : searchText.trim() : ""}');
+    expect(workspaceSource).toContain("setTaskSearchText(text)");
     expect(memoDetailSource).toContain("metadataSearchMatchCount + bodySearchMatchCount");
     expect(memoDetailSource).toContain("const retryTimers = [120, 360]");
     expect(localTiptapEditorSource).toContain("createMobileNoteSearchHighlightPlugin");

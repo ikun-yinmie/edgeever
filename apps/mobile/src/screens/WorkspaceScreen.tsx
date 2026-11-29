@@ -4,6 +4,7 @@ import * as Clipboard from "expo-clipboard";
 import type { ListMemosResponse, MemoFilterMode, MemoSortMode } from "@edgeever/client";
 import {
   ActivityIndicator,
+  CheckSquare,
   Home,
   Plus,
   UserRound,
@@ -20,6 +21,8 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { Alert, Pressable, Text } from "../components/LocalizedText";
 import { ApiRequestError } from "@edgeever/client";
 import { DEFAULT_MEMO_TITLE, getNotebookDescendantIds, hasDiagramDocumentMarker, markdownToDoc, type MemoDetail } from "@edgeever/shared";
+import type { MemoTask, MemoTaskMark } from "@edgeever/shared/memo-tasks";
+import { prepareMobileTaskUpdate } from "../lib/mobile-task-update";
 import { MOBILE_UI_METRICS, toggleMobileMemoFilterMode } from "@edgeever/shared/mobile-ui";
 import { clearMobileMemoDraft, readMobileMemoDraft, type MobileMemoDraft } from "../lib/mobile-drafts";
 import {
@@ -52,6 +55,7 @@ import {
   createMobileDataScope,
   getLocalMemo,
   listLocalMemos,
+  listLocalTaskMemos,
   listLocalNotebooks,
   listLocalTags,
   resolveLocalMemo,
@@ -97,6 +101,7 @@ import {
 } from "./workspace-memo-cache";
 import { refreshWorkspaceThemeStyles, styles } from "./workspace-styles";
 import { NotesView } from "./WorkspaceNotesView";
+import { MobileTasksView } from "./MobileTasksView";
 import { SettingsView, type MobileLocaleMode } from "./WorkspaceSettingsView";
 import { MemoDetailModal } from "./WorkspaceMemoDetail";
 import {
@@ -119,7 +124,7 @@ import {
 } from "../lib/mobile-attachments";
 
 const ALL_NOTES_ID = "all";
-type MobileView = "notes" | "settings";
+type MobileView = "notes" | "tasks" | "settings";
 type MemoView = "notebook" | "trash";
 type RichEditingSession = {
   draft: MobileMemoDraft | null;
@@ -158,6 +163,9 @@ export const WorkspaceScreen = ({
   const [memoListDensity, setMemoListDensity] = useState<MobileMemoListDensity>("preview");
   const [imageCompressionEnabled, setImageCompressionEnabled] = useState(true);
   const [selectedMemoId, setSelectedMemoId] = useState<string | null>(null);
+  const [taskSearchText, setTaskSearchText] = useState("");
+  const [taskSaveError, setTaskSaveError] = useState<Error | null>(null);
+  const taskSavePendingRef = useRef(false);
   const [searchText, setSearchText] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [createSeed, setCreateSeed] = useState<MobileCreateMemoSeed | null>(null);
@@ -229,6 +237,11 @@ export const WorkspaceScreen = ({
   });
 
   const notebooks = notebooksQuery.data?.notebooks ?? [];
+  const taskMemosQuery = useQuery({
+    queryKey: ["mobile", "task-memos", dataScope],
+    queryFn: () => listLocalTaskMemos(dataScope),
+    enabled: Boolean(client) && activeView === "tasks",
+  });
   useEffect(() => {
     const english = isEnglishMobileLocale(localePreference);
     const preferredNotebookId = english ? "nb_demo_features_en" : "nb_demo_features";
@@ -377,6 +390,7 @@ export const WorkspaceScreen = ({
     }
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["mobile", "notebooks"] }),
+      queryClient.invalidateQueries({ queryKey: ["mobile", "task-memos"] }),
       queryClient.invalidateQueries({ queryKey: ["mobile", "memos"] }),
       queryClient.invalidateQueries({ queryKey: ["mobile", "search"] }),
       queryClient.invalidateQueries({ queryKey: ["mobile", "memo"] }),
@@ -787,6 +801,7 @@ export const WorkspaceScreen = ({
     }
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["mobile", "notebooks"] }),
+      queryClient.invalidateQueries({ queryKey: ["mobile", "task-memos"] }),
       queryClient.invalidateQueries({ queryKey: ["mobile", "memos"] }),
       queryClient.invalidateQueries({ queryKey: ["mobile", "search"] }),
       queryClient.invalidateQueries({ queryKey: ["mobile", "memo"] }),
@@ -822,8 +837,11 @@ export const WorkspaceScreen = ({
   });
 
   const localUpdateMemoMutation = useMutation({
-    mutationFn: async ({ memo, payload }: { memo: MemoDetail; payload: MobileMemoUpdatePayload }) => {
+    mutationFn: async ({ memo, payload, requireUnchangedBase }: { memo: MemoDetail; payload: MobileMemoUpdatePayload; requireUnchangedBase?: boolean }) => {
       const syncBaseMemo = await resolveLocalMemo(dataScope, memo.id) ?? memo;
+      if (requireUnchangedBase && (syncBaseMemo.revision !== memo.revision || syncBaseMemo.contentHash !== memo.contentHash || syncBaseMemo.contentMarkdown !== memo.contentMarkdown)) {
+        throw new Error("待办内容已变化，请刷新后重试");
+      }
       const optimisticMemo = createOptimisticMemo(syncBaseMemo, payload);
       const queuePayload = {
         memoId: syncBaseMemo.id,
@@ -898,6 +916,23 @@ export const WorkspaceScreen = ({
       void runForcedSync();
     },
   });
+
+  const changeOverviewTask = async (task: MemoTask, mark: MemoTaskMark) => {
+    if (taskSavePendingRef.current) return;
+    taskSavePendingRef.current = true;
+    setTaskSaveError(null);
+    try {
+      const memo = await resolveLocalMemo(dataScope, task.memoId);
+      const draft = memo ? await readMobileMemoDraft(memo.id) : null;
+      const payload = prepareMobileTaskUpdate(memo, task, mark, draft);
+      await localUpdateMemoMutation.mutateAsync({ memo: memo!, payload, requireUnchangedBase: true });
+      await queryClient.invalidateQueries({ queryKey: ["mobile", "task-memos", dataScope] });
+    } catch (error) {
+      setTaskSaveError(error instanceof Error ? error : new Error("待办保存失败"));
+    } finally {
+      taskSavePendingRef.current = false;
+    }
+  };
 
   const applyAiDraftToMemo = async (memo: MemoDetail, draft: string, mode: "append" | "replace") => {
     const normalizedDraft = draft.trim();
@@ -1116,6 +1151,7 @@ export const WorkspaceScreen = ({
       queryClient.setQueryData(["mobile", "memo", "trash", memo.id], { memo: remoteMemo });
       await Promise.all([
         refreshSyncQueueItems(),
+        queryClient.invalidateQueries({ queryKey: ["mobile", "task-memos"] }),
         queryClient.invalidateQueries({ queryKey: ["mobile", "memos"] }),
         queryClient.invalidateQueries({ queryKey: ["mobile", "search"] }),
         queryClient.invalidateQueries({ queryKey: ["mobile", "memo", "notebook", memo.id] }),
@@ -1255,6 +1291,27 @@ export const WorkspaceScreen = ({
         />
       ) : null}
 
+      {activeView === "tasks" ? (
+        <MobileTasksView
+          memos={taskMemosQuery.data ?? []}
+          notebooks={notebooks}
+          isLoading={taskMemosQuery.isLoading || isInitialMirrorStatusPending}
+          isRefreshing={taskMemosQuery.isFetching && !taskMemosQuery.isLoading}
+          isSaving={localUpdateMemoMutation.isPending}
+          error={taskSaveError ?? taskMemosQuery.error ?? initialMirrorSyncError}
+          onRefresh={() => {
+            setTaskSaveError(null);
+            void refresh().catch(error => setTaskSaveError(error instanceof Error ? error : new Error("刷新失败")));
+          }}
+          onOpenMemo={(memoId, text) => {
+            setTaskSearchText(text);
+            setMemoView("notebook");
+            setSelectedMemoId(memoId);
+          }}
+          onChangeTask={(task, mark) => void changeOverviewTask(task, mark)}
+        />
+      ) : null}
+
       {activeView === "settings" ? (
         <SettingsView
           currentUser={session?.user ?? null}
@@ -1270,7 +1327,7 @@ export const WorkspaceScreen = ({
       <MemoDetailModal
         editingSession={richEditingSession}
         imageCompressionEnabled={imageCompressionEnabled}
-        initialSearchQuery={selectedMemoId ? searchText.trim() : ""}
+        initialSearchQuery={selectedMemoId ? activeView === "tasks" ? taskSearchText : searchText.trim() : ""}
         isDeleting={deleteMemoMutation.isPending}
         isLoading={memoDetailQuery.isLoading}
         isRestoring={restoreMemoMutation.isPending}
@@ -1463,6 +1520,17 @@ export const WorkspaceScreen = ({
           icon={<Home color={activeView === "notes" ? "#0f172a" : "#64748b"} size={20} />}
           label="首页"
           onPress={showAllNotes}
+        />
+        <BottomNavItem
+          active={activeView === "tasks"}
+          icon={<CheckSquare color={activeView === "tasks" ? "#0f172a" : "#64748b"} size={20} />}
+          label="待办"
+          onPress={() => {
+            clearSelection();
+            setSearchText("");
+            setMemoView("notebook");
+            setActiveView("tasks");
+          }}
         />
         <Pressable
           accessibilityLabel="新建笔记"

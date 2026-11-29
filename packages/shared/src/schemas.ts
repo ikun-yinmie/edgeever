@@ -178,6 +178,7 @@ export const LoginSchema = z.object({
   // Native shells report their terminal explicitly; browsers are classified
   // from their user agent when this is missing.
   clientKind: z.enum(["desktop", "web", "mobile"]).optional(),
+  clientPlatform: z.enum(["windows", "macos", "linux", "android", "ios", "unknown"]).optional(),
 });
 
 export const LoginSessionPolicyUpdateSchema = z.object({
@@ -224,8 +225,12 @@ export const UserCreateSchema = z.object({
   username: z.string().trim().min(1).max(80),
   displayName: z.string().trim().max(80).nullable().optional(),
   password: z.string().min(8).max(512),
+  accountType: z.enum(["user", "group"]).optional(),
 }).refine((input) => !isReservedSharedAccountName(input.username), {
   message: "Usernames starting with 'shared_' are reserved for shared group accounts.",
+  path: ["username"],
+}).refine((input) => input.accountType !== "group" || input.username.length <= 73, {
+  message: "Shared account names must be at most 73 characters before the shared_ prefix.",
   path: ["username"],
 });
 
@@ -424,6 +429,7 @@ export const UserUpdateSchema = z
     isDisabled: z.boolean().optional(),
     isDeleted: z.boolean().optional(),
     role: z.enum(["admin", "member"]).optional(),
+    accountType: z.enum(["user", "group"]).optional(),
   })
   .refine((input) => Object.keys(input).length > 0, "At least one field is required.");
 

@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { fetch as expoFetch } from "expo/fetch";
 import * as SecureStore from "expo-secure-store";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Platform } from "react-native";
 
 const SESSION_KEY = "edgeever.mobile.session";
 const DEVICE_ID_KEY = "edgeever.mobile.device-id";
@@ -87,7 +88,8 @@ export const SessionProvider = ({ children }: { children: ReactNode }) => {
       username: input.username,
       password: input.password,
       deviceId,
-      clientKind: "mobile",
+      clientKind: Platform.OS === "web" ? "web" : "mobile",
+      clientPlatform: Platform.OS === "android" || Platform.OS === "ios" ? Platform.OS : "unknown",
     });
 
     if (!authSession.authenticated || !authSession.sessionToken) {

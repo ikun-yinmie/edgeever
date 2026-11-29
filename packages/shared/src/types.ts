@@ -364,11 +364,13 @@ export type AccountEmailCodeResponse = {
 };
 
 export type SessionClientKind = "desktop" | "web" | "mobile";
+export type SessionClientPlatform = "windows" | "macos" | "linux" | "android" | "ios" | "unknown";
 
 export type LoginDeviceSession = {
   id: string;
   userAgent: string | null;
   clientKind?: SessionClientKind;
+  clientPlatform?: SessionClientPlatform;
   label: string | null;
   ipAddress: string | null;
   ipCountry: string | null;

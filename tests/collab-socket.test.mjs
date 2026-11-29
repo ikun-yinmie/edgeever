@@ -106,7 +106,13 @@ const login = async (url) => {
   const response = await fetch(`${url}/api/v1/auth/login`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ username: USERNAME, password: PASSWORD }),
+    body: JSON.stringify({
+      username: USERNAME,
+      password: PASSWORD,
+      deviceId: "collab-socket-test-browser",
+      clientKind: "web",
+      clientPlatform: "linux",
+    }),
   });
   if (!response.ok) throw new Error(`login failed: ${response.status} ${await response.text()}`);
   const setCookie = response.headers.get("set-cookie") ?? "";
@@ -292,6 +298,7 @@ const expectRefused = (url, cookie) => new Promise((resolvePromise, reject) => {
 describe("collaboration websocket session", () => {
   let dataDir;
   let server;
+  // The same browser retains its session cookie across server restarts.
   let cookie;
   let memoId;
 
@@ -415,7 +422,6 @@ describe("collaboration websocket session", () => {
     for (let restart = 0; restart < 2; restart += 1) {
       await stopServer(server);
       server = await startServer(dataDir);
-      cookie = await login(server.url);
       const memo = await getMemoContent(server.url, cookie, id);
       expect(memo.contentJson).toEqual(saved.contentJson);
       expect(memo.contentHash).toBe(saved.contentHash);
@@ -479,7 +485,6 @@ describe("collaboration websocket session", () => {
       // but the seed's identities still have to survive in the cache.
       await stopServer(server);
       server = await startServer(dataDir);
-      cookie = await login(server.url);
       const reconnected = await openEditor(socketUrl(server.url, id), cookie, clientState);
       try {
         expect(await waitFor(() => reconnected.synced())).toBe(true);
@@ -501,7 +506,6 @@ describe("collaboration websocket session", () => {
     // database closes; a lost flush would show up as a missing edit below.
     await stopServer(server);
     server = await startServer(dataDir);
-    cookie = await login(server.url);
 
     const reconnected = await openEditor(socketUrl(server.url, memoId), cookie);
     expect(await waitFor(() => reconnected.text().includes("persisted-across-restart"))).toBe(true);

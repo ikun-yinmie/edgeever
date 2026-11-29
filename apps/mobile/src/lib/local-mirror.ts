@@ -188,6 +188,15 @@ export const listLocalMemos = async (scope: string, params: LocalMemoListParams)
   };
 };
 
+export const listLocalTaskMemos = async (scope: string): Promise<MemoDetail[]> => {
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<StoredMemoRow>(
+    "SELECT data_json FROM mobile_memos WHERE scope = ? AND is_deleted = 0 AND data_json LIKE '%taskItem%' ORDER BY updated_at DESC, id DESC",
+    scope
+  );
+  return rows.map((row) => JSON.parse(row.data_json) as MemoDetail);
+};
+
 export const getLocalMemo = async (scope: string, memoId: string): Promise<MemoDetail | null> => {
   const db = await getDatabase();
   const row = await db.getFirstAsync<StoredMemoRow>(

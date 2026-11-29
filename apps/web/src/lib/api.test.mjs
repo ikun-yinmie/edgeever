@@ -70,6 +70,8 @@ const {
   getConfiguredDesktopApiBaseUrl,
   getCachedDesktopSession,
   saveDesktopApiBaseUrl,
+  resolveLoginClientKind,
+  resolveLoginClientPlatform,
 } = await import("./api.ts");
 
 describe("desktop instance setup", () => {
@@ -416,6 +418,37 @@ describe("desktop instance setup", () => {
           rayId: "abc123-SJC",
         },
       });
+    }
+  });
+
+  test("reports mobile browsers as web and includes their OS in login requests", async () => {
+    const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const originalFetch = globalThis.fetch;
+    const desktopAvailable = window.edgeeverDesktop.isAvailable;
+    try {
+      window.edgeeverDesktop.isAvailable = false;
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
+        userAgent: "Mozilla/5.0 (Linux; Android 14) Mobile Chrome/130", maxTouchPoints: 5,
+      } });
+      const bodies = [];
+      globalThis.fetch = async (_url, init) => {
+        bodies.push(JSON.parse(init.body));
+        return Response.json({ authenticated: true, sessionToken: "android-web-token" });
+      };
+      await api.login({ username: "owner", password: "secret" });
+      expect(bodies[0]).toMatchObject({ clientKind: "web", clientPlatform: "android" });
+      expect(resolveLoginClientKind()).toBe("web");
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
+        userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) Safari/605", maxTouchPoints: 5,
+      } });
+      expect(resolveLoginClientPlatform()).toBe("ios");
+      window.edgeeverDesktop.isAvailable = true;
+      expect(resolveLoginClientKind()).toBe("desktop");
+    } finally {
+      window.edgeeverDesktop.isAvailable = desktopAvailable;
+      globalThis.fetch = originalFetch;
+      if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
+      else delete globalThis.navigator;
     }
   });
 

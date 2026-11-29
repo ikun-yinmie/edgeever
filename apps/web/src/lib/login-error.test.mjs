@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { ApiRequestError, DesktopInstanceUrlError } from "./api.ts";
-import { classifyLoginError } from "./login-error.ts";
+import { classifyLoginError, getLoginProblemMessageKey } from "./login-error.ts";
 
 describe("login error classification", () => {
   test("distinguishes invalid URLs and unreachable instances", () => {
@@ -18,6 +18,13 @@ describe("login error classification", () => {
     const unauthorized = new ApiRequestError("Authentication required", 401, "unauthorized");
     expect(classifyLoginError(unauthorized, "login").kind).toBe("invalidCredentials");
     expect(classifyLoginError(unauthorized, "session").kind).toBe("sessionExpired");
+  });
+
+  test("explains platform slot conflicts and still recognizes older IP conflicts", () => {
+    const problem = classifyLoginError(new ApiRequestError("Conflict", 409, "session_platform_conflict"), "login");
+    expect(problem).toEqual({ kind: "sessionPlatformConflict", diagnosticCode: "session_platform_conflict" });
+    expect(getLoginProblemMessageKey(problem)).toBe("login.sessionPlatformConflict");
+    expect(classifyLoginError(new ApiRequestError("Conflict", 409, "terminal_ip_conflict"), "login").kind).toBe("terminalIpConflict");
   });
 
   test("preserves actionable server error categories", () => {

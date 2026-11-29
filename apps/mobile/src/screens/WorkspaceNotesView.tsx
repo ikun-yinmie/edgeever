@@ -2,7 +2,7 @@ import { memo, useRef, type ReactNode } from "react";
 import type { MemoFilterMode, MemoSortMode } from "@edgeever/client";
 import { DEFAULT_MEMO_TITLE, getMemoListTimestamp, type MemoSummary, type Notebook } from "@edgeever/shared";
 import { MOBILE_UI_METRICS, toggleMobileMemoFilterMode } from "@edgeever/shared/mobile-ui";
-import { FlatList, Platform, RefreshControl, View } from "react-native";
+import { FlatList, Platform, RefreshControl, ScrollView, View } from "react-native";
 import Animated, { FadeInDown, FadeOutUp, LinearTransition, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import { ActivityIndicator, Check, ChevronDown, ChevronLeft, LayoutTemplate, MoreHorizontal, Plus, RotateCcw, Search, Sparkles, Tag, X } from "../components/icons";
 import { Pressable, Text, TextInput } from "../components/LocalizedText";
@@ -175,6 +175,24 @@ export const NotesView = ({
                 onPress={onOpenTagFilter}
               />
           </View>
+          {!selectionMode ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingVertical: 8 }}>
+            {([
+              ["all", "全部"],
+              ["in_progress", "进行中"],
+              ["completed", "已完成"],
+              ["cancelled", "已叉掉"],
+              ["no-status", "无状态"],
+            ] as const).map(([value, label]) => <Pressable
+              key={value}
+              accessibilityRole="button"
+              accessibilityLabel={label}
+              accessibilityState={{ selected: memoFilterMode === value }}
+              onPress={() => onFilterModeChange(value)}
+              style={{ borderRadius: 16, paddingHorizontal: 12, paddingVertical: 7, backgroundColor: memoFilterMode === value ? "#16a06e" : resolvedTheme === "dark" ? "#1e293b" : "#f1f5f9" }}
+            >
+              <Text style={{ fontSize: 12, color: memoFilterMode === value ? "#ffffff" : resolvedTheme === "dark" ? "#cbd5e1" : "#475569" }}>{label}</Text>
+            </Pressable>)}
+          </ScrollView> : null}
           {searchActive || filterActive ? (
             <View accessibilityLiveRegion="polite" style={[styles.mobileListConstraint, !searchActive && styles.mobileListConstraintFilter]}>
               {searchActive ? (

@@ -1,3 +1,4 @@
+import { resolveSessionPlatform } from "@edgeever/shared";
 import type { Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { hasBootstrapCredential, isSupportedPasswordHash, verifyBootstrapPassword } from "./auth-bootstrap";
@@ -7,6 +8,8 @@ import {
   resolveSessionClientKind,
   resolveSessionDeviceId,
   sessionClientKind,
+  sessionFamilySql,
+  sessionPlatformSql,
   type SessionClientKindRow,
 } from "./auth-session-devices";
 import {
@@ -223,6 +226,7 @@ export const createSession = async (
   user: UserRow,
   requestedDeviceId?: string,
   requestedClientKind?: string,
+  requestedClientPlatform?: string,
 ) => {
   const token = randomToken(SESSION_TOKEN_BYTES);
   const id = createId("sess");
@@ -250,53 +254,40 @@ export const createSession = async (
   const ipCountry = c.req.header("CF-IPCountry") ?? cf?.country ?? null;
   const ipRegion = cf?.region ?? null;
 
-  // A personal account keeps one login per terminal (desktop client, desktop
-  // web, mobile), and that terminal is pinned to the IP it signed in from. A login
-  // from another IP on a different device is refused instead of replacing a live
-  // session that may still hold unsynced notes. The desktop client (or a password
-  // change) is the way to clear a conflicting session on another device.
-  if (!isSharedAccount && ip) {
-    const liveSessions = await c.env.storage.db.prepare(
-      `SELECT id, device_id, client_kind, user_agent, ip_address
-       FROM sessions
-       WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?`,
-    ).bind(user.id, now).all<SessionClientKindRow>();
-    const conflicting = (liveSessions.results ?? []).find((row) =>
-      (!requestedDeviceId || row.device_id !== requestedDeviceId)
-      && sessionClientKind(row) === clientKind
-      && Boolean(row.ip_address)
-      && row.ip_address !== ip);
-    if (conflicting) {
-      throw new AppError(
-        "terminal_ip_conflict",
-        `This account is already signed in to the ${clientKind} terminal from another IP address.`
-          + " Sign that session out from the desktop client before signing in here.",
-        409,
-      );
-    }
-  }
-
-  const statements = [
-    // A personal account keeps one live session per device: a fresh sign-in
-    // replaces the previous one. Shared group accounts never revoke — every
-    // sign-in, anywhere, is meant to coexist so several people can collaborate
-    // through the same credential at the same time.
-    ...(isSharedAccount
-      ? []
-      : [
-          c.env.storage.db.prepare(
-            `UPDATE sessions SET revoked_at = ?
-             WHERE user_id = ? AND device_id = ? AND revoked_at IS NULL`
-          ).bind(now, user.id, deviceId),
-        ]),
+  const clientPlatform = resolveSessionPlatform(requestedClientPlatform, userAgent);
+  const clientFamily = clientKind === "web" ? "web" : "native";
+  // INSERT checks and claims the slot atomically, including on D1. Revocation
+  // runs only after that claim succeeds, in the same database batch transaction.
+  // Neither a refused login nor an upgrade may evict an existing session.
+  const results = await c.env.storage.db.batch([
     c.env.storage.db.prepare(
       `INSERT INTO sessions (
-        id, user_id, token_hash, device_id, client_kind, user_agent, ip_hash, device_label, ip_address, ip_country, ip_region, expires_at, created_at, last_seen_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(id, user.id, await sha256(token), deviceId, clientKind, userAgent, ipHash, null, ip, ipCountry, ipRegion, expiresAt, now, now),
-  ];
-
-  await c.env.storage.db.batch(statements);
+        id, user_id, token_hash, device_id, client_kind, client_platform, user_agent, ip_hash, device_label, ip_address, ip_country, ip_region, expires_at, created_at, last_seen_at
+      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE EXISTS (SELECT 1 FROM users WHERE id = ? AND account_type = 'group')
+         OR NOT EXISTS (
+           SELECT 1 FROM sessions s
+           WHERE s.user_id = ? AND s.revoked_at IS NULL AND s.expires_at > ?
+             AND ${sessionPlatformSql} = ? AND (${sessionFamilySql}) = ?
+             AND (? IS NULL OR s.device_id IS NULL OR s.device_id != ?)
+         )`
+    ).bind(id, user.id, await sha256(token), deviceId, clientKind, clientPlatform, userAgent, ipHash, null, ip, ipCountry, ipRegion, expiresAt, now, now,
+      user.id, user.id, now, clientPlatform, clientFamily, requestedDeviceId ?? null, requestedDeviceId ?? null),
+    c.env.storage.db.prepare(
+      `UPDATE sessions SET revoked_at = ?
+       WHERE user_id = ? AND device_id = ? AND id != ? AND revoked_at IS NULL
+         AND EXISTS (SELECT 1 FROM sessions WHERE id = ?)
+         AND NOT EXISTS (SELECT 1 FROM users WHERE id = ? AND account_type = 'group')`
+    ).bind(now, user.id, deviceId, id, id, user.id),
+  ]);
+  if (Number(results[0]?.meta?.changes) !== 1) {
+    throw new AppError(
+      "session_platform_conflict",
+      "This account is already signed in on another device using the same operating system and client type."
+        + " Sign out that session in login devices before signing in here. Your existing session is still active.",
+      409,
+    );
+  }
 
   return { id, token, maxAge };
 };

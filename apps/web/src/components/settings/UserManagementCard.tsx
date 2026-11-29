@@ -60,10 +60,12 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
+  const [accountType, setAccountType] = useState<"user" | "group">("user");
   const [resetPassword, setResetPassword] = useState("");
   const [editUsername, setEditUsername] = useState("");
   const [editDisplayName, setEditDisplayName] = useState("");
   const [editEmail, setEditEmail] = useState("");
+  const [editAccountType, setEditAccountType] = useState<"user" | "group">("user");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<MemberStatusFilter>("all");
   const [sortKey, setSortKey] = useState<MemberSortKey>("createdAt");
@@ -75,7 +77,10 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
     queryFn: () => api.listUsers({ includeDeleted: true }),
   });
   const users = useMemo(() => usersQuery.data?.users ?? [], [usersQuery.data]);
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ["users"] });
+  const refresh = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ["users"] }),
+    queryClient.invalidateQueries({ queryKey: ["group-accounts"] }),
+  ]);
 
   const createMutation = useMutation({
     mutationFn: api.createUser,
@@ -84,6 +89,7 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
       setUsername("");
       setDisplayName("");
       setPassword("");
+      setAccountType("user");
       void refresh();
     },
   });
@@ -93,7 +99,7 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
       input,
     }: {
       userId: string;
-      input: { password?: string; isDisabled?: boolean; isDeleted?: boolean; role?: "admin" | "member" };
+      input: { password?: string; isDisabled?: boolean; isDeleted?: boolean; role?: "admin" | "member"; accountType?: "user" | "group" };
     }) => api.updateUser(userId, input),
     onSuccess: () => void refresh(),
   });
@@ -110,7 +116,7 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
       input,
     }: {
       userId: string;
-      input: { username?: string; displayName?: string | null; email?: string | null };
+      input: { username?: string; displayName?: string | null; email?: string | null; accountType?: "user" | "group" };
     }) => api.updateUser(userId, input),
     onSuccess: () => {
       setEditUser(null);
@@ -176,7 +182,7 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
 
   const handleCreate = (event: FormEvent) => {
     event.preventDefault();
-    createMutation.mutate({ username, displayName: displayName || null, password });
+    createMutation.mutate({ username, displayName: displayName || null, password, accountType });
   };
 
   const handleCreateOpenChange = (open: boolean) => {
@@ -185,6 +191,7 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
       setUsername("");
       setDisplayName("");
       setPassword("");
+      setAccountType("user");
       createMutation.reset();
     }
   };
@@ -199,6 +206,7 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
     setEditUsername(user.username);
     setEditDisplayName(user.displayName ?? "");
     setEditEmail(user.email ?? "");
+    setEditAccountType(user.accountType);
     setEditUser(user);
   };
 
@@ -210,13 +218,14 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
   const handleEdit = (event: FormEvent) => {
     event.preventDefault();
     if (!editUser) return;
-    const input: { username?: string; displayName?: string | null; email?: string | null } = {};
+    const input: { username?: string; displayName?: string | null; email?: string | null; accountType?: "user" | "group" } = {};
     const nextUsername = editUsername.trim();
     const nextDisplayName = editDisplayName.trim() || null;
     const nextEmail = editEmail.trim().toLowerCase() || null;
     if (nextUsername && nextUsername !== editUser.username) input.username = nextUsername;
     if (nextDisplayName !== (editUser.displayName ?? null)) input.displayName = nextDisplayName;
     if (nextEmail !== (editUser.email ?? null)) input.email = nextEmail;
+    if (editAccountType !== editUser.accountType) input.accountType = editAccountType;
     if (Object.keys(input).length === 0) {
       setEditUser(null);
       return;
@@ -372,6 +381,7 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
                       </button>
                     </th>
                     <th className="w-24 px-3 py-2.5 text-left">{t("users.columnRole")}</th>
+                    <th className="w-36 px-3 py-2.5 text-left">{t("users.columnAccountType")}</th>
                     <th className="w-[6.5rem] px-3 py-2.5 text-left">{t("users.columnStatus")}</th>
                     <th className="w-40 px-3 py-2.5 text-left">
                       <button className="font-semibold" onClick={() => setSortKey("lastLoginAt")} type="button">
@@ -416,6 +426,16 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
                         </td>
                         <td className="whitespace-nowrap px-3 py-3 text-xs text-slate-600">
                           {t(`users.roles.${user.role}`)}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-xs">
+                          <span className={cn(
+                            "inline-flex rounded-full border px-2 py-0.5 font-medium",
+                            user.accountType === "group"
+                              ? "border-violet-200 bg-violet-50 text-violet-800"
+                              : "border-slate-200 bg-slate-50 text-slate-700",
+                          )}>
+                            {t(user.accountType === "group" ? "users.sharedAccount" : "users.personalAccount")}
+                          </span>
                         </td>
                         <td className="px-3 py-3">
                           <span
@@ -505,7 +525,7 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
                                       )}
                                       {user.isDisabled ? t("users.enable") : t("users.disable")}
                                     </DropdownMenuItem>
-                                    {user.role === "member" && actorIsOwner ? (
+                                    {user.role === "member" && user.accountType !== "group" && actorIsOwner ? (
                                       <DropdownMenuItem
                                         disabled={bulkBusy}
                                         onSelect={() =>
@@ -608,7 +628,7 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
       </Card>
 
       <Dialog open={createOpen} onOpenChange={handleCreateOpenChange}>
-        <DialogContent className="max-w-md gap-0 overflow-hidden p-0">
+        <DialogContent className="max-h-[85vh] max-w-md gap-0 overflow-y-auto p-0">
           <DialogHeader className="border-b border-slate-100 px-6 py-5 pr-12">
             <DialogTitle>{t("users.createTitle")}</DialogTitle>
             <DialogDescription className="leading-6">{t("users.createDescription")}</DialogDescription>
@@ -628,8 +648,11 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
                 onChange={(event) => setUsername(event.target.value)}
                 placeholder={t("users.usernamePlaceholder")}
                 required
-                maxLength={80}
+                maxLength={accountType === "group" ? 73 : 80}
               />
+              {accountType === "group" ? (
+                <span className="text-xs font-normal text-slate-500">{t("groupAccounts.createDescription")}</span>
+              ) : null}
             </label>
             <label className="grid gap-2 text-sm font-medium text-slate-700" htmlFor="edgeever-new-account-display-name">
               {t("users.displayName")}
@@ -662,6 +685,20 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
               />
               <span className="text-xs font-normal text-slate-500">{t("users.passwordHint")}</span>
             </label>
+            <label className="grid gap-2 text-sm font-medium text-slate-700" htmlFor="edgeever-new-account-identity">
+              {t("users.accountType")}
+              <span className="flex items-center gap-3 rounded-md border border-slate-200 px-3 py-2.5">
+                <Switch
+                  checked={accountType === "group"}
+                  id="edgeever-new-account-identity"
+                  onCheckedChange={(checked) => setAccountType(checked ? "group" : "user")}
+                />
+                <span className="font-medium text-slate-900">
+                  {t(accountType === "group" ? "users.sharedAccount" : "users.personalAccount")}
+                </span>
+              </span>
+              <span className="text-xs font-normal leading-5 text-slate-500">{t("users.sharedAccountHint")}</span>
+            </label>
             {createMutation.isError ? <p className="text-sm font-medium text-rose-600" role="alert">{createError}</p> : null}
             <DialogFooter className="mt-1 gap-2 sm:space-x-0">
               <DialogClose asChild><Button type="button" variant="outline">{t("common.cancel")}</Button></DialogClose>
@@ -690,7 +727,7 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
       </Dialog>
 
       <Dialog open={Boolean(editUser)} onOpenChange={handleEditOpenChange}>
-        <DialogContent className="max-w-md gap-0 overflow-hidden p-0">
+        <DialogContent className="max-h-[85vh] max-w-md gap-0 overflow-y-auto p-0">
           <DialogHeader className="border-b border-slate-100 px-6 py-5 pr-12">
             <DialogTitle>{t("users.editTitle", { username: editUser?.username })}</DialogTitle>
             <DialogDescription className="leading-6">{t("users.editDescription")}</DialogDescription>
@@ -745,6 +782,28 @@ export const UserManagementCard = ({ demoMode, currentUserId = null, currentUser
                 maxLength={200}
               />
               <span className="text-xs font-normal text-slate-500">{t("users.emailHint")}</span>
+            </label>
+            <label className="grid gap-2 text-sm font-medium text-slate-700" htmlFor="edgeever-edit-account-identity">
+              {t("users.accountType")}
+              <span className="flex items-center gap-3 rounded-md border border-slate-200 px-3 py-2.5">
+                <Switch
+                  checked={editAccountType === "group"}
+                  disabled={editUser?.role !== "member"}
+                  id="edgeever-edit-account-identity"
+                  onCheckedChange={(checked) => setEditAccountType(checked ? "group" : "user")}
+                />
+                <span className="font-medium text-slate-900">
+                  {t(editAccountType === "group" ? "users.sharedAccount" : "users.personalAccount")}
+                </span>
+              </span>
+              {editAccountType === "group" ? (
+                <span className="text-xs font-normal leading-5 text-slate-500">{t("users.sharedAccountHint")}</span>
+              ) : editUser?.accountType === "group" ? (
+                <span className="text-xs font-normal leading-5 text-amber-700">{t("users.personalAccountRestoredHint")}</span>
+              ) : null}
+              {editUser?.role !== "member" ? (
+                <span className="text-xs font-normal text-slate-500">{t("users.accountTypeRoleLock")}</span>
+              ) : null}
             </label>
             {editMutation.isError ? <p className="text-sm font-medium text-rose-600" role="alert">{editError}</p> : null}
             <DialogFooter className="mt-1 gap-2 sm:space-x-0">

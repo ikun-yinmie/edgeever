@@ -2,9 +2,9 @@ import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from "
 import * as Clipboard from "expo-clipboard";
 import Constants from "expo-constants";
 import type { InstanceHealth } from "@edgeever/client";
-import { buildGitHubFeedbackUrl, formatClientDisplaySize, isClientAheadOfInstance, type AuthUser } from "@edgeever/shared";
+import { formatClientDisplaySize, isClientAheadOfInstance, type AuthUser } from "@edgeever/shared";
 import { useQuery } from "@tanstack/react-query";
-import { BackHandler, Dimensions, Linking, Modal, PixelRatio, Platform, ScrollView, Switch, View } from "react-native";
+import { BackHandler, Dimensions, Modal, PixelRatio, Platform, ScrollView, Switch, View } from "react-native";
 import { Activity, ActivityIndicator, Check, ChevronDown, ChevronLeft, ChevronRight, Cloud, Copy, ExternalLink, Image as ImageIcon, Info, LogOut, MessageSquare, MonitorSmartphone, Moon, RefreshCw, ShieldCheck, SlidersHorizontal, Sun, UserRound } from "../components/icons";
 import { Pressable, Text } from "../components/LocalizedText";
 import { useMobileLocale } from "../lib/mobile-locale";
@@ -13,6 +13,11 @@ import { useMobileUpdate } from "../lib/mobile-update";
 import type { MobileLocalePreference } from "../lib/preferences";
 import { useSession } from "../lib/session";
 import { loadMobileSyncQueueSummary } from "../lib/sync-queue";
+import { MobileAccountEmailPanel } from "../components/MobileAccountEmailPanel";
+import { MobileFeedbackPanel } from "../components/MobileFeedbackPanel";
+import { MobileLoginDevicesPanel } from "../components/MobileLoginDevicesPanel";
+import { MobileSharingPanel } from "../components/MobileSharingPanel";
+import { MobileSettingsScope, useSettingsCopy } from "../components/MobileSettingsPanelKit";
 import { AccountSecurityPanel } from "./AccountSecurityModal";
 import { getResolvedMobileLocale, isEnglishMobileLocale } from "./workspace-utils";
 import { styles } from "./workspace-styles";
@@ -53,7 +58,7 @@ const MOBILE_LOCALE_OPTIONS: Array<{ label: string; value: MobileLocalePreferenc
   { label: "English", value: "en-US" },
   { label: "日本語", value: "ja" },
 ];
-type SettingsTab = "general" | "account" | "system";
+type SettingsTab = "general" | "account" | "system" | "sharing" | "feedback";
 export type MobileLocaleMode = MobileLocalePreference;
 
 type MobileInstanceDiagnostics = {
@@ -98,6 +103,7 @@ export const SettingsView = ({
 }) => {
   const { resolvedTheme, toggleTheme } = useMobileTheme();
   const { translate } = useMobileLocale();
+  const settingsCopy = useSettingsCopy();
   const { hasUpdate } = useMobileUpdate();
   const { client, session } = useSession();
   const [activeTab, setActiveTab] = useState<SettingsTab | null>(null);
@@ -131,13 +137,16 @@ export const SettingsView = ({
   });
   const tabs: Array<{ key: SettingsTab; label: string; icon: ReactNode }> = [
     { key: "general", label: "常规设置", icon: <SlidersHorizontal color="#059669" size={17} /> },
-    { key: "account", label: "登录设置", icon: <ShieldCheck color="#059669" size={17} /> },
+    { key: "account", label: settingsCopy("账户与邮箱"), icon: <ShieldCheck color="#059669" size={17} /> },
+    { key: "sharing", label: settingsCopy("群组与共享"), icon: <UserRound color="#059669" size={17} /> },
   ];
   const systemInfoCopy = getMobileSystemInfoText(localePreference);
   const systemInfoDescription = hasUpdate ? systemInfoCopy.updateAvailableDescription : systemInfoCopy.description;
   const activeTabItem = activeTab === "system"
     ? { label: systemInfoCopy.title, icon: <Info color="#059669" size={17} /> }
-    : tabs.find((tab) => tab.key === activeTab);
+    : activeTab === "feedback"
+      ? { label: "意见反馈", icon: <MessageSquare color="#059669" size={17} /> }
+      : tabs.find((tab) => tab.key === activeTab);
   const title = activeTabItem?.label ?? "我的";
   const activeLocaleLabel = MOBILE_LOCALE_OPTIONS.find((option) => option.value === localePreference)?.label ?? "跟随系统";
   const openLocalePicker = () => {
@@ -145,22 +154,6 @@ export const SettingsView = ({
       setLocalePickerAnchor({ left, top: top + height + 4, width });
       setLocalePickerOpen(true);
     });
-  };
-  const openFeedback = async () => {
-    const [instanceResult, syncResult] = await Promise.all([
-      instanceDiagnosticsQuery.data || !client
-        ? Promise.resolve(instanceDiagnosticsQuery.data)
-        : instanceDiagnosticsQuery.refetch().then((result) => result.data),
-      syncDiagnosticsQuery.data || !session
-        ? Promise.resolve(syncDiagnosticsQuery.data)
-        : syncDiagnosticsQuery.refetch().then((result) => result.data),
-    ]);
-    void Linking.openURL(buildMobileFeedbackUrl(localePreference, {
-      connectionState: instanceResult ? "connected" : instanceDiagnosticsQuery.isError ? "failed" : "checking",
-      instance: instanceResult,
-      instanceUrl: session?.baseUrl,
-      sync: syncResult,
-    }));
   };
 
   useEffect(() => {
@@ -177,6 +170,9 @@ export const SettingsView = ({
   }, [activeTab, onClose]);
 
   const renderContent = () => {
+    if (activeTab === "sharing" || activeTab === "feedback") {
+      return <MobileSettingsScope key={activeTab}>{activeTab === "sharing" ? <MobileSharingPanel /> : <MobileFeedbackPanel />}</MobileSettingsScope>;
+    }
     if (activeTab === "system") {
       return (
         <View style={styles.settingsDetailList}>
@@ -235,9 +231,11 @@ export const SettingsView = ({
             </Text>
           </View>
         </View>
+        <MobileSettingsScope><MobileAccountEmailPanel /></MobileSettingsScope>
         <View style={styles.settingsGroup}>
           <AccountSecurityPanel active />
         </View>
+        <MobileSettingsScope><MobileLoginDevicesPanel /></MobileSettingsScope>
         <View style={styles.settingsLogoutCard}>
           <Pressable onPress={onSignOut} style={styles.settingsLogoutButton}>
             <LogOut color="#ffffff" size={17} />
@@ -268,7 +266,7 @@ export const SettingsView = ({
           <Text numberOfLines={1} style={styles.settingsThemeText}>{resolvedTheme === "dark" ? "切换到浅色模式" : "切换到深色模式"}</Text>
         </Pressable>
       </View>
-      <ScrollView contentContainerStyle={styles.settingsScrollContent} style={styles.viewBody}>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.settingsScrollContent} style={styles.viewBody}>
         {activeTab === null ? (
           <View style={styles.settingsDetailList}>
             <View style={styles.settingsMenu}>
@@ -304,7 +302,7 @@ export const SettingsView = ({
                 </View>
                 <ChevronRight color="#94a3b8" size={17} />
               </Pressable>
-              <Pressable accessibilityRole="link" onPress={() => void openFeedback()} style={[styles.settingsMenuRow, styles.settingsMenuRowBorder]}>
+              <Pressable accessibilityRole="button" onPress={() => setActiveTab("feedback")} style={[styles.settingsMenuRow, styles.settingsMenuRowBorder]}>
                 <View style={styles.settingsMenuLabel}>
                   <View style={[styles.settingsMenuIcon, styles.settingsFeedbackIcon]}><MessageSquare color="#64748b" size={17} /></View>
                   <View style={styles.settingsFeedbackCopy}>
@@ -312,7 +310,7 @@ export const SettingsView = ({
                     <Text style={styles.settingsFeedbackDescription}>报告问题或提出功能建议</Text>
                   </View>
                 </View>
-                <ExternalLink color="#94a3b8" size={17} />
+                <ChevronRight color="#94a3b8" size={17} />
               </Pressable>
             </View>
           </View>
@@ -760,33 +758,4 @@ const getMobileSystemInfoGroups = (
       title: copy.connectionSection,
     },
   ];
-};
-
-const buildMobileFeedbackUrl = (
-  localePreference: MobileLocaleMode,
-  diagnostics: Parameters<typeof getMobileSystemInfoGroups>[1] = {},
-) => {
-  const english = isEnglishMobileLocale(localePreference);
-  const infoGroups = getMobileSystemInfoGroups(localePreference, diagnostics);
-
-  return buildGitHubFeedbackUrl({
-    contentHeading: english ? "Feedback" : "反馈内容",
-    contentPrompt: english
-      ? "Describe the problem, steps to reproduce it, or the feature you would like to see."
-      : "请描述遇到的问题、复现步骤，或你希望增加的功能。",
-    privacyNotice: english
-      ? "GitHub Issues are public. Do not include passwords, tokens, instance URLs, or private note content."
-      : "GitHub Issue 公开可见，请勿提交密码、Token、实例地址或私人笔记内容。",
-    systemInfo: infoGroups.flatMap((group) => group.items
-      .filter((item) => !item.localOnly)
-      .map((item) => ({
-        label: `${group.title} / ${item.label}`,
-        value: item.value,
-      }))),
-    systemInfoHeading: english ? "System information" : "系统信息",
-    systemInfoNotice: english
-      ? "The following information was generated by EdgeEver to help diagnose the issue."
-      : "以下信息由 EdgeEver 自动生成，可帮助定位问题。",
-    titlePrefix: english ? "[Feedback] " : "[反馈] ",
-  });
 };

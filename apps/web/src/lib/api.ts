@@ -4,7 +4,7 @@ import {
   type EdgeEverClientRequestContext,
 } from "@edgeever/client";
 import type { AuthSession } from "@edgeever/shared";
-import { normalizeInstanceUrl } from "@edgeever/shared";
+import { classifySessionPlatform, normalizeInstanceUrl } from "@edgeever/shared";
 import { createClientUuid } from "./client-id";
 import { readDesktopInstanceCandidates } from "./desktop-instance-urls";
 
@@ -197,16 +197,17 @@ export const probeDesktopInstanceUrls = async (urls: string[]) => {
 
 const createWebDeviceId = () => `web-${createClientUuid()}`;
 
-/**
- * The server limits a personal account to one login per terminal, so the client
- * names its terminal explicitly instead of relying on user-agent heuristics.
- */
-export const resolveLoginClientKind = (): "desktop" | "mobile" | "web" => {
-  if (typeof window === "undefined") return "web";
-  if (window.edgeeverDesktop?.isAvailable) return "desktop";
-  return /iPhone|iPad|iPod|Android|Mobile|IEMobile|Opera Mini/i.test(navigator.userAgent)
-    ? "mobile"
-    : "web";
+/** Browsers, including mobile web, use a separate slot from native apps. */
+export const resolveLoginClientKind = (): "desktop" | "web" => {
+  if (typeof window !== "undefined" && window.edgeeverDesktop?.isAvailable) return "desktop";
+  return "web";
+};
+
+export const resolveLoginClientPlatform = () => {
+  if (typeof navigator === "undefined") return "unknown";
+  // iPadOS may use the desktop Safari user agent.
+  if (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1) return "ios";
+  return classifySessionPlatform(navigator.userAgent);
 };
 
 export const getOrCreateClientDeviceId = () => {
@@ -408,6 +409,7 @@ export const api = {
       ...payload,
       deviceId: getOrCreateClientDeviceId(),
       clientKind: resolveLoginClientKind(),
+      clientPlatform: resolveLoginClientPlatform(),
     });
     desktopSessionRejected = false;
     return session;

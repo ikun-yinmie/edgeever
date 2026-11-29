@@ -47,6 +47,7 @@ export const useMobileLocalMirrorSync = ({
             }
             setInitialSyncProgress(progress);
             const invalidations = [
+              queryClient.invalidateQueries({ queryKey: ["mobile", "task-memos"] }),
               queryClient.invalidateQueries({ queryKey: ["mobile", "memos"] }),
               queryClient.invalidateQueries({ queryKey: ["mobile", "search"] }),
             ];
@@ -60,6 +61,7 @@ export const useMobileLocalMirrorSync = ({
         if (active) {
           await Promise.all([
             queryClient.invalidateQueries({ queryKey: ["mobile", "notebooks"] }),
+            queryClient.invalidateQueries({ queryKey: ["mobile", "task-memos"] }),
             queryClient.invalidateQueries({ queryKey: ["mobile", "memos"] }),
             queryClient.invalidateQueries({ queryKey: ["mobile", "search"] }),
           ]);

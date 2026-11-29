@@ -44,6 +44,15 @@ export const formatMobileLoginError = (error: unknown, locale: MobileLoginLocale
         rayId,
       );
     }
+    if (error.code === "session_platform_conflict") {
+      return appendDiagnostics(
+        english
+          ? "This account is signed in on another device with the same operating system and client type. This sign-in was refused; the existing session remains active. Sign it out in Signed-in devices or wait for it to expire."
+          : "该账号已在另一设备的相同系统、相同客户端类型登录。本次登录已被拒绝，原会话保持有效。请先在「登录设备」退出原会话，或等待其到期。",
+        "session_platform_conflict",
+        rayId,
+      );
+    }
     if (error.code === "login_rate_limited" || error.status === 429) {
       return appendDiagnostics(
         english ? "Too many sign-in attempts. Try again later." : "登录尝试次数过多，请稍后再试。",
