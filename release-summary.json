@@ -1,20 +1,20 @@
 {
-  "version": "1.111.1",
+  "version": "1.112.0",
   "changes": {
     "en-US": [
-      "Filter notes by status (in progress, completed, cancelled, no status) across the web list, desktop sidecar, and mobile app; refine nested task list indentation",
-      "Rework the login error surface: collapse diagnostics (error code, CF-Ray, time, client version) into an expandable details drawer with one-tap copy",
-      "Unify the remaining loading states: assets-pane skeleton, branded share-page loading, and the standard settings loading indicator"
+      "Bring Android up to date with task overview and filtering, group sharing and permitted shared-note editing, verified email, in-app feedback, and login-device management.",
+      "Separate native apps from mobile Web and limit personal accounts to one Web session and one native-client session per operating system. Conflicting new logins are refused while existing sessions stay active.",
+      "Let administrators explicitly mark shared accounts in member management. Shared accounts allow concurrent logins without granting additional management or note-access permissions."
     ],
     "zh-CN": [
-      "笔记列表支持按状态筛选（进行中/已完成/已取消/无状态），Web、桌面与手机端全端生效；优化嵌套待办列表缩进",
-      "登录失败提示美化：错误代码默认折叠进「详细信息」抽屉，展开显示错误代码/CF-Ray/发生时间/版本并支持一键复制",
-      "补齐加载效果：附件资源库改骨架屏、公开分享页启用品牌加载动画、设置卡加载样式统一"
+      "补齐 Android 待办总览与筛选、群组共享及授权编辑、邮箱绑定验证、站内反馈和登录设备管理。",
+      "区分手机客户端与手机 Web；个人账号在每个操作系统分别允许一个 Web 和一个客户端登录，冲突时拒绝新登录并保留原会话。",
+      "成员管理支持由管理员明确指定共享账号，允许多人同时登录；共享身份不额外授予管理或笔记访问权限。"
     ],
     "ja": [
-      "ノートをステータス（進行中・完了・取消し・ステータスなし）で絞り込めるようにし、Web・デスクトップ・モバイルで利用可能に。ネストしたタスクリストのインデントを調整",
-      "ログインエラー表示を刷新：診断情報（エラーコード・CF-Ray・発生時刻・バージョン）を「詳細情報」に折りたたみ、ワンタップでコピー可能に",
-      "ローディング表示を統一：添付リソースのスケルトン、共有ページのブランドローディング、設定カードのインジケータを整える"
+      "Android にタスク一覧と絞り込み、グループ共有と権限に応じた共有ノート編集、メール確認、アプリ内フィードバック、ログイン端末管理を追加。",
+      "ネイティブアプリとモバイル Web を区別し、個人アカウントは OS ごとに Web とアプリ各1端末でログイン可能に。競合する新規ログインは拒否し、既存セッションは維持します。",
+      "管理者がメンバー管理で共有アカウントを明示的に指定可能に。共有アカウントは同時ログインを許可しますが、管理権限やノートへのアクセス権限は追加しません。"
     ]
   }
 }
