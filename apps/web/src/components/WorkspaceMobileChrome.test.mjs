@@ -8,6 +8,15 @@ const sharedSource = readFileSync(new URL("./SharedWithMePane.tsx", import.meta.
 
 const sharedMemoHandler = workspaceSource.split("const handleOpenSharedMemo = (memoId: string) => {")[1]?.split("const handleBackToMemoList")[0] ?? "";
 
+describe("mobile canvas-note creation", () => {
+  test("offers canvas as a separate type while regular notes keep the no-kind action", () => {
+    expect(chromeSource).toContain('onCreateMemo: (kind?: DiagramKind | "handwriting") => void;');
+    expect(chromeSource).toContain('onSelect={() => onCreateMemo("handwriting")}');
+    expect(chromeSource).toContain('t("diagram.handwritingNote")');
+    expect(chromeSource).toContain('onSelect={() => onCreateMemo()}');
+  });
+});
+
 describe("mobile groups and outgoing shares", () => {
   test("exposes group pages and both outgoing-share scopes in the notebook picker", () => {
     expect(chromeSource).toContain("data-mobile-groups");

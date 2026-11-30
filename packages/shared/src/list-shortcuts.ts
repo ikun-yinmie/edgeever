@@ -293,12 +293,20 @@ export const toggleTaskItemCollapseAtSelection = (
   return true;
 };
 
+/** Content offset of a list item's child block at `index` (relative to the item's content start). */
+const offsetOfChildren = (item: ProseMirrorNode, index: number) => {
+  let offset = 0;
+  for (let child = 0; child < index; child += 1) offset += item.child(child).nodeSize;
+  return offset;
+};
+
 /**
  * Splits the current taskItem into a new sibling taskItem while ensuring that:
  * 1. The new taskItem does NOT inherit inline marks (such as textStyle backgroundColor, color, fontSize, bold, italic).
  * 2. tr.setStoredMarks([]) is cleared so that any typing in the new task item begins clean without formatting.
  * 3. Attributes such as checked: false and collapsed: false are reset on the new taskItem.
  * 4. Splitting a task's leading paragraph keeps its existing sub-content on the original item.
+ * 5. Enter at the end of an expanded parent's title appends a child task under its existing children.
  */
 export const splitTaskItemWithoutInheritedMarks = (
   state: EditorState,
@@ -316,13 +324,36 @@ export const splitTaskItemWithoutInheritedMarks = (
   if (taskItemDepth < 1) return false;
 
   const taskItem = selection.$from.node(taskItemDepth);
-  if (
-    taskItem.childCount > 1
-    && selection.$from.depth === taskItemDepth + 1
+  const inLeadingTitle = selection.$from.depth === taskItemDepth + 1
     && selection.$from.index(taskItemDepth) === 0
     && selection.$from.parent.type === state.schema.nodes.paragraph
-    && selection.$from.sameParent(selection.$to)
-  ) {
+    && selection.$from.sameParent(selection.$to);
+
+  if (inLeadingTitle && taskItem.childCount > 1 && taskItem.attrs.collapsed !== true) {
+    // Enter at the end of an expanded parent's title appends an empty child task
+    // to the parent's sub-list (after the existing children, before any trailing
+    // paragraph) instead of a sibling that lands after every child.
+    const subListIndex = taskItem.childCount >= 2 && taskItem.child(1).type.name === "taskList"
+      ? 1
+      : taskItem.lastChild?.type.name === "taskList" ? taskItem.childCount - 1 : -1;
+    if (selection.empty && selection.from === selection.$from.end() && subListIndex >= 0) {
+      if (!dispatch) return true;
+      const subListPos = selection.$from.before(taskItemDepth) + 1 + offsetOfChildren(taskItem, subListIndex);
+      const newChild = taskItem.type.create(
+        { checked: false, collapsed: false },
+        state.schema.nodes.paragraph.create(),
+      );
+      const subListEnd = subListPos + taskItem.child(subListIndex).nodeSize - 1;
+      const tr = state.tr.insert(subListEnd, newChild);
+      const cursor = subListEnd + 2;
+      tr.setSelection(TextSelection.create(tr.doc, cursor));
+      tr.setStoredMarks([]);
+      dispatch(tr.scrollIntoView());
+      return true;
+    }
+  }
+
+  if (inLeadingTitle && taskItem.childCount > 1) {
     if (!dispatch) return true;
 
     // A title split must not reparent the task's existing descendants.

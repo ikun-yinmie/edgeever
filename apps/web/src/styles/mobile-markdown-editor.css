@@ -486,6 +486,28 @@ input {
   font-feature-settings: "chws" 1;
 }
 
+/* A saved pixel width must not enlarge the mobile grid's intrinsic track. */
+.edgeever-mobile-tiptap-editor:has(.edgeever-handwriting-canvas) {
+  min-width: 0;
+}
+
+/* Break out only the page canvas body; title, toolbar and window scrolling stay in place. */
+.mobile-editor-main:has(.edgeever-mobile-tiptap-editor[data-handwriting-host] [data-handwriting-page="true"]) {
+  padding-bottom: 0;
+}
+
+.edgeever-mobile-tiptap-editor[data-handwriting-host]:has([data-handwriting-page="true"]) {
+  width: calc(100% + 32px);
+  max-width: none;
+  margin-inline: -16px;
+}
+
+.edgeever-mobile-tiptap-editor[data-handwriting-host]:has([data-handwriting-page="true"]) [data-handwriting-page="true"] {
+  max-width: none;
+  min-height: 0;
+  padding: 0;
+}
+
 /* Keep semantic emphasis visible even though the standalone shell disables
  * synthetic font faces globally. Both values preserve nested bold-italic text. */
 .edgeever-mobile-tiptap-content strong,

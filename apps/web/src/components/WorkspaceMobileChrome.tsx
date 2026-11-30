@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Boxes, ChevronDown, ChevronRight, Clock, FileText, Home, Link2, Network, Plus, Search, Share2, UserRound, Users, Workflow, X } from "lucide-react";
+import { Boxes, ChevronDown, ChevronRight, Clock, FileText, Home, Link2, Network, PenLine, Plus, Search, Share2, UserRound, Users, Workflow, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api } from "@/lib/api";
 import type { SharedPaneTarget } from "@/lib/shared-with-me";
@@ -64,7 +64,7 @@ export const MobileBottomNav = ({
   activeItem: MobileBottomNavItem;
   canCreateMemo: boolean;
   isCreating: boolean;
-  onCreateMemo: (kind?: DiagramKind) => void;
+  onCreateMemo: (kind?: DiagramKind | "handwriting") => void;
   onHome: () => void;
   onOpenRecent: () => void;
   onOpenSettings: () => void;
@@ -94,6 +94,7 @@ export const MobileBottomNav = ({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="center" side="top" sideOffset={8} className="w-52">
             <DropdownMenuItem onSelect={() => onCreateMemo()}><FileText className="h-4 w-4" />{t("diagram.normalNote")}</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onCreateMemo("handwriting")}><PenLine className="h-4 w-4" />{t("diagram.handwritingNote")}</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => onCreateMemo("mind-map")}><Network className="h-4 w-4" />{t("diagram.mindMap")}</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => onCreateMemo("flowchart")}><Workflow className="h-4 w-4" />{t("diagram.flowchart")}</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => onCreateMemo("architecture")}><Boxes className="h-4 w-4" />{t("diagram.architecture")}</DropdownMenuItem>

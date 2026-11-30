@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData, type QueryKey } from "@tanstack/react-query";
 import * as Clipboard from "expo-clipboard";
-import type { ListMemosResponse, MemoFilterMode, MemoSortMode } from "@edgeever/client";
+import type { ListMemosResponse, LinkedMemoShareCandidate, MemoFilterMode, MemoSortMode } from "@edgeever/client";
 import {
   ActivityIndicator,
   CheckSquare,
@@ -19,7 +19,8 @@ import {
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Alert, Pressable, Text } from "../components/LocalizedText";
-import { ApiRequestError } from "@edgeever/client";
+import { ApiRequestError, createMemoShareSelection, LinkedMemoShareSelectionError } from "@edgeever/client";
+import { MobileLinkedMemoShareModal } from "../components/MobileSharingPanel";
 import { DEFAULT_MEMO_TITLE, getNotebookDescendantIds, hasDiagramDocumentMarker, markdownToDoc, type MemoDetail } from "@edgeever/shared";
 import type { MemoTask, MemoTaskMark } from "@edgeever/shared/memo-tasks";
 import { prepareMobileTaskUpdate } from "../lib/mobile-task-update";
@@ -33,7 +34,7 @@ import {
   type MobileLocalePreference,
   type MobileMemoListDensity,
 } from "../lib/preferences";
-import { useMobileLocale } from "../lib/mobile-locale";
+import { useMobileLinkedShareCopy, useMobileLocale } from "../lib/mobile-locale";
 import { useSession } from "../lib/session";
 import {
   clearMobileMemoUpdateQueueItem,
@@ -69,7 +70,7 @@ import MobileWebClipCapture from "../components/MobileWebClipCapture";
 import { MobileCreateChoiceModal, MobileTemplatePickerModal } from "../components/MobileTemplatePicker";
 import { useMobileTheme } from "../lib/mobile-theme";
 import { useMobileUpdateAvailable } from "../lib/mobile-update";
-import { type MobileCreateMemoSeed } from "../lib/mobile-templates";
+import { createMobileCanvasNoteSeed, type MobileCreateMemoSeed } from "../lib/mobile-templates";
 import {
   buildMobileWebClipDraft,
   buildMobileWebClipDraftFromRenderedPage,
@@ -145,7 +146,8 @@ export const WorkspaceScreen = ({
   onIncomingShareHandled?: () => void;
 }) => {
   const { resolvedTheme } = useMobileTheme();
-  const { preference: localePreference, resolvedLocale, setPreference: setLocalePreference } = useMobileLocale();
+  const { preference: localePreference, resolvedLocale, setPreference: setLocalePreference, translate } = useMobileLocale();
+  const linkedShareCopy = useMobileLinkedShareCopy();
   const hasUpdate = useMobileUpdateAvailable();
   refreshWorkspaceThemeStyles(resolvedTheme);
   const { client, session, signOut } = useSession();
@@ -180,6 +182,9 @@ export const WorkspaceScreen = ({
   const [tagFilterPickerOpen, setTagFilterPickerOpen] = useState(false);
   const [richEditingSession, setRichEditingSession] = useState<RichEditingSession | null>(null);
   const [revisionMemo, setRevisionMemo] = useState<MemoDetail | null>(null);
+  const [linkedSharePrompt, setLinkedSharePrompt] = useState<{ memo: MemoDetail; candidates: LinkedMemoShareCandidate[]; truncated?: boolean; error?: string } | null>(null);
+  const linkedShareLookupPending = useRef(false);
+  const shareCreateAttempted = useRef(false);
   const {
     clearSelection,
     enterSelectionMode,
@@ -997,23 +1002,83 @@ export const WorkspaceScreen = ({
   });
 
   const shareMemoMutation = useMutation({
-    mutationFn: async (memo: MemoDetail) => {
+    mutationFn: async ({ memo, selectedMemoIds = [] }: { memo: MemoDetail; selectedMemoIds?: string[] }) => {
+      shareCreateAttempted.current = false;
       if (!client || !session) {
         throw new Error("Client is not ready");
       }
 
-      const response = await client.createMemoShare(memo.id);
-      const shareUrl = `${session.baseUrl.replace(/\/+$/, "")}/share/${encodeURIComponent(response.share.token)}`;
-      await NativeShare.share({
-        message: `${memo.title?.trim() || DEFAULT_MEMO_TITLE}\n${shareUrl}`,
-        title: memo.title?.trim() || DEFAULT_MEMO_TITLE,
-        url: shareUrl,
+      const response = await createMemoShareSelection({
+        memoId: memo.id,
+        selectedMemoIds,
+        loadCandidates: () => client.listLinkedMemoShareCandidates(memo.id),
+        shareMemo: (id) => {
+          shareCreateAttempted.current = true;
+          return client.createMemoShare(id);
+        },
       });
+      if (!response) throw new Error("Share link was not created");
+      return `${session.baseUrl.replace(/\/+$/, "")}/share/${encodeURIComponent(response.share.token)}`;
     },
-    onError: () => {
-      Alert.alert("分享失败", "无法创建分享链接，请检查网络后重试。");
+    onSuccess: async (shareUrl, { memo }) => {
+      setLinkedSharePrompt(null);
+      try {
+        await NativeShare.share({
+          message: `${memo.title?.trim() || translate(DEFAULT_MEMO_TITLE)}\n${shareUrl}`,
+          title: memo.title?.trim() || translate(DEFAULT_MEMO_TITLE),
+          url: shareUrl,
+        });
+      } catch (error) {
+        // Creating the grants succeeded; a system share-sheet error is not a
+        // failed or partially completed batch of linked-note grants.
+        Alert.alert("分享失败", error instanceof Error ? error.message : translate("请稍后重试"));
+      }
+    },
+    onError: async (error, { memo, selectedMemoIds = [] }) => {
+      const message = error instanceof LinkedMemoShareSelectionError
+        ? linkedShareCopy.selectionChanged
+        : selectedMemoIds.length
+          ? shareCreateAttempted.current ? linkedShareCopy.shareError : linkedShareCopy.loadError
+          : translate("无法创建分享链接，请检查网络后重试。");
+      if (selectedMemoIds.length && client) {
+        try {
+          const result = await client.listLinkedMemoShareCandidates(memo.id);
+          setLinkedSharePrompt({ memo, ...result, error: message });
+          return;
+        } catch {
+          setLinkedSharePrompt(null);
+          Alert.alert("分享失败", `${message}\n\n${linkedShareCopy.loadError}`, [
+            { text: "取消", style: "cancel" },
+            { text: "只分享当前笔记", onPress: () => shareMemoMutation.mutate({ memo }) },
+          ]);
+          return;
+        }
+      }
+      setLinkedSharePrompt(null);
+      Alert.alert("分享失败", message);
     },
   });
+
+  const beginMemoShare = async (memo: MemoDetail) => {
+    if (!client || linkedShareLookupPending.current || shareMemoMutation.isPending) return;
+    linkedShareLookupPending.current = true;
+    try {
+      const result = await client.listLinkedMemoShareCandidates(memo.id);
+      if (result.candidates.length || result.truncated) {
+        setLinkedSharePrompt({ memo, ...result });
+        return;
+      }
+    } catch {
+      Alert.alert(linkedShareCopy.title, linkedShareCopy.loadError, [
+        { text: "取消", style: "cancel" },
+        { text: "只分享当前笔记", onPress: () => shareMemoMutation.mutate({ memo }) },
+      ]);
+      return;
+    } finally {
+      linkedShareLookupPending.current = false;
+    }
+    shareMemoMutation.mutate({ memo });
+  };
 
   const moveMemosMutation = useMutation({
     mutationFn: async ({ memoIds, notebookId }: { memoIds: string[]; notebookId: string }) => {
@@ -1351,7 +1416,7 @@ export const WorkspaceScreen = ({
           void runForcedSync();
         }}
         onRestore={(memo) => restoreMemoMutation.mutate(memo)}
-        onShare={(memo) => shareMemoMutation.mutate(memo)}
+        onShare={(memo) => void beginMemoShare(memo)}
         syncError={selectedMemoSyncError}
         syncStatus={selectedMemoSyncStatus}
         updateMutation={localUpdateMemoMutation}
@@ -1413,6 +1478,7 @@ export const WorkspaceScreen = ({
         bottomOffset={58 + safeAreaInsets.bottom}
         canCreate={canCreateMemo}
         onBlank={() => openCreateMemo()}
+        onCanvas={() => openCreateMemo(createMobileCanvasNoteSeed(translate("画布笔记")))}
         onClose={() => setCreateChoiceOpen(false)}
         onTemplate={openCreateFromTemplate}
         visible={createChoiceOpen}
@@ -1425,6 +1491,16 @@ export const WorkspaceScreen = ({
         onSelect={(seed) => openCreateMemo(seed)}
         visible={templatePickerOpen}
       />
+
+      {linkedSharePrompt ? <MobileLinkedMemoShareModal
+        key={linkedSharePrompt.memo.id}
+        candidates={linkedSharePrompt.candidates}
+        truncated={linkedSharePrompt.truncated}
+        error={linkedSharePrompt.error}
+        busy={shareMemoMutation.isPending}
+        onCancel={() => setLinkedSharePrompt(null)}
+        onShare={(selectedMemoIds) => shareMemoMutation.mutate({ memo: linkedSharePrompt.memo, selectedMemoIds })}
+      /> : null}
 
       <Modal animationType="fade" statusBarTranslucent transparent visible={isImportingShare}>
         <View style={styles.shareImportBackdrop}>

@@ -158,6 +158,8 @@ import { EDITOR_CONTENT_MAX_WIDTH, EDITOR_CONTENT_MAX_WIDTH_COLLAPSED } from "@/
 import {
   countMemoCharacters,
   createEdgeEverDocumentExtensions,
+  createHandwritingCanvasAttributes,
+  HANDWRITING_CANVAS_NODE_TYPE,
   docToMarkdown,
   MEMO_CONTENT_STYLE,
   markdownToDoc,
@@ -5061,6 +5063,13 @@ const RichEditorPane = ({
             onPickExternalLink={openExternalLinkDialog}
             externalLinkActive={externalLinkActive}
             onPickNoteLink={() => setNoteLinkPickerOpen(true)}
+            onInsertHandwritingCanvas={() => {
+              if (!editor || editor.isDestroyed) return;
+              editor.chain().focus().insertContent({
+                type: HANDWRITING_CANVAS_NODE_TYPE,
+                attrs: createHandwritingCanvasAttributes(),
+              }).run();
+            }}
             onPickMathFormula={() => openMathFormula()}
             memoTheme={effectiveReadOnly ? undefined : memoEditorTheme}
             onMemoThemeChange={effectiveReadOnly ? undefined : handleMemoThemeChange}
@@ -5089,6 +5098,7 @@ const RichEditorPane = ({
       <div className="relative flex min-h-0 min-w-0 flex-1">
       <div
         ref={setEditorScrollContainerRef}
+        data-handwriting-host="true"
         data-editor-theme={isNamedEditorTheme(resolvedEditorTheme) ? resolvedEditorTheme : "custom"}
         data-paper-theme={isPaperEditorTheme(resolvedEditorTheme) ? "true" : undefined}
         data-theme-bg-image={!isNamedEditorTheme(resolvedEditorTheme) && customEditorTheme.backgroundImage ? "true" : undefined}
@@ -5148,6 +5158,7 @@ const RichEditorPane = ({
             />
           )}
         <div
+          data-handwriting-wrapper="true"
           onClickCapture={
             !useMobilePlainTextEditor && !useMarkdownSourceEditor
               ? handleEditorClickCapture
@@ -5166,6 +5177,7 @@ const RichEditorPane = ({
           )}
         >
           <div
+            data-handwriting-wrapper="true"
             className={cn(
               "min-w-0 flex-1 transition-[max-width] duration-200",
               useMarkdownSourceEditor && "flex h-full min-h-0 flex-col",

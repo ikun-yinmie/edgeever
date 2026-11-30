@@ -4,7 +4,8 @@ import { BookOpen, Code2, EyeOff, FileText } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { CollaborationGroupMember } from "@/lib/api";
 import { ApiRequestError, api } from "@/lib/api";
-import type { ShareDisplayPolicySummary } from "@edgeever/client";
+import { createMemoShareSelection, LinkedMemoShareSelectionError, type ShareDisplayPolicySummary } from "@edgeever/client";
+import { LinkedMemoSharePicker, useLinkedMemoShareSelection } from "./LinkedMemoSharePicker";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -106,24 +107,50 @@ const useGroupShareForm = ({ groups, memoId, onCancel, onShared }: Omit<ShareToG
     enabled: Boolean(groupId),
   });
 
+  const linkedSelection = useLinkedMemoShareSelection(targetId, targetType === "memo" && Boolean(targetId) && Boolean(groupId), groupId);
   const createMutation = useMutation({
-    mutationFn: () =>
-      api.createGroupShare(groupId, {
+    mutationFn: async () => {
+      setError(null);
+      const shareMemo = (id: string) => api.createGroupShare(groupId, {
+        targetType: "memo",
+        targetId: id,
+        editMode,
+        editorUserIds: editMode === "group" ? editorIds : [],
+        displayPolicy,
+        allowCopy,
+      });
+      if (targetType === "memo") return createMemoShareSelection({
+        memoId: targetId,
+        selectedMemoIds: linkedSelection.selectedMemoIds,
+        loadCandidates: linkedSelection.loadCandidates,
+        shareMemo,
+      });
+      return api.createGroupShare(groupId, {
         targetType,
         targetId,
         editMode,
         editorUserIds: editMode === "group" ? editorIds : [],
         displayPolicy,
         allowCopy,
-      }),
+      });
+    },
     onSuccess: onShared,
+    onSettled: () => {
+      if (targetType === "memo") return linkedSelection.query.refetch();
+    },
     onError: (mutationError) => {
+      const selectionChanged = mutationError instanceof LinkedMemoShareSelectionError;
+      if (selectionChanged) linkedSelection.reset();
       setError(
-        mutationError instanceof ApiRequestError && mutationError.code === "already_shared"
-          ? t("sharedPane.alreadyShared")
-          : mutationError instanceof ApiRequestError
-            ? mutationError.message
-            : String(mutationError),
+        selectionChanged
+          ? t("sharing.linkedNotes.selectionChanged", { defaultValue: "Linked notes changed. No shares were created; review the selection and try again." })
+          : linkedSelection.selectedMemoIds.length > 0
+            ? t("sharing.linkedNotes.shareError", { defaultValue: "Sharing did not finish. Some notes may already be shared; review the selection and retry. Completed shares stay active." })
+            : mutationError instanceof ApiRequestError && mutationError.code === "already_shared"
+              ? t("sharedPane.alreadyShared")
+              : mutationError instanceof ApiRequestError
+                ? mutationError.message
+                : String(mutationError),
       );
     },
   });
@@ -151,6 +178,7 @@ const useGroupShareForm = ({ groups, memoId, onCancel, onShared }: Omit<ShareToG
     error,
     groupId,
     hasPresetMemo,
+    linkedSelection,
     membersQuery,
     memoOptions,
     needle,
@@ -286,6 +314,10 @@ export const ShareToGroupForm = ({ groups, memoId, memoTitle, onCancel, onShared
               </div>
             </div>
           )}
+
+          {form.targetType === "memo" && form.targetId && form.groupId ? (
+            <LinkedMemoSharePicker selection={form.linkedSelection} disabled={form.createMutation.isPending} />
+          ) : null}
 
           <div className="space-y-2">
             <p className="text-sm font-medium text-slate-700">{t("sharedPane.whoCanEdit")}</p>

@@ -4,6 +4,7 @@ export type MobileEditorLocale = "zh-CN" | "en-US" | "ja";
 
 export type MobileEditorToolbarActionId =
   | "image"
+  | "handwritingCanvas"
   | "bold"
   | "bulletList"
   | "taskList"
@@ -21,6 +22,7 @@ export const MOBILE_EDITOR_ACTIVE_FLAGS = {
 
 export const MOBILE_EDITOR_TOOLBAR_ACTIONS = [
   { id: "image", activeFlag: 0 },
+  { id: "handwritingCanvas", activeFlag: 0 },
   { id: "bold", activeFlag: MOBILE_EDITOR_ACTIVE_FLAGS.bold },
   { id: "bulletList", activeFlag: MOBILE_EDITOR_ACTIVE_FLAGS.bulletList },
   { id: "taskList", activeFlag: MOBILE_EDITOR_ACTIVE_FLAGS.taskList },
@@ -39,6 +41,7 @@ const MOBILE_EDITOR_COPY = {
     toolbar: "编辑器工具栏",
     actions: {
       image: "上传图片",
+      handwritingCanvas: "插入手写画布",
       bold: "加粗",
       bulletList: "无序列表",
       taskList: "任务清单",
@@ -60,6 +63,7 @@ const MOBILE_EDITOR_COPY = {
     toolbar: "Editor toolbar",
     actions: {
       image: "Upload image",
+      handwritingCanvas: "Insert handwriting canvas",
       bold: "Bold",
       bulletList: "Bullet list",
       taskList: "Task list",
@@ -81,6 +85,7 @@ const MOBILE_EDITOR_COPY = {
     toolbar: "エディタのツールバー",
     actions: {
       image: "画像をアップロード",
+      handwritingCanvas: "手書きキャンバスを挿入",
       bold: "太字",
       bulletList: "箇条書き",
       taskList: "タスクリスト",

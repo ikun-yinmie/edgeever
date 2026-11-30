@@ -1,0 +1,1219 @@
+import { mergeAttributes, Node, type Editor, type NodeViewRenderer } from "@tiptap/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { NodeSelection, Plugin, Selection, TextSelection } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
+
+export const HANDWRITING_CANVAS_NODE_TYPE = "edgeeverHandwritingCanvas" as const;
+export const HANDWRITING_CANVAS_MARKDOWN_LANGUAGE = "edgeever-handwriting-canvas" as const;
+export const HANDWRITING_CANVAS_LABEL = "Handwriting canvas" as const;
+export const HANDWRITING_CANVAS_WIDTH = 1024;
+export const HANDWRITING_CANVAS_HEIGHT = 512;
+export const MAX_HANDWRITING_CANVAS_HEIGHT = 8192;
+export const MIN_HANDWRITING_WINDOW_WIDTH = 240;
+export const MIN_HANDWRITING_WINDOW_HEIGHT = 180;
+export const MAX_HANDWRITING_WINDOW_SIZE = 4096;
+export const MAX_HANDWRITING_STROKES = 500;
+export const MAX_HANDWRITING_POINTS_PER_STROKE = 2048;
+export const MAX_HANDWRITING_POINTS_TOTAL = 20_000;
+export const MAX_HANDWRITING_JSON_LENGTH = 2_000_000;
+
+export type HandwritingPoint = { x: number; y: number; pressure: number };
+export type HandwritingStroke = {
+  id: string;
+  points: HandwritingPoint[];
+  color: string;
+  width: number;
+};
+export type HandwritingCanvasLayout = "window" | "page";
+export type HandwritingCanvasAttributes = {
+  id: string;
+  strokesJson: string;
+  layout: HandwritingCanvasLayout;
+  height: number;
+  windowWidth: number | null;
+  windowHeight: number | null;
+};
+
+export type HandwritingCanvasLabels = {
+  canvas: string;
+  pen: string;
+  color: string;
+  width: string;
+  eraser: string;
+  undo: string;
+  clear: string;
+  window: string;
+  page: string;
+  pageHint: string;
+  resize: string;
+  resizeHint: string;
+};
+
+export type HandwritingCanvasOptions = {
+  /** Overrides built-in English/Chinese labels; unspecified labels use the editor DOM language. */
+  labels?: Partial<HandwritingCanvasLabels>;
+  initialColor?: string;
+  initialWidth?: number;
+};
+
+const DEFAULT_COLOR = "#1f2937";
+const MIN_STROKE_WIDTH = 0.5;
+const MAX_STROKE_WIDTH = 48;
+const COLOR_PATTERN = /^#[\da-f]{6}$/i;
+const ID_PATTERN = /^[\w.:@-]{1,160}$/;
+const FENCE_PATTERN = /^```edgeever-handwriting-canvas[ \t]*\n([\s\S]*?)\n```(?:\n|$)/;
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+const round = (value: number) => Math.round(value * 100) / 100;
+
+export const normalizeHandwritingColor = (value: unknown, fallback = DEFAULT_COLOR): string =>
+  typeof value === "string" && COLOR_PATTERN.test(value) ? value.toLowerCase() : fallback;
+
+export const normalizeHandwritingWidth = (value: unknown, fallback = 3): number => {
+  const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  return Number.isFinite(number) ? round(clamp(number, MIN_STROKE_WIDTH, MAX_STROKE_WIDTH)) : fallback;
+};
+
+export const normalizeHandwritingCanvasLayout = (value: unknown): HandwritingCanvasLayout =>
+  value === "page" ? "page" : "window";
+
+export const normalizeHandwritingCanvasHeight = (value: unknown): number => {
+  const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  return Number.isFinite(number)
+    ? Math.ceil(clamp(number, HANDWRITING_CANVAS_HEIGHT, MAX_HANDWRITING_CANVAS_HEIGHT))
+    : HANDWRITING_CANVAS_HEIGHT;
+};
+
+/** Window pixels are presentation only; logical ink coordinates never shrink. */
+const normalizeWindowSize = (value: unknown, minimum: number): number | null => {
+  const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  return Number.isFinite(number) ? Math.round(clamp(number, minimum, MAX_HANDWRITING_WINDOW_SIZE)) : null;
+};
+
+export const normalizeHandwritingWindowWidth = (value: unknown): number | null =>
+  normalizeWindowSize(value, MIN_HANDWRITING_WINDOW_WIDTH);
+
+export const normalizeHandwritingWindowHeight = (value: unknown): number | null =>
+  normalizeWindowSize(value, MIN_HANDWRITING_WINDOW_HEIGHT);
+
+const normalizePoint = (value: unknown, height = HANDWRITING_CANVAS_HEIGHT): HandwritingPoint | null => {
+  if (!isRecord(value)) return null;
+  const { x, y, pressure } = value;
+  if (typeof x !== "number" || !Number.isFinite(x) || typeof y !== "number" || !Number.isFinite(y)) {
+    return null;
+  }
+  const finitePressure = typeof pressure === "number" && Number.isFinite(pressure) ? pressure : 0.5;
+  return {
+    x: round(clamp(x, 0, HANDWRITING_CANVAS_WIDTH)),
+    y: round(clamp(y, 0, height)),
+    pressure: round(clamp(finitePressure, 0, 1)),
+  };
+};
+
+const parseUnknownStrokes = (value: unknown): unknown => {
+  if (typeof value !== "string") return value;
+  if (value.length > MAX_HANDWRITING_JSON_LENGTH) return null;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+};
+
+/** Validate and bound untrusted stroke data before it reaches a DOM or SVG attribute. */
+export const normalizeHandwritingStrokes = (value: unknown, height = HANDWRITING_CANVAS_HEIGHT): HandwritingStroke[] => {
+  const canvasHeight = normalizeHandwritingCanvasHeight(height);
+  const parsed = parseUnknownStrokes(value);
+  if (!Array.isArray(parsed)) return [];
+  const strokes: HandwritingStroke[] = [];
+  const ids = new Set<string>();
+  let totalPoints = 0;
+
+  for (const candidate of parsed.slice(0, MAX_HANDWRITING_STROKES)) {
+    if (!isRecord(candidate)) continue;
+    const rawId = candidate.id;
+    const id = typeof rawId === "string" && ID_PATTERN.test(rawId) ? rawId : "";
+    if (!id || ids.has(id) || !Array.isArray(candidate.points)) continue;
+    const remaining = MAX_HANDWRITING_POINTS_TOTAL - totalPoints;
+    if (remaining <= 0) break;
+    const points: HandwritingPoint[] = [];
+    for (const point of candidate.points.slice(0, Math.min(MAX_HANDWRITING_POINTS_PER_STROKE, remaining))) {
+      const normalized = normalizePoint(point, canvasHeight);
+      if (normalized) points.push(normalized);
+    }
+    if (!points.length) continue;
+    ids.add(id);
+    totalPoints += points.length;
+    strokes.push({
+      id,
+      points,
+      color: normalizeHandwritingColor(candidate.color),
+      width: normalizeHandwritingWidth(candidate.width),
+    });
+  }
+  return strokes;
+};
+
+export const normalizeHandwritingCanvasAttributes = (value: unknown): HandwritingCanvasAttributes | null => {
+  if (!isRecord(value)) return null;
+  const rawId = value.id;
+  const id = typeof rawId === "string" && ID_PATTERN.test(rawId) ? rawId : "";
+  if (!id) return null;
+  const rawStrokes = value.strokesJson ?? value.strokes ?? "[]";
+  if (typeof rawStrokes === "string" && rawStrokes.length > MAX_HANDWRITING_JSON_LENGTH) return null;
+  const parsed = parseUnknownStrokes(rawStrokes);
+  if (!Array.isArray(parsed)) return null;
+  return {
+    id,
+    strokesJson: JSON.stringify(normalizeHandwritingStrokes(parsed, normalizeHandwritingCanvasHeight(value.height))),
+    layout: normalizeHandwritingCanvasLayout(value.layout),
+    height: normalizeHandwritingCanvasHeight(value.height),
+    windowWidth: normalizeHandwritingWindowWidth(value.windowWidth),
+    windowHeight: normalizeHandwritingWindowHeight(value.windowHeight),
+  };
+};
+
+const escapeHtmlAttribute = (value: string) => value
+  .replaceAll("&", "&amp;")
+  .replaceAll('"', "&quot;")
+  .replaceAll("<", "&lt;")
+  .replaceAll(">", "&gt;");
+
+export const handwritingCanvasToMarkdown = (attributes: HandwritingCanvasAttributes): string => {
+  const normalized = normalizeHandwritingCanvasAttributes(attributes);
+  if (!normalized) return "";
+  return `\`\`\`${HANDWRITING_CANVAS_MARKDOWN_LANGUAGE}\n${JSON.stringify({
+    id: normalized.id,
+    strokes: JSON.parse(normalized.strokesJson),
+    layout: normalized.layout,
+    height: normalized.height,
+    windowWidth: normalized.windowWidth,
+    windowHeight: normalized.windowHeight,
+  })}\n\`\`\``;
+};
+
+type StrokeShape = { tag: "circle" | "path"; attrs: Record<string, string | number> };
+
+/** Share geometry between the live preview, DOMOutputSpec, and standalone SVG. */
+const strokeShapes = (stroke: HandwritingStroke): StrokeShape[] => {
+  const pressureWidth = (pressure: number) => round(stroke.width * (0.25 + pressure * 0.75));
+  if (stroke.points.length === 1) {
+    const point = stroke.points[0]!;
+    return [{ tag: "circle", attrs: {
+      cx: point.x, cy: point.y, r: round(pressureWidth(point.pressure) / 2), fill: stroke.color,
+    } }];
+  }
+  const shapes: StrokeShape[] = [];
+  for (let index = 1; index < stroke.points.length; index += 1) {
+    const point = stroke.points[index]!;
+    const previous = stroke.points[index - 1]!;
+    const width = pressureWidth((previous.pressure + point.pressure) / 2);
+    const last = shapes[shapes.length - 1];
+    // Mouse/touch and equal-pressure pen segments can share a single path.
+    if (last?.attrs["stroke-width"] === width) {
+      last.attrs.d += ` L${point.x} ${point.y}`;
+    } else {
+      shapes.push({ tag: "path", attrs: {
+        d: `M${previous.x} ${previous.y} L${point.x} ${point.y}`,
+        fill: "none",
+        stroke: stroke.color,
+        "stroke-width": width,
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      } });
+    }
+  }
+  return shapes;
+};
+
+const svgFallbackMarkup = (strokes: HandwritingStroke[], height = HANDWRITING_CANVAS_HEIGHT) => {
+  const shapes = strokes.flatMap(strokeShapes).map(({ tag, attrs }) =>
+    `<${tag} ${Object.entries(attrs).map(([key, value]) => `${key}="${escapeHtmlAttribute(String(value))}"`).join(" ")}/>`).join("");
+  return `<svg xmlns="${SVG_NAMESPACE}" viewBox="0 0 ${HANDWRITING_CANVAS_WIDTH} ${height}" role="img" aria-label="${HANDWRITING_CANVAS_LABEL}" style="display:block;width:100%;height:auto">${shapes}</svg>`;
+};
+
+const labelsForLanguage = (language: string): HandwritingCanvasLabels => {
+  const normalized = language.toLowerCase();
+  if (normalized.startsWith("zh")) {
+    return { canvas: "手写画布", pen: "画笔", color: "颜色", width: "笔画粗细", eraser: "橡皮擦", undo: "撤销", clear: "清空", window: "窗口画布", page: "整篇画布", pageHint: "正文已保留，切回窗口画布即可继续编辑文字。", resize: "调整画布大小", resizeHint: "拖动右下角调整大小；方向键微调，Shift 加速，Enter 重置，Esc 取消。" };
+  }
+  if (normalized.startsWith("ja")) {
+    return { canvas: "手書きキャンバス", pen: "ペン", color: "色", width: "線の太さ", eraser: "消しゴム", undo: "元に戻す", clear: "クリア", window: "ウィンドウ表示", page: "ノート全体", pageHint: "本文は保持されています。ウィンドウ表示に戻すと編集できます。", resize: "キャンバスのサイズを変更", resizeHint: "右下をドラッグ、矢印キーで調整、Shift で加速、Enter でリセット、Esc でキャンセル。" };
+  }
+  return { canvas: HANDWRITING_CANVAS_LABEL, pen: "Pen", color: "Color", width: "Width", eraser: "Eraser", undo: "Undo", clear: "Clear", window: "Window canvas", page: "Full note canvas", pageHint: "Your text is preserved. Switch to window canvas to edit it.", resize: "Resize canvas", resizeHint: "Drag the corner or use arrow keys; Shift for larger steps, Enter to reset, Esc to cancel." };
+};
+
+const createId = () => {
+  const crypto = globalThis.crypto;
+  if (crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return `stroke-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
+};
+
+/** Build fresh node attributes (including a unique canvas ID) for insertion. */
+export const createHandwritingCanvasAttributes = (
+  strokes: unknown = [],
+  options: { layout?: HandwritingCanvasLayout; height?: number; windowWidth?: number | null; windowHeight?: number | null } = {},
+): HandwritingCanvasAttributes => ({
+  id: createId(),
+  strokesJson: JSON.stringify(normalizeHandwritingStrokes(strokes, options.height)),
+  layout: normalizeHandwritingCanvasLayout(options.layout),
+  height: normalizeHandwritingCanvasHeight(options.height),
+  windowWidth: normalizeHandwritingWindowWidth(options.windowWidth),
+  windowHeight: normalizeHandwritingWindowHeight(options.windowHeight),
+});
+
+const pointSegmentDistanceSquared = (point: HandwritingPoint, start: HandwritingPoint, end: HandwritingPoint) => {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const lengthSquared = dx * dx + dy * dy;
+  const t = lengthSquared === 0
+    ? 0
+    : clamp(((point.x - start.x) * dx + (point.y - start.y) * dy) / lengthSquared, 0, 1);
+  const x = start.x + t * dx;
+  const y = start.y + t * dy;
+  return (point.x - x) ** 2 + (point.y - y) ** 2;
+};
+
+const segmentDistanceSquared = (
+  start: HandwritingPoint, end: HandwritingPoint,
+  otherStart: HandwritingPoint, otherEnd: HandwritingPoint,
+) => {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const otherDx = otherEnd.x - otherStart.x;
+  const otherDy = otherEnd.y - otherStart.y;
+  const cross = dx * otherDy - dy * otherDx;
+  if (cross !== 0) {
+    const offsetX = otherStart.x - start.x;
+    const offsetY = otherStart.y - start.y;
+    const t = (offsetX * otherDy - offsetY * otherDx) / cross;
+    const u = (offsetX * dy - offsetY * dx) / cross;
+    if (t >= 0 && t <= 1 && u >= 0 && u <= 1) return 0;
+  }
+  return Math.min(
+    pointSegmentDistanceSquared(start, otherStart, otherEnd),
+    pointSegmentDistanceSquared(end, otherStart, otherEnd),
+    pointSegmentDistanceSquared(otherStart, start, end),
+    pointSegmentDistanceSquared(otherEnd, start, end),
+  );
+};
+
+// Plugin view updates also run for setEditable(..., false), which emits no event.
+const pageCanvasPosition = (doc: ProseMirrorNode): number | null => {
+  let position: number | null = null;
+  doc.descendants((node, pos) => {
+    if (position !== null) return false;
+    if (node.type.name === HANDWRITING_CANVAS_NODE_TYPE && node.attrs.layout === "page") {
+      position = pos;
+      return false;
+    }
+    return true;
+  });
+  return position;
+};
+
+const pageCanvasDecorations = (doc: ProseMirrorNode, position: number) => {
+  const decorations: Decoration[] = [];
+  doc.descendants((node, pos) => {
+    if (pos === position) return false;
+    if (pos < position && pos + node.nodeSize > position) return true;
+    if (node.isBlock) {
+      decorations.push(Decoration.node(pos, pos + node.nodeSize, { style: "display:none", "aria-hidden": "true" }));
+      return false;
+    }
+    return true;
+  });
+  return DecorationSet.create(doc, decorations);
+};
+
+const handwritingViewUpdates = new WeakMap<Editor, Set<() => void>>();
+
+const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer => ({ editor, node, view, getPos }) => {
+  let current = node;
+  let strokes = normalizeHandwritingStrokes(node.attrs.strokesJson, node.attrs.height);
+  let displayHeight = normalizeHandwritingCanvasHeight(node.attrs.height);
+  let mode: "pen" | "eraser" = "pen";
+  let color = normalizeHandwritingColor(options.initialColor);
+  let width = normalizeHandwritingWidth(options.initialWidth);
+  let active: { pointerId: number; points: HandwritingPoint[]; mode: "pen" | "eraser"; color: string; width: number } | null = null;
+  let destroyed = false;
+  let resizing: {
+    pointerId: number; x: number; y: number; width: number; height: number;
+    nextWidth: number; nextHeight: number; maxWidth: number;
+  } | null = null;
+  const undoHistory: { before: HandwritingStroke[]; after: string }[] = [];
+  let limitReached = false;
+
+  const dom = document.createElement("figure");
+  dom.className = "edgeever-handwriting-canvas";
+  dom.dataset.type = HANDWRITING_CANVAS_NODE_TYPE;
+  dom.contentEditable = "false";
+  dom.style.cssText = "display:block;margin:1em 0;padding:12px;border:1px solid #8885;border-radius:12px;box-sizing:border-box;max-width:100%;";
+
+  const toolbar = document.createElement("div");
+  toolbar.className = "edgeever-handwriting-toolbar";
+  toolbar.setAttribute("role", "toolbar");
+  toolbar.style.cssText = "display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;";
+  const surface = document.createElement("div");
+  surface.className = "edgeever-handwriting-surface";
+  surface.style.cssText = "box-sizing:border-box;width:100%;min-height:180px;aspect-ratio:2/1;overflow:hidden;border:1px solid #8884;border-radius:8px;background:transparent;touch-action:none;user-select:none;-webkit-user-select:none;";
+  const svg = document.createElementNS(SVG_NAMESPACE, "svg");
+  svg.setAttribute("viewBox", `0 0 ${HANDWRITING_CANVAS_WIDTH} ${HANDWRITING_CANVAS_HEIGHT}`);
+  svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+  svg.setAttribute("aria-hidden", "true");
+  svg.style.cssText = "display:block;width:100%;height:100%;overflow:hidden;touch-action:none;";
+  surface.appendChild(svg);
+
+  const button = () => {
+    const element = document.createElement("button");
+    element.type = "button";
+    element.style.cssText = "min-height:40px;padding:6px 10px;border:1px solid #8886;border-radius:8px;background:transparent;color:inherit;font:inherit;touch-action:manipulation;";
+    element.addEventListener("pointerdown", (event) => event.stopPropagation());
+    element.addEventListener("mousedown", (event) => event.preventDefault());
+    return element;
+  };
+  const penButton = button();
+  const eraserButton = button();
+  const undoButton = button();
+  const clearButton = button();
+  const windowButton = button();
+  const pageButton = button();
+  const colorLabel = document.createElement("label");
+  const colorText = document.createElement("span");
+  const colorInput = document.createElement("input");
+  colorInput.type = "color";
+  colorInput.value = color;
+  colorInput.style.cssText = "width:36px;height:36px;padding:2px;border:1px solid #8886;border-radius:8px;background:transparent;vertical-align:middle;";
+  const widthLabel = document.createElement("label");
+  const widthText = document.createElement("span");
+  const widthInput = document.createElement("input");
+  widthInput.type = "range";
+  widthInput.min = String(MIN_STROKE_WIDTH);
+  widthInput.max = String(MAX_STROKE_WIDTH);
+  widthInput.step = "0.5";
+  widthInput.value = String(width);
+  widthInput.style.cssText = "width:96px;vertical-align:middle;touch-action:manipulation;";
+  colorLabel.appendChild(colorText);
+  colorLabel.appendChild(colorInput);
+  widthLabel.appendChild(widthText);
+  widthLabel.appendChild(widthInput);
+  toolbar.appendChild(penButton);
+  toolbar.appendChild(eraserButton);
+  toolbar.appendChild(colorLabel);
+  toolbar.appendChild(widthLabel);
+  toolbar.appendChild(undoButton);
+  toolbar.appendChild(clearButton);
+  toolbar.appendChild(windowButton);
+  toolbar.appendChild(pageButton);
+  const status = document.createElement("div");
+  status.className = "edgeever-handwriting-status";
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  status.style.cssText = "margin-top:8px;font-size:0.875em;";
+  status.hidden = true;
+  dom.appendChild(toolbar);
+  dom.appendChild(surface);
+  dom.appendChild(status);
+  const pageHint = document.createElement("p");
+  pageHint.style.cssText = "margin:8px 0 0;font-size:0.875em;opacity:0.7;";
+  pageHint.hidden = true;
+  dom.appendChild(pageHint);
+  const resizeRow = document.createElement("div");
+  resizeRow.className = "edgeever-handwriting-resize";
+  resizeRow.style.cssText = "display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:6px;";
+  const resizeHint = document.createElement("span");
+  resizeHint.id = `handwriting-resize-${createId()}`;
+  resizeHint.style.cssText = "font-size:12px;opacity:0.7;min-width:0;";
+  const resizeSize = document.createElement("span");
+  resizeSize.style.cssText = "font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums;";
+  resizeSize.setAttribute("aria-hidden", "true");
+  const resizeHandle = document.createElement("button");
+  resizeHandle.type = "button";
+  resizeHandle.textContent = "↘";
+  resizeHandle.style.cssText = "flex:none;width:36px;height:36px;padding:0;border:1px solid #8886;border-radius:8px;background:transparent;color:inherit;font:inherit;font-size:22px;cursor:nwse-resize;touch-action:none;user-select:none;-webkit-user-select:none;";
+  resizeHandle.setAttribute("aria-describedby", resizeHint.id);
+  resizeHandle.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight ArrowUp ArrowDown Home End Enter Space Escape");
+  resizeRow.appendChild(resizeHint);
+  resizeRow.appendChild(resizeSize);
+  resizeRow.appendChild(resizeHandle);
+  dom.appendChild(resizeRow);
+
+  const locale = () => {
+    const language = view.dom.closest<HTMLElement>("[lang]")?.lang
+      || view.dom.lang
+      || view.dom.ownerDocument.documentElement.lang
+      || "en";
+    return { ...labelsForLanguage(language), ...options.labels };
+  };
+
+  const renderStrokes = () => {
+    const visible = [...strokes];
+    if (active?.mode === "pen" && active.points.length) {
+      visible.push({ id: "__draft__", points: active.points, color: active.color, width: active.width });
+    }
+    const fragment = document.createDocumentFragment();
+    for (const stroke of visible) {
+      for (const { tag, attrs } of strokeShapes(stroke)) {
+        const shape = document.createElementNS(SVG_NAMESPACE, tag);
+        for (const [key, value] of Object.entries(attrs)) shape.setAttribute(key, String(value));
+        fragment.appendChild(shape);
+      }
+    }
+    if (active?.mode === "eraser" && active.points.length) {
+      for (const point of active.points) {
+        const dot = document.createElementNS(SVG_NAMESPACE, "circle");
+        dot.setAttribute("cx", String(point.x));
+        dot.setAttribute("cy", String(point.y));
+        dot.setAttribute("r", "14");
+        dot.setAttribute("fill", "#ef444433");
+        fragment.appendChild(dot);
+      }
+    }
+    svg.replaceChildren(fragment);
+    svg.setAttribute("aria-label", locale().canvas);
+  };
+
+  const freshNode = (): { pos: number; node: ProseMirrorNode } | null => {
+    if (destroyed || editor.isDestroyed || typeof getPos !== "function") return null;
+    try {
+      const pos = getPos();
+      if (typeof pos !== "number") return null;
+      const target = editor.state.doc.nodeAt(pos);
+      return target?.type.name === HANDWRITING_CANVAS_NODE_TYPE && target.attrs.id === current.attrs.id
+        ? { pos, node: target } : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const updateLayout = (page: boolean) => {
+    dom.dataset.layout = page ? "page" : "window";
+    dom.style.margin = page ? "0" : "1em 0";
+    const windowWidth = resizing?.nextWidth ?? normalizeHandwritingWindowWidth(current.attrs.windowWidth);
+    const windowHeight = resizing?.nextHeight ?? normalizeHandwritingWindowHeight(current.attrs.windowHeight);
+    dom.style.width = !page && windowWidth !== null ? `${windowWidth}px` : "";
+    surface.style.aspectRatio = page || windowHeight !== null ? "auto" : "2/1";
+    surface.style.height = !page && windowHeight !== null ? `${windowHeight}px` : "";
+    let height = normalizeHandwritingCanvasHeight(current.attrs.height);
+    if (page) {
+      const host = view.dom.closest<HTMLElement>("[data-handwriting-host]");
+      const hostRect = host?.getBoundingClientRect();
+      const viewport = dom.ownerDocument.defaultView;
+      const visualViewport = viewport?.visualViewport;
+      const viewportBottom = visualViewport
+        ? visualViewport.offsetTop + visualViewport.height
+        : viewport?.innerHeight ?? 900;
+      const bottom = Math.min(hostRect ? hostRect.top + hostRect.height : viewportBottom, viewportBottom);
+      const hintHeight = pageHint.getBoundingClientRect().height + 8;
+      const availableHeight = Math.max(240, bottom - surface.getBoundingClientRect().top - hintHeight - 16);
+      surface.style.height = `${Math.floor(availableHeight)}px`;
+      const rect = surface.getBoundingClientRect();
+      if (rect.width > 2) {
+        height = Math.max(height, normalizeHandwritingCanvasHeight(availableHeight / (rect.width - 2) * HANDWRITING_CANVAS_WIDTH));
+      }
+    }
+    if (!page && windowHeight !== null) {
+      const rect = surface.getBoundingClientRect();
+      if (rect.width > 2) {
+        height = Math.max(height, normalizeHandwritingCanvasHeight((windowHeight - 2) / (rect.width - 2) * HANDWRITING_CANVAS_WIDTH));
+      }
+    }
+    displayHeight = height;
+    svg.setAttribute("viewBox", `0 0 ${HANDWRITING_CANVAS_WIDTH} ${displayHeight}`);
+    const rect = dom.getBoundingClientRect();
+    resizeSize.textContent = `${Math.round(rect.width)} × ${Math.round(surface.getBoundingClientRect().height)}`;
+  };
+
+  const pointCount = (items: HandwritingStroke[]) => items.reduce((sum, stroke) => sum + stroke.points.length, 0);
+  const atCapacity = () => strokes.length >= MAX_HANDWRITING_STROKES || pointCount(strokes) >= MAX_HANDWRITING_POINTS_TOTAL;
+  const showLimit = () => {
+    limitReached = true;
+    updateControls();
+  };
+  const commitStrokes = (next: HandwritingStroke[], recordHistory = true) => {
+    const fresh = freshNode();
+    if (!fresh || !editor.isEditable) return false;
+    // Normalization bounds untrusted imports; it must never silently truncate a
+    // locally drawn stroke or the user would see ink disappear on pointerup.
+    if (next.length > MAX_HANDWRITING_STROKES || pointCount(next) > MAX_HANDWRITING_POINTS_TOTAL
+      || next.some((stroke) => stroke.points.length > MAX_HANDWRITING_POINTS_PER_STROKE)) {
+      showLimit();
+      return false;
+    }
+    const normalized = normalizeHandwritingStrokes(next, Math.max(displayHeight, normalizeHandwritingCanvasHeight(fresh.node.attrs.height)));
+    const strokesJson = JSON.stringify(normalized);
+    if (strokesJson.length > MAX_HANDWRITING_JSON_LENGTH) {
+      showLimit();
+      return false;
+    }
+    const before = normalizeHandwritingStrokes(fresh.node.attrs.strokesJson, fresh.node.attrs.height);
+    const beforeJson = JSON.stringify(before);
+    if (undoHistory.length && undoHistory[undoHistory.length - 1]!.after !== beforeJson) undoHistory.length = 0;
+    if (strokesJson === beforeJson) return false;
+    if (recordHistory) {
+      undoHistory.push({ before, after: strokesJson });
+      if (undoHistory.length > 100) undoHistory.shift();
+    }
+    limitReached = false;
+    strokes = normalized;
+    // Preserve the latest other attrs. strokesJson itself is still one LWW
+    // value across devices; this is not per-stroke collaborative merging.
+    editor.view.dispatch(editor.state.tr.setNodeMarkup(fresh.pos, undefined, {
+      ...fresh.node.attrs,
+      strokesJson,
+      height: Math.max(displayHeight, normalizeHandwritingCanvasHeight(fresh.node.attrs.height)),
+    }));
+    if (!destroyed) {
+      renderStrokes();
+      updateControls();
+    }
+    return true;
+  };
+
+  const updateControls = () => {
+    const labels = locale();
+    toolbar.setAttribute("aria-label", labels.canvas);
+    penButton.textContent = labels.pen;
+    penButton.setAttribute("aria-label", labels.pen);
+    eraserButton.textContent = labels.eraser;
+    eraserButton.setAttribute("aria-label", labels.eraser);
+    undoButton.textContent = labels.undo;
+    undoButton.setAttribute("aria-label", labels.undo);
+    clearButton.textContent = labels.clear;
+    clearButton.setAttribute("aria-label", labels.clear);
+    colorLabel.setAttribute("aria-label", labels.color);
+    colorLabel.dataset.label = labels.color;
+    colorText.textContent = `${labels.color} `;
+    widthLabel.setAttribute("aria-label", labels.width);
+    widthLabel.dataset.label = labels.width;
+    widthText.textContent = `${labels.width} `;
+    colorInput.setAttribute("aria-label", labels.color);
+    widthInput.setAttribute("aria-label", labels.width);
+    const editable = editor.isEditable;
+    toolbar.hidden = !editable;
+    // Inline display:flex overrides the browser's [hidden] rule.
+    toolbar.style.display = editable ? "flex" : "none";
+    surface.style.touchAction = editable ? "none" : "auto";
+    svg.style.touchAction = editable ? "none" : "auto";
+    for (const control of [penButton, eraserButton, undoButton, clearButton, colorInput, widthInput, windowButton, pageButton]) {
+      control.disabled = !editable;
+    }
+    dom.dataset.editable = String(editable);
+    windowButton.textContent = labels.window;
+    windowButton.setAttribute("aria-label", labels.window);
+    pageButton.textContent = labels.page;
+    pageButton.setAttribute("aria-label", labels.page);
+    const page = editable && pageCanvasPosition(editor.state.doc) === freshNode()?.pos;
+    windowButton.setAttribute("aria-pressed", String(!page));
+    pageButton.setAttribute("aria-pressed", String(page));
+    pageHint.textContent = labels.pageHint;
+    pageHint.hidden = !page;
+    resizeRow.hidden = !editable || page;
+    resizeRow.style.display = editable && !page ? "flex" : "none";
+    resizeHandle.disabled = !editable || page;
+    resizeHandle.setAttribute("aria-label", labels.resize);
+    resizeHint.textContent = labels.resizeHint;
+    if ((!editable || page) && resizing) cancelResize();
+    updateLayout(page);
+    penButton.disabled = !editable || atCapacity();
+    penButton.setAttribute("aria-pressed", String(mode === "pen"));
+    eraserButton.setAttribute("aria-pressed", String(mode === "eraser"));
+    undoButton.disabled = !editable || undoHistory.length === 0;
+    clearButton.disabled = !editable || strokes.length === 0;
+    colorInput.value = normalizeHandwritingColor(color);
+    widthInput.value = String(width);
+    status.hidden = !editable || !(limitReached || atCapacity());
+    status.textContent = status.hidden ? "" : `Canvas limit reached (${strokes.length}/${MAX_HANDWRITING_STROKES} strokes; ${pointCount(strokes)}/${MAX_HANDWRITING_POINTS_TOTAL} points; ${MAX_HANDWRITING_POINTS_PER_STROKE} points/stroke). ${labels.undo} / ${labels.eraser} / ${labels.clear}`;
+  };
+  const setMode = (next: "pen" | "eraser") => {
+    if (destroyed || !editor.isEditable) return;
+    finishDraft();
+    mode = next;
+    updateControls();
+  };
+  const setLayout = (layout: HandwritingCanvasLayout) => {
+    if (destroyed || !editor.isEditable) return;
+    cancelResize();
+    finishDraft();
+    const latest = freshNode();
+    if (!latest || normalizeHandwritingCanvasLayout(latest.node.attrs.layout) === layout
+      && (layout !== "page" || pageCanvasPosition(editor.state.doc) === latest.pos)) return;
+    const transaction = editor.state.tr;
+    if (layout === "page") {
+      editor.state.doc.descendants((other, pos) => {
+        if (pos !== latest.pos && other.type.name === HANDWRITING_CANVAS_NODE_TYPE && other.attrs.layout === "page") {
+          transaction.setNodeMarkup(pos, undefined, { ...other.attrs, layout: "window" });
+        }
+      });
+    }
+    transaction.setNodeMarkup(latest.pos, undefined, { ...latest.node.attrs, layout });
+    if (layout === "page") {
+      transaction.setSelection(NodeSelection.create(transaction.doc, latest.pos));
+    } else {
+      // Returning to prose must not leave the entire canvas selected for the
+      // next character/delete key. Prefer nearby text without changing its body.
+      const after = latest.pos + latest.node.nodeSize;
+      const selection = Selection.findFrom(transaction.doc.resolve(after), 1, true)
+        ?? Selection.findFrom(transaction.doc.resolve(latest.pos), -1, true);
+      if (selection) {
+        transaction.setSelection(TextSelection.create(transaction.doc, selection.$head.end()));
+      } else {
+        // Imported canvas-only documents have no text cursor destination.
+        transaction.insert(after, editor.state.schema.nodes.paragraph!.create());
+        transaction.setSelection(TextSelection.create(transaction.doc, after + 1));
+      }
+    }
+    editor.view.dispatch(transaction.scrollIntoView());
+  };
+  windowButton.addEventListener("click", () => setLayout("window"));
+  pageButton.addEventListener("click", () => setLayout("page"));
+  penButton.addEventListener("click", () => setMode("pen"));
+  eraserButton.addEventListener("click", () => setMode("eraser"));
+  colorInput.addEventListener("input", () => {
+    if (!destroyed && editor.isEditable) color = normalizeHandwritingColor(colorInput.value);
+  });
+  widthInput.addEventListener("input", () => {
+    if (!destroyed && editor.isEditable) width = normalizeHandwritingWidth(widthInput.value);
+  });
+  undoButton.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    finishDraft();
+    const latest = freshNode();
+    if (!latest || !editor.isEditable) return;
+    const history = undoHistory[undoHistory.length - 1];
+    if (!history || history.after !== JSON.stringify(normalizeHandwritingStrokes(latest.node.attrs.strokesJson, latest.node.attrs.height))) {
+      undoHistory.length = 0;
+    } else if (commitStrokes(history.before, false)) {
+      undoHistory.pop();
+    }
+    updateControls();
+  });
+  clearButton.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    finishDraft();
+    commitStrokes([]);
+  });
+
+  const eventPoint = (event: PointerEvent): HandwritingPoint | null => {
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const rawPressure = event.pointerType === "mouse" && event.pressure === 0 ? 0.5 : event.pressure;
+    const scale = Math.min(rect.width / HANDWRITING_CANVAS_WIDTH, rect.height / displayHeight);
+    const left = rect.left + (rect.width - HANDWRITING_CANVAS_WIDTH * scale) / 2;
+    const top = rect.top + (rect.height - displayHeight * scale) / 2;
+    return normalizePoint({
+      x: (event.clientX - left) / scale,
+      y: (event.clientY - top) / scale,
+      pressure: rawPressure,
+    }, displayHeight);
+  };
+  const takeDraft = () => {
+    const draft = active;
+    active = null;
+    if (draft) {
+      try { surface.releasePointerCapture(draft.pointerId); } catch { /* capture may already be lost */ }
+    }
+    return draft;
+  };
+  const finishDraft = () => {
+    const draft = takeDraft();
+    if (!draft || destroyed) return;
+    if (draft.mode === "pen" && draft.points.length) {
+      const latest = freshNode();
+      if (latest && editor.isEditable) {
+        const remoteStrokes = normalizeHandwritingStrokes(latest.node.attrs.strokesJson, latest.node.attrs.height);
+        const newStroke: HandwritingStroke = {
+          id: createId(),
+          points: draft.points,
+          color: draft.color,
+          width: draft.width,
+        };
+        commitStrokes([...remoteStrokes, newStroke]);
+      }
+    } else if (draft.mode === "eraser" && draft.points.length) {
+      const latest = freshNode();
+      if (latest && editor.isEditable) {
+        const currentStrokes = normalizeHandwritingStrokes(latest.node.attrs.strokesJson, latest.node.attrs.height);
+        const remaining = currentStrokes.filter((stroke) => {
+          const radiusSquared = (14 + stroke.width / 2) ** 2;
+          for (let i = 0; i < draft.points.length; i += 1) {
+            const end = draft.points[i]!;
+            const start = draft.points[Math.max(0, i - 1)]!;
+            if (stroke.points.length === 1) {
+              if (pointSegmentDistanceSquared(stroke.points[0]!, start, end) <= radiusSquared) return false;
+              continue;
+            }
+            for (let j = 1; j < stroke.points.length; j += 1) {
+              if (segmentDistanceSquared(start, end, stroke.points[j - 1]!, stroke.points[j]!) <= radiusSquared) return false;
+            }
+          }
+          return true;
+        });
+        commitStrokes(remaining);
+      }
+    }
+    renderStrokes();
+    updateControls();
+  };
+
+  const resizeWindow = dom.ownerDocument.defaultView;
+  const windowActive = () => {
+    const latest = freshNode();
+    return !!latest && editor.isEditable && normalizeHandwritingCanvasLayout(latest.node.attrs.layout) === "window";
+  };
+  const availableWidth = () => {
+    const parent = dom.parentElement ?? view.dom;
+    const style = resizeWindow?.getComputedStyle?.(parent);
+    const padding = (parseFloat(style?.paddingLeft ?? "0") || 0) + (parseFloat(style?.paddingRight ?? "0") || 0);
+    return Math.max(1, Math.min(MAX_HANDWRITING_WINDOW_SIZE, Math.floor(parent.getBoundingClientRect().width - padding)));
+  };
+  const takeResize = () => {
+    const draft = resizing;
+    resizing = null;
+    if (draft) {
+      try { resizeHandle.releasePointerCapture(draft.pointerId); } catch { /* capture may already be lost */ }
+    }
+    return draft;
+  };
+  const cancelResize = () => {
+    if (!takeResize() || destroyed) return;
+    updateLayout(editor.isEditable && pageCanvasPosition(editor.state.doc) === freshNode()?.pos);
+  };
+  const commitWindowSize = (windowWidth: number | null, windowHeight: number | null) => {
+    const latest = freshNode();
+    if (!latest || !windowActive()) return;
+    const nextWidth = normalizeHandwritingWindowWidth(windowWidth);
+    const nextHeight = normalizeHandwritingWindowHeight(windowHeight);
+    if (nextWidth === normalizeHandwritingWindowWidth(latest.node.attrs.windowWidth)
+      && nextHeight === normalizeHandwritingWindowHeight(latest.node.attrs.windowHeight)) return;
+    editor.view.dispatch(editor.state.tr.setNodeMarkup(latest.pos, undefined, {
+      ...latest.node.attrs, windowWidth: nextWidth, windowHeight: nextHeight,
+    }));
+  };
+  const resizeDown = (event: PointerEvent) => {
+    if (!windowActive() || resizing || event.button !== 0 || event.isPrimary === false) return;
+    finishDraft();
+    const rect = dom.getBoundingClientRect();
+    const surfaceRect = surface.getBoundingClientRect();
+    if (rect.width <= 0 || surfaceRect.height <= 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    resizeHandle.focus({ preventScroll: true });
+    resizing = {
+      pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+      width: rect.width, height: surfaceRect.height,
+      nextWidth: rect.width, nextHeight: surfaceRect.height, maxWidth: availableWidth(),
+    };
+    try { resizeHandle.setPointerCapture(event.pointerId); } catch { /* window listeners cover WebView capture failures */ }
+  };
+  const resizeMove = (event: PointerEvent) => {
+    if (!resizing || resizing.pointerId !== event.pointerId) return;
+    if (!windowActive()) { cancelResize(); return; }
+    event.preventDefault();
+    event.stopPropagation();
+    const maxWidth = Math.min(resizing.maxWidth, availableWidth());
+    resizing.nextWidth = Math.round(clamp(resizing.width + event.clientX - resizing.x, Math.min(MIN_HANDWRITING_WINDOW_WIDTH, maxWidth), maxWidth));
+    resizing.nextHeight = Math.round(clamp(resizing.height + event.clientY - resizing.y, MIN_HANDWRITING_WINDOW_HEIGHT, MAX_HANDWRITING_WINDOW_SIZE));
+    updateLayout(false);
+  };
+  const resizeUp = (event: PointerEvent) => {
+    if (!resizing || resizing.pointerId !== event.pointerId) return;
+    resizeMove(event);
+    const draft = takeResize();
+    if (draft && (draft.nextWidth !== draft.width || draft.nextHeight !== draft.height)) {
+      commitWindowSize(draft.nextWidth, draft.nextHeight);
+    }
+    if (!destroyed) updateControls();
+  };
+  const resizeCancel = (event: PointerEvent) => {
+    if (resizing?.pointerId === event.pointerId) cancelResize();
+  };
+  const resizeKey = (event: KeyboardEvent) => {
+    if (event.key === "Escape" && resizing) {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelResize();
+      return;
+    }
+    if (event.target !== resizeHandle || !windowActive()) return;
+    const step = event.shiftKey ? 48 : 16;
+    const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
+    const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
+    const reset = event.key === "Home" || event.key === "Enter" || event.key === " ";
+    if (!dx && !dy && !reset && event.key !== "End") return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancelResize();
+    finishDraft();
+    if (reset) { commitWindowSize(null, null); return; }
+    const maxWidth = availableWidth();
+    commitWindowSize(
+      event.key === "End" ? maxWidth : clamp(dom.getBoundingClientRect().width + dx, Math.min(MIN_HANDWRITING_WINDOW_WIDTH, maxWidth), maxWidth),
+      event.key === "End" ? MAX_HANDWRITING_WINDOW_SIZE : clamp(surface.getBoundingClientRect().height + dy, MIN_HANDWRITING_WINDOW_HEIGHT, MAX_HANDWRITING_WINDOW_SIZE),
+    );
+  };
+  resizeHandle.addEventListener("pointerdown", resizeDown, { passive: false });
+  resizeHandle.addEventListener("pointermove", resizeMove, { passive: false });
+  resizeHandle.addEventListener("pointerup", resizeUp, { passive: false });
+  resizeHandle.addEventListener("pointercancel", resizeCancel);
+  resizeHandle.addEventListener("lostpointercapture", resizeCancel);
+  resizeHandle.addEventListener("keydown", resizeKey);
+  resizeHandle.addEventListener("blur", cancelResize);
+  resizeHandle.addEventListener("click", (event) => { event.preventDefault(); event.stopPropagation(); });
+  resizeWindow?.addEventListener("pointermove", resizeMove, { passive: false });
+  resizeWindow?.addEventListener("pointerup", resizeUp, { passive: false });
+  resizeWindow?.addEventListener("pointercancel", resizeCancel);
+  resizeWindow?.addEventListener("keydown", resizeKey, true);
+  resizeWindow?.addEventListener("blur", cancelResize);
+
+  const draftPointLimit = () => active?.mode === "eraser" ? MAX_HANDWRITING_POINTS_PER_STROKE
+    : Math.min(MAX_HANDWRITING_POINTS_PER_STROKE, MAX_HANDWRITING_POINTS_TOTAL - pointCount(strokes));
+  const finishAtLimit = () => {
+    finishDraft();
+    showLimit();
+  };
+  const pointerDown = (event: PointerEvent) => {
+    if (destroyed || !editor.isEditable || active || resizing || event.button !== 0) return;
+    if (mode === "pen" && atCapacity()) {
+      showLimit();
+      return;
+    }
+    const point = eventPoint(event);
+    if (!point) return;
+    event.preventDefault();
+    event.stopPropagation();
+    limitReached = false;
+    active = { pointerId: event.pointerId, points: [point], mode, color, width };
+    try { surface.setPointerCapture(event.pointerId); } catch { /* iOS WebViews can capture only attached pointers */ }
+    renderStrokes();
+    updateControls();
+    if (active.points.length >= draftPointLimit()) finishAtLimit();
+  };
+  const appendPoint = (point: HandwritingPoint) => {
+    if (!active) return;
+    if (active.points.length >= draftPointLimit()) {
+      finishAtLimit();
+      return;
+    }
+    const previous = active.points[active.points.length - 1]!;
+    if (point.x === previous.x && point.y === previous.y && point.pressure === previous.pressure) return;
+    active.points.push(point);
+    if (active.points.length >= draftPointLimit()) finishAtLimit();
+  };
+  const pointerMove = (event: PointerEvent) => {
+    if (destroyed || !active || active.pointerId !== event.pointerId) return;
+    if (!editor.isEditable) { takeDraft(); renderStrokes(); return; }
+    event.preventDefault();
+    event.stopPropagation();
+    const samples = event.getCoalescedEvents?.();
+    for (const sample of samples?.length ? samples : [event]) {
+      if (!active) break;
+      const point = eventPoint(sample);
+      if (point) appendPoint(point);
+    }
+    renderStrokes();
+  };
+  const pointerUp = (event: PointerEvent) => {
+    if (destroyed || !active || active.pointerId !== event.pointerId) return;
+    if (!editor.isEditable) { takeDraft(); renderStrokes(); return; }
+    const point = eventPoint(event);
+    // Pen-up pressure is normally zero, not a new low-pressure sample. Avoid
+    // changing a tap into a zero-length path or altering the last ink pressure.
+    if (point) {
+      if (event.pressure === 0) point.pressure = active.points[active.points.length - 1]!.pressure;
+      appendPoint(point);
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    finishDraft();
+  };
+  const pointerCancel = (event: PointerEvent) => {
+    if (active?.pointerId !== event.pointerId) return;
+    finishDraft();
+  };
+  surface.addEventListener("pointerdown", pointerDown, { passive: false });
+  surface.addEventListener("pointermove", pointerMove, { passive: false });
+  surface.addEventListener("pointerup", pointerUp, { passive: false });
+  surface.addEventListener("pointercancel", pointerCancel, { passive: false });
+  surface.addEventListener("lostpointercapture", pointerCancel);
+  dom.addEventListener("focusout", finishDraft);
+  const window = dom.ownerDocument.defaultView;
+  window?.addEventListener("blur", finishDraft);
+  const resizeLayout = () => {
+    if (!destroyed) updateLayout(editor.isEditable && pageCanvasPosition(editor.state.doc) === freshNode()?.pos);
+  };
+  window?.addEventListener("resize", resizeLayout);
+  window?.visualViewport?.addEventListener("resize", resizeLayout);
+  window?.visualViewport?.addEventListener("scroll", resizeLayout);
+  const ResizeObserver = window?.ResizeObserver;
+  const resizeObserver = ResizeObserver ? new ResizeObserver(resizeLayout) : null;
+  resizeObserver?.observe(surface);
+  resizeObserver?.observe(toolbar);
+
+  const syncEditable = () => {
+    if (destroyed) return;
+    if (!editor.isEditable && active) {
+      takeDraft();
+      renderStrokes();
+    }
+    updateControls();
+  };
+  const viewUpdates = handwritingViewUpdates.get(editor) ?? new Set<() => void>();
+  handwritingViewUpdates.set(editor, viewUpdates);
+  viewUpdates.add(syncEditable);
+  editor.on("transaction", syncEditable);
+  editor.on("update", syncEditable);
+  const update = (next: ProseMirrorNode) => {
+    if (destroyed || next.type !== current.type) return false;
+    const nextStrokes = normalizeHandwritingStrokes(next.attrs.strokesJson, next.attrs.height);
+    if (resizing && (next.attrs.id !== current.attrs.id || next.attrs.layout !== current.attrs.layout
+      || next.attrs.windowWidth !== current.attrs.windowWidth || next.attrs.windowHeight !== current.attrs.windowHeight)) takeResize();
+    if (next.attrs.id !== current.attrs.id) takeDraft();
+    // External history or remote ink invalidates local snapshots. Never undo a
+    // local action by restoring stale strokes over newly received remote ink.
+    if (next.attrs.id !== current.attrs.id || JSON.stringify(nextStrokes) !== JSON.stringify(strokes)) {
+      undoHistory.length = 0;
+      limitReached = false;
+    }
+    current = next;
+    strokes = nextStrokes;
+    syncEditable();
+    renderStrokes();
+    return true;
+  };
+  updateControls();
+  renderStrokes();
+
+  return {
+    dom,
+    update,
+    stopEvent: (event) => dom.contains(event.target as globalThis.Node),
+    ignoreMutation: () => true,
+    destroy: () => {
+      // Teardown can run inside dispatch while the node is being removed.
+      // Discard its draft before releasing capture; never dispatch here.
+      destroyed = true;
+      viewUpdates.delete(syncEditable);
+      takeDraft();
+      takeResize();
+      resizeHandle.removeEventListener("pointerdown", resizeDown);
+      resizeHandle.removeEventListener("pointermove", resizeMove);
+      resizeHandle.removeEventListener("pointerup", resizeUp);
+      resizeHandle.removeEventListener("pointercancel", resizeCancel);
+      resizeHandle.removeEventListener("lostpointercapture", resizeCancel);
+      resizeHandle.removeEventListener("keydown", resizeKey);
+      resizeHandle.removeEventListener("blur", cancelResize);
+      resizeWindow?.removeEventListener("pointermove", resizeMove);
+      resizeWindow?.removeEventListener("pointerup", resizeUp);
+      resizeWindow?.removeEventListener("pointercancel", resizeCancel);
+      resizeWindow?.removeEventListener("keydown", resizeKey, true);
+      resizeWindow?.removeEventListener("blur", cancelResize);
+      undoHistory.length = 0;
+      editor.off("transaction", syncEditable);
+      editor.off("update", syncEditable);
+      surface.removeEventListener("pointerdown", pointerDown);
+      surface.removeEventListener("pointermove", pointerMove);
+      surface.removeEventListener("pointerup", pointerUp);
+      surface.removeEventListener("pointercancel", pointerCancel);
+      surface.removeEventListener("lostpointercapture", pointerCancel);
+      dom.removeEventListener("focusout", finishDraft);
+      window?.removeEventListener("blur", finishDraft);
+      window?.removeEventListener("resize", resizeLayout);
+      window?.visualViewport?.removeEventListener("resize", resizeLayout);
+      window?.visualViewport?.removeEventListener("scroll", resizeLayout);
+      resizeObserver?.disconnect();
+    },
+  };
+};
+
+export const HandwritingCanvas = Node.create<HandwritingCanvasOptions>({
+  name: HANDWRITING_CANVAS_NODE_TYPE,
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: true,
+
+  addOptions() {
+    return { labels: {}, initialColor: DEFAULT_COLOR, initialWidth: 3 };
+  },
+
+  addAttributes() {
+    return {
+      id: {
+        default: "",
+        parseHTML: (element: HTMLElement) => element.getAttribute("data-canvas-id") ?? "",
+        renderHTML: (attributes: { id?: unknown }) => {
+          const id = typeof attributes.id === "string" && ID_PATTERN.test(attributes.id) ? attributes.id : "";
+          return id ? { "data-canvas-id": id } : {};
+        },
+      },
+      layout: {
+        default: "window",
+        parseHTML: (element: HTMLElement) => normalizeHandwritingCanvasLayout(element.getAttribute("data-layout")),
+        renderHTML: (attributes: { layout?: unknown }) => ({ "data-layout": normalizeHandwritingCanvasLayout(attributes.layout) }),
+      },
+      height: {
+        default: HANDWRITING_CANVAS_HEIGHT,
+        parseHTML: (element: HTMLElement) => normalizeHandwritingCanvasHeight(element.getAttribute("data-canvas-height")),
+        renderHTML: (attributes: { height?: unknown }) => ({ "data-canvas-height": normalizeHandwritingCanvasHeight(attributes.height) }),
+      },
+      windowWidth: {
+        default: null,
+        parseHTML: (element: HTMLElement) => normalizeHandwritingWindowWidth(element.getAttribute("data-window-width")),
+        renderHTML: (attributes: { windowWidth?: unknown }) => {
+          const width = normalizeHandwritingWindowWidth(attributes.windowWidth);
+          return width === null ? {} : { "data-window-width": width };
+        },
+      },
+      windowHeight: {
+        default: null,
+        parseHTML: (element: HTMLElement) => normalizeHandwritingWindowHeight(element.getAttribute("data-window-height")),
+        renderHTML: (attributes: { windowHeight?: unknown }) => {
+          const height = normalizeHandwritingWindowHeight(attributes.windowHeight);
+          return height === null ? {} : { "data-window-height": height };
+        },
+      },
+      strokesJson: {
+        default: "[]",
+        parseHTML: (element: HTMLElement) => element.getAttribute("data-strokes") ?? "[]",
+        renderHTML: (attributes: { strokesJson?: unknown; height?: unknown }) => {
+          const normalized = normalizeHandwritingCanvasAttributes({
+            id: "html-canvas",
+            strokesJson: attributes.strokesJson,
+            height: attributes.height,
+          });
+          return normalized ? { "data-strokes": normalized.strokesJson } : { "data-strokes": "[]" };
+        },
+      },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: `figure[data-type="${HANDWRITING_CANVAS_NODE_TYPE}"]` }];
+  },
+
+  renderHTML({ node, HTMLAttributes }) {
+    const normalized = normalizeHandwritingCanvasAttributes({ ...node.attrs, id: node.attrs.id || "html-canvas" });
+    const strokes = normalized ? normalizeHandwritingStrokes(normalized.strokesJson, normalized.height) : [];
+    const shapes = strokes.flatMap(strokeShapes).map(({ tag, attrs }) => [`${SVG_NAMESPACE} ${tag}`, attrs]);
+    // The inner SVG elements are emitted as a DOMOutputSpec so serializers don't
+    // have to parse string HTML; all stroke data is validated before use.
+    return ["figure", mergeAttributes(HTMLAttributes, {
+      "data-type": HANDWRITING_CANVAS_NODE_TYPE,
+      class: "edgeever-handwriting-canvas",
+      contenteditable: "false",
+      style: `max-width:100%;${normalized?.layout === "window" && normalized.windowWidth !== null ? `width:${normalized.windowWidth}px;` : ""}`,
+    }), ["figcaption", {}, HANDWRITING_CANVAS_LABEL], [`${SVG_NAMESPACE} svg`, {
+      xmlns: SVG_NAMESPACE,
+      viewBox: `0 0 ${HANDWRITING_CANVAS_WIDTH} ${normalized?.height ?? HANDWRITING_CANVAS_HEIGHT}`,
+      preserveAspectRatio: "xMidYMid meet",
+      role: "img",
+      "aria-label": HANDWRITING_CANVAS_LABEL,
+      style: `display:block;width:100%;height:${normalized?.layout === "window" && normalized.windowHeight !== null ? `${normalized.windowHeight}px` : "auto"}`,
+    }, ...shapes]];
+  },
+
+  addProseMirrorPlugins() {
+    const editor = this.editor;
+    const pageActive = () => editor.isEditable && pageCanvasPosition(editor.state.doc) !== null;
+    return [new Plugin({
+      props: {
+        // Page mode exposes ink controls, not an editable prose selection. Keep
+        // undo/redo and other modifier shortcuts, but do not let typing replace
+        // the selected canvas or modify the hidden surrounding body.
+        handleKeyDown: (_view, event) => pageActive() && (
+          event.key === "Backspace" || event.key === "Delete"
+          || !event.ctrlKey && !event.metaKey && !event.altKey && (event.key === "Enter" || event.key.length === 1)
+        ),
+        handleTextInput: () => pageActive(),
+        handlePaste: () => pageActive(),
+        handleDOMEvents: {
+          beforeinput: (_view, event) => {
+            if (!pageActive() || !/^(insert|delete)/.test(event.inputType)) return false;
+            event.preventDefault();
+            return true;
+          },
+          cut: (_view, event) => {
+            if (!pageActive()) return false;
+            event.preventDefault();
+            return true;
+          },
+        },
+        attributes: (state): Record<string, string> => editor.isEditable && pageCanvasPosition(state.doc) !== null
+          ? { "data-handwriting-page": "true" } : {},
+        decorations: (state) => {
+          const position = editor.isEditable ? pageCanvasPosition(state.doc) : null;
+          return position === null ? null : pageCanvasDecorations(state.doc, position);
+        },
+      },
+      view: () => ({
+        update: () => handwritingViewUpdates.get(editor)?.forEach((sync) => sync()),
+      }),
+    })];
+  },
+
+  addNodeView() {
+    return handwritingView(this.options);
+  },
+
+  parseMarkdown: (token) => {
+    const attributes = normalizeHandwritingCanvasAttributes(token.attrs);
+    return attributes ? { type: HANDWRITING_CANVAS_NODE_TYPE, attrs: attributes } : { type: HANDWRITING_CANVAS_NODE_TYPE, attrs: { id: "invalid-canvas", strokesJson: "[]" } };
+  },
+
+  renderMarkdown: (node) => {
+    const attributes = normalizeHandwritingCanvasAttributes(node.attrs);
+    return attributes ? handwritingCanvasToMarkdown(attributes) : "";
+  },
+
+  markdownTokenizer: {
+    name: HANDWRITING_CANVAS_NODE_TYPE,
+    level: "block",
+    start(source: string) {
+      return source.indexOf(`\`\`\`${HANDWRITING_CANVAS_MARKDOWN_LANGUAGE}`);
+    },
+    tokenize(source: string) {
+      const match = FENCE_PATTERN.exec(source);
+      if (!match) return undefined;
+      try {
+        const attributes = normalizeHandwritingCanvasAttributes(JSON.parse(match[1]!));
+        if (!attributes) return undefined;
+        return {
+          type: HANDWRITING_CANVAS_NODE_TYPE,
+          raw: match[0],
+          attrs: attributes,
+        };
+      } catch {
+        return undefined;
+      }
+    },
+  },
+});
+
+/** Create an extension instance that uses the built-in localized toolbar. */
+export const createHandwritingCanvasExtension = (options: HandwritingCanvasOptions = {}) =>
+  HandwritingCanvas.configure(options);
+
+/** Convenience predicate for callers working with untyped document JSON. */
+export const isHandwritingCanvasNode = (node: unknown): node is { type: typeof HANDWRITING_CANVAS_NODE_TYPE; attrs?: Record<string, unknown> } =>
+  isRecord(node) && node.type === HANDWRITING_CANVAS_NODE_TYPE;
+
+/** Render a safe, standalone SVG fallback for HTML consumers that do not load a NodeView. */
+export const handwritingCanvasToSvg = (value: unknown): string => {
+  const attributes = normalizeHandwritingCanvasAttributes(value);
+  return attributes ? svgFallbackMarkup(normalizeHandwritingStrokes(attributes.strokesJson, attributes.height), attributes.height) : svgFallbackMarkup([]);
+};
+
+/** Stable helper for callers that want to normalize a single stroke before insertion. */
+export const normalizeHandwritingStroke = (value: unknown): HandwritingStroke | null =>
+  normalizeHandwritingStrokes([value])[0] ?? null;
+
+/** The canonical default used by HTML and text-only exports. */
+export const handwritingCanvasTextLabel = (value?: unknown) =>
+  typeof value === "string" && value.trim() ? value.trim().slice(0, 160) : HANDWRITING_CANVAS_LABEL;

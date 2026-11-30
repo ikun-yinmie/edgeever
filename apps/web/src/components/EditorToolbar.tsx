@@ -23,6 +23,7 @@ import {
   Paperclip,
   Link,
   Link2,
+  PenLine,
   Sigma,
   ChevronDown,
   ChevronUp,
@@ -209,6 +210,7 @@ export const EditorToolbar = ({
   onPickAttachment,
   onPickExternalLink,
   onPickNoteLink,
+  onInsertHandwritingCanvas,
   onPickMathFormula,
   externalLinkActive = false,
   memoTheme = null,
@@ -225,6 +227,7 @@ export const EditorToolbar = ({
   /** Insert or edit an external hyperlink (not a note reference). */
   onPickExternalLink?: () => void;
   onPickNoteLink?: () => void;
+  onInsertHandwritingCanvas?: () => void;
   onPickMathFormula?: () => void;
   externalLinkActive?: boolean;
   /** Built-in editor theme bound to this note; null means the native theme. */
@@ -451,6 +454,18 @@ export const EditorToolbar = ({
                 onClick={onPickNoteLink}
               >
                 <Link2 className="h-4 w-4" />
+              </EditorToolbarButton>
+              <MemoEditorToolbarDivider className="hidden sm:block" />
+            </>
+          )}
+          {onInsertHandwritingCanvas && !markdownMode && (
+            <>
+              <EditorToolbarButton
+                title={t("editorToolbar.handwritingCanvas")}
+                disabled={readOnly}
+                onClick={onInsertHandwritingCanvas}
+              >
+                <PenLine className="h-4 w-4" />
               </EditorToolbarButton>
               <MemoEditorToolbarDivider className="hidden sm:block" />
             </>

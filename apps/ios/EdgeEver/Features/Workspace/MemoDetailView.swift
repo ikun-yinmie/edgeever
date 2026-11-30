@@ -14,6 +14,14 @@ struct MemoDetailView: View {
     @State private var memo: MemoDetail?
     @State private var showRevisions = false
     @State private var memoSharePayload: MemoSharePayload?
+    @State private var linkedShareMemo: MemoDetail?
+    @State private var linkedShareCandidates: [LinkedMemoShareCandidate] = []
+    @State private var linkedShareTruncated = false
+    @State private var showLinkedSharePicker = false
+    @State private var linkedShareLookupFailedMemo: MemoDetail?
+    @State private var showLinkedShareLookupFailure = false
+    @State private var memoShareInProgress = false
+    @State private var memoShareErrorMessage: String?
     @State private var imageExportSharePayload: MemoImageExportSharePayload?
     @State private var imageExportPreviewPayload: MemoImageExportPreviewPayload?
     @State private var imageExportDocumentPayload: MemoImageExportDocumentPayload?
@@ -118,9 +126,26 @@ struct MemoDetailView: View {
             .presentationDetents([.height(360), .medium])
             .presentationDragIndicator(.hidden)
         }
+        .sheet(isPresented: $showLinkedSharePicker) {
+            if let linkedShareMemo {
+                LinkedMemoSharePickerSheet(
+                    candidates: linkedShareCandidates,
+                    truncated: linkedShareTruncated,
+                    onCancel: {
+                        showLinkedSharePicker = false
+                        self.linkedShareMemo = nil
+                    },
+                    onShare: { selectedIds in
+                        showLinkedSharePicker = false
+                        Task { await shareMemo(linkedShareMemo, linkedMemoIds: selectedIds, confirmedLinkedSelection: true) }
+                        self.linkedShareMemo = nil
+                    }
+                )
+            }
+        }
         .sheet(item: $memoSharePayload) { payload in
             ActivityShareView(items: [payload.message, payload.url]) { _, _, error in
-                if let error { self.error = error.localizedDescription }
+                if let error { memoShareErrorMessage = error.localizedDescription }
                 memoSharePayload = nil
             }
         }
@@ -383,6 +408,36 @@ struct MemoDetailView: View {
             Button(env.preferences.t("好", en: "OK"), role: .cancel) {}
         } message: {
             Text(memo?.id ?? memoId)
+        }
+        .alert(
+            env.preferences.t("同时分享内链笔记", en: "Also share linked notes", ja: "リンク先のノートも共有"),
+            isPresented: $showLinkedShareLookupFailure,
+            presenting: linkedShareLookupFailedMemo
+        ) { source in
+            Button(env.preferences.t("只分享当前笔记", en: "Share only this note", ja: "このノートだけを共有")) {
+                linkedShareLookupFailedMemo = nil
+                Task { await shareMemo(source, confirmedLinkedSelection: true) }
+            }
+            Button(env.preferences.t("取消", en: "Cancel", ja: "キャンセル"), role: .cancel) {
+                linkedShareLookupFailedMemo = nil
+            }
+        } message: { _ in
+            Text(env.preferences.t(
+                "无法检查内链笔记；仍可只分享当前笔记。",
+                en: "Could not check linked notes. You can still share only the current note.",
+                ja: "リンク先を確認できませんでした。このノートだけを共有することはできます。"
+            ))
+        }
+        .alert(
+            env.preferences.t("分享失败", en: "Could not share", ja: "共有できませんでした"),
+            isPresented: Binding(
+                get: { memoShareErrorMessage != nil },
+                set: { if !$0 { memoShareErrorMessage = nil } }
+            )
+        ) {
+            Button(env.preferences.t("好", en: "OK", ja: "OK"), role: .cancel) { memoShareErrorMessage = nil }
+        } message: {
+            Text(memoShareErrorMessage ?? "")
         }
         // Local SQLite mirror is sync and cheap — load before the first blank ProgressView frame.
         .onAppear {
@@ -1080,18 +1135,76 @@ struct MemoDetailView: View {
         refreshSyncStatus()
     }
 
-    private func shareMemo(_ memo: MemoDetail) async {
+    private func shareMemo(
+        _ memo: MemoDetail,
+        linkedMemoIds: [String] = [],
+        confirmedLinkedSelection: Bool = false
+    ) async {
+        guard !memoShareInProgress else { return }
+        memoShareInProgress = true
+        defer { memoShareInProgress = false }
+        let selectedIds = Array(Set(linkedMemoIds)).sorted()
+        var writeAttempted = false
         do {
+            // Discovery and submission each read once. Confirming an empty
+            // selection bypasses lookup, including the explicit offline fallback.
+            if !confirmedLinkedSelection || !selectedIds.isEmpty {
+                let result: LinkedMemoShareCandidatesResponse
+                do {
+                    result = try await env.session.client.listLinkedMemoShareCandidates(memoId: memo.id)
+                } catch {
+                    linkedShareLookupFailedMemo = memo
+                    showLinkedShareLookupFailure = true
+                    return
+                }
+                if !confirmedLinkedSelection {
+                    if !result.candidates.isEmpty || result.truncated == true {
+                        linkedShareCandidates = result.candidates
+                        linkedShareTruncated = result.truncated == true
+                        linkedShareMemo = memo
+                        showLinkedSharePicker = true
+                        return
+                    }
+                } else {
+                    let availableIds = Set(result.candidates.map(\.id))
+                    guard selectedIds.allSatisfy({ $0 != memo.id && availableIds.contains($0) }) else {
+                        throw APIError(
+                            status: 409,
+                            code: "linked_share_selection_changed",
+                            message: env.preferences.t(
+                                "内链笔记已变化，尚未创建分享。请重新检查并选择。",
+                                en: "Linked notes changed. No shares were created. Review the selection and try again.",
+                                ja: "リンク先のノートが変更されました。共有は作成されていません。選択を確認して再試行してください。"
+                            )
+                        )
+                    }
+                }
+            }
+
+            // A failed response can still follow a committed write. Never claim
+            // that nothing was shared once any create request has been sent.
+            writeAttempted = true
             let share = try await env.session.client.createMemoShare(memoId: memo.id)
+            for id in selectedIds {
+                // Idempotent create also covers grants revoked since discovery;
+                // alreadyShared is only a display hint, not a write-time filter.
+                _ = try await env.session.client.createMemoShare(memoId: id)
+            }
             let base = env.session.session?.baseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
             guard let url = URL(string: "\(base)/share/\(share.token)") else { return }
             let title = memo.title?.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayTitle = title?.isEmpty == false
                 ? title!
-                : env.preferences.t("无标题笔记", en: "Untitled note")
+                : env.preferences.t("无标题笔记", en: "Untitled note", ja: "無題のノート")
             memoSharePayload = MemoSharePayload(message: "\(displayTitle)\n\(url.absoluteString)", url: url)
         } catch {
-            self.error = error.localizedDescription
+            memoShareErrorMessage = writeAttempted
+                ? env.preferences.t(
+                    "分享未全部完成。部分笔记可能已成功；请检查所选项后重试，已完成的分享仍有效。",
+                    en: "Sharing did not finish. Some notes may already be shared; review the selection and retry. Completed shares remain active.",
+                    ja: "共有を完了できませんでした。一部は共有済みの可能性があります。選択を確認して再試行してください。完了した共有は有効です。"
+                )
+                : error.localizedDescription
         }
     }
 
@@ -1197,6 +1310,73 @@ struct MemoDetailView: View {
                 )
             }
         }
+    }
+}
+
+private struct LinkedMemoSharePickerSheet: View {
+    @Environment(AppEnvironment.self) private var env
+    let candidates: [LinkedMemoShareCandidate]
+    let truncated: Bool
+    let onCancel: () -> Void
+    let onShare: ([String]) -> Void
+    @State private var selectedIds: Set<String> = []
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(candidates) { candidate in
+                        Toggle(isOn: Binding(
+                            get: { selectedIds.contains(candidate.id) },
+                            set: { checked in
+                                if checked { selectedIds.insert(candidate.id) }
+                                else { selectedIds.remove(candidate.id) }
+                            }
+                        )) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(candidate.title?.isEmpty == false ? candidate.title! : env.preferences.t("无标题笔记", en: "Untitled note", ja: "無題のノート"))
+                                if candidate.alreadyShared {
+                                    Text(env.preferences.t("已分享", en: "Already shared", ja: "共有済み"))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .disabled(candidate.alreadyShared)
+                    }
+                } footer: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(env.preferences.t(
+                            "仅列出你有权管理的直接内链笔记；默认不勾选。新建公开链接默认不设密码；每篇笔记的分享、密码和撤销均独立管理。所选笔记中的内链不会继续分享。",
+                            en: "Only direct linked notes you can manage are listed; none are selected by default. New public links start without a password; each note keeps its own share, password, and revoke controls. Links inside selected notes are not included.",
+                            ja: "管理できる直接リンク先のみ表示し、初期状態では選択されません。新しい公開リンクには初期状態でパスワードが設定されません。共有・パスワード・取り消しはノートごとに管理します。選択したノート内のリンク先は対象外です。"
+                        ))
+                        if truncated {
+                            Text(env.preferences.t(
+                                "仅显示前 500 条直接内链。",
+                                en: "Only the first 500 direct linked notes are shown.",
+                                ja: "直接リンクの先頭 500 件のみ表示しています。"
+                            ))
+                        }
+                    }
+                }
+            }
+            .navigationTitle(env.preferences.t("同时分享内链笔记", en: "Also share linked notes", ja: "リンク先のノートも共有"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(env.preferences.t("取消", en: "Cancel", ja: "キャンセル"), action: onCancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(selectedIds.isEmpty
+                        ? env.preferences.t("只分享当前笔记", en: "Share only this note", ja: "このノートだけを共有")
+                        : env.preferences.t("继续分享", en: "Continue sharing", ja: "共有を続ける")) {
+                        onShare(Array(selectedIds))
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 

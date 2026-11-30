@@ -21,6 +21,15 @@ final class MemoTemplatesTests: XCTestCase {
         XCTAssertTrue(CreateMemoSeed(title: "a", contentMarkdown: "", tagsText: "").hasContent)
     }
 
+    func testCanvasKindIsExplicitAndOrdinarySeedsRemainUnchanged() {
+        let blank = CreateMemoSeed(title: "", contentMarkdown: "", tagsText: "")
+        XCTAssertNil(blank.kind)
+        XCTAssertFalse(blank.hasContent)
+        let canvas = CreateMemoSeed(title: "Canvas note", contentMarkdown: "", tagsText: "", kind: "handwriting")
+        XCTAssertEqual(canvas.kind, "handwriting")
+        XCTAssertTrue(canvas.hasContent)
+    }
+
     func testFromSavedMapsServerTemplate() {
         let saved = MemoTemplate(
             id: "tpl_1",

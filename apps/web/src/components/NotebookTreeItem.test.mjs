@@ -12,6 +12,8 @@ describe("NotebookTreeItem create-note context action", () => {
     expect(menu).toContain("<ContextMenuSubContent");
     expect(menu).toContain('t("notebookPane.newMemo")');
     expect(menu).toContain('t("diagram.normalNote")');
+    expect(menu).toContain('t("diagram.handwritingNote")');
+    expect(menu).toContain('onCreateMemo(node.id, "handwriting")');
     expect(menu).toContain('t("diagram.mindMap")');
     expect(menu).toContain('t("diagram.flowchart")');
     expect(menu).toContain('t("diagram.architecture")');
@@ -35,7 +37,7 @@ describe("NotebookTreeItem create-note context action", () => {
 
   test("only shows the create-note action when a notebook-scoped callback is wired", () => {
     expect(source).toContain("{onCreateMemo ? (");
-    expect(source).toContain("onCreateMemo?: (notebookId: string, kind?: DiagramKind) => void;");
+    expect(source).toContain("onCreateMemo?: (notebookId: string, kind?: DiagramKind | \"handwriting\") => void;");
   });
 
   test("forwards the create-note callback down the notebook tree", () => {

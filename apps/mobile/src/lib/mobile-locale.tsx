@@ -70,6 +70,7 @@ const mobileOnlyTranslations = new Map<string, string>([
   ["笔记 ID 已复制", "Note ID copied"],
   ["复制笔记 ID 失败", "Could not copy note ID"],
   ["分享失败", "Could not share"],
+  ["只分享当前笔记", "Share only this note"],
   ["无法创建分享链接，请检查网络后重试。", "Could not create a share link. Check your connection and try again."],
   ["同步冲突", "Sync conflict"],
   ["同步失败", "Sync failed"],
@@ -256,6 +257,7 @@ const mobileOnlyJapanese = new Map<string, string>([
   ["笔记 ID 已复制", "ノート ID をコピーしました"],
   ["复制笔记 ID 失败", "ノート ID をコピーできませんでした"],
   ["分享失败", "共有できませんでした"],
+  ["只分享当前笔记", "このノートだけを共有"],
   ["无法创建分享链接，请检查网络后重试。", "共有リンクを作成できませんでした。接続を確認して再試行してください。"],
   ["同步冲突", "同期の競合"],
   ["同步失败", "同期に失敗しました"],
@@ -529,3 +531,10 @@ export const MobileLocaleProvider = ({ children }: { children: ReactNode }) => {
 };
 
 export const useMobileLocale = () => useContext(MobileLocaleContext);
+
+// Use catalog keys directly so linked-share states keep the same wording on
+// native mobile and web, without duplicating translations in mobile-only maps.
+export const useMobileLinkedShareCopy = () => {
+  const { resolvedLocale } = useMobileLocale();
+  return ({ "zh-CN": zhCN, "en-US": enUS, ja } as const)[resolvedLocale].sharing.linkedNotes;
+};

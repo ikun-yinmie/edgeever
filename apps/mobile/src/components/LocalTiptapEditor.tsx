@@ -28,6 +28,8 @@ import {
   markdownToDoc,
   MEMO_CONTENT_STYLE,
   createEdgeEverDocumentExtensions,
+  createHandwritingCanvasAttributes,
+  HANDWRITING_CANVAS_NODE_TYPE,
   DETAILS_EDITOR_CSS,
   wrapDetailsContentHtml,
   NativeAttachmentMetadata,
@@ -1599,6 +1601,7 @@ function LocalTiptapEditorImpl(props: LocalTiptapEditorProps) {
 
   const toolbarIcons: Record<MobileEditorToolbarActionId, ReactNode> = {
     image: <ImagePlusIcon />,
+    handwritingCanvas: <PenLineIcon />,
     bold: <BoldIcon />,
     bulletList: <ListIcon />,
     taskList: <ListTodoIcon />,
@@ -1610,6 +1613,10 @@ function LocalTiptapEditorImpl(props: LocalTiptapEditorProps) {
   const activeListItemType = editor?.isActive("taskItem") ? "taskItem" : "listItem";
   const toolbarHandlers: Record<MobileEditorToolbarActionId, () => void> = {
     image: () => void insertImage(),
+    handwritingCanvas: () => editor?.chain().focus().insertContent({
+      type: HANDWRITING_CANVAS_NODE_TYPE,
+      attrs: createHandwritingCanvasAttributes(),
+    }).run(),
     bold: () => editor?.chain().focus().toggleBold().run(),
     bulletList: () => editor?.chain().focus().toggleBulletList().run(),
     taskList: () => editor?.chain().focus().toggleTaskList().run(),
@@ -1656,7 +1663,7 @@ function LocalTiptapEditorImpl(props: LocalTiptapEditorProps) {
           <ReadOnlyX6Diagram diagram={visualDiagram} locale={props.locale} theme={props.theme} />
         </div>
       ) : (
-        <EditorContent className="edgeever-editor-scroll" editor={editor} />
+        <EditorContent className="edgeever-editor-scroll" data-handwriting-host="true" editor={editor} />
       )}
       {aiSelectionTrigger && !aiPanel ? (
         <button
@@ -2071,6 +2078,13 @@ const ImagePlusIcon = () => (
     <path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5" />
     <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
     <circle cx="9" cy="9" r="2" />
+  </EditorIcon>
+);
+
+const PenLineIcon = () => (
+  <EditorIcon size={18} strokeWidth={2.1}>
+    <path d="m12 19 7-7 3 3-7 7H12z" />
+    <path d="m18 13 3 3M2 22l3-1 1-3L17 7l-3-3L3 15l-1 7z" />
   </EditorIcon>
 );
 
@@ -3100,6 +3114,12 @@ const getEditorStyles = (theme: "light" | "dark", options?: { viewer?: boolean }
     word-break: break-word;
     font-feature-settings: "chws" 1;
     caret-color: ${options?.viewer ? "transparent" : "#0f766e"};
+  }
+  .edgeever-editor-scroll[data-handwriting-host]:has([data-handwriting-page="true"]) [data-handwriting-page="true"] {
+    max-width: none;
+    min-height: 0;
+    padding: 0;
+    scroll-padding-bottom: 0;
   }
   .edgeever-viewer-content { -webkit-user-select: text; user-select: text; cursor: text; }
   .edgeever-search-match {

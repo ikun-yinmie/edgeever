@@ -136,6 +136,30 @@ describe("diagram document", () => {
     expect(dark.nodes[1].attrs.body.fill).toBe("#18211D");
   });
 
+  test.each(["light", "dark"])("preserves native node and edge stroke styles in %s mode", (appearance) => {
+    const mindMap = createDefaultDiagramDocument("mind-map");
+    const mind = diagramDocumentToX6Cells(mindMap, appearance);
+    expect(mind.nodes.find((node) => node.id === "topic-root").attrs.body.strokeWidth).toBe(1.5);
+    expect(mind.nodes.find((node) => node.id === "topic-1-a").attrs.body).toMatchObject({
+      fill: "transparent", stroke: "none", strokeWidth: 0,
+    });
+    expect(mind.edges[0].attrs.line).toMatchObject({ fill: mind.edges[0].attrs.line.stroke, strokeWidth: 0.5 });
+    const org = diagramDocumentToX6Cells({ ...mindMap, structure: "org" }, appearance);
+    expect(org.edges[0].attrs.line).toMatchObject({ fill: "none", strokeWidth: 1.7 });
+
+    const flow = diagramDocumentToX6Cells(createDefaultDiagramDocument("flowchart"), appearance);
+    expect(flow.nodes.find((node) => node.id === "flow-process").attrs.body).toMatchObject({
+      fill: appearance === "light" ? "#FFFFFF" : "#1B2420",
+      stroke: appearance === "light" ? "#6F9B88" : "#5B7569",
+      strokeWidth: 1.5,
+    });
+    expect(flow.edges[0].attrs.line).toMatchObject({ fill: "none", strokeWidth: 1.5 });
+
+    const architecture = diagramDocumentToX6Cells(createDefaultDiagramDocument("architecture"), appearance);
+    expect(architecture.nodes.find((node) => node.id === "system").attrs.body).toMatchObject({ strokeWidth: 1.5, strokeDasharray: "7 5" });
+    expect(architecture.edges.find((edge) => edge.id === "request").attrs.line).toMatchObject({ fill: "none", strokeWidth: 1.6 });
+  });
+
   test("escapes labels and emits the mind-map hierarchy as a portable flowchart", () => {
     const document = createDefaultDiagramDocument("mind-map");
     document.nodes[0].label = '核心 <主题> "A&B"';

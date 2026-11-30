@@ -15,6 +15,7 @@ import { PdfAttachment } from "./pdf-attachment";
 import { PluginEmbed } from "./plugin-embed";
 import { createEdgeEverCodeBlock } from "./code-block-meta";
 import { EdgeEverTextStyle } from "./text-style";
+import { HandwritingCanvas, type HandwritingCanvasOptions } from "./handwriting";
 import { ParagraphFormat } from "./paragraph-format";
 
 export type CreateEdgeEverDocumentExtensionsOptions = {
@@ -27,6 +28,8 @@ export type CreateEdgeEverDocumentExtensionsOptions = {
   pdf?: AnyExtension | false;
   file?: AnyExtension | false;
   pluginEmbed?: AnyExtension | false;
+  /** Keep handwriting canvases enabled by default; override built-in labels per editor. */
+  handwriting?: HandwritingCanvasOptions | false;
   table?: Parameters<typeof TableKit.configure>[0];
   /** Replace the EdgeEver codeBlock codec (meta attrs + markdown round-trip). */
   codeBlock?: AnyExtension | false;
@@ -207,6 +210,9 @@ export const createEdgeEverDocumentExtensions = (
     ...createEdgeEverDetailsExtensions(),
     ...(options.headingCollapse === false ? [] : [createHeadingCollapseExtension(options.headingCollapse)]),
     ...withOptional(options.pluginEmbed, PluginEmbed),
+    ...(options.handwriting === false
+      ? []
+      : [HandwritingCanvas.configure(options.handwriting ?? {})]),
     VideoEmbed,
     ...options.mathematics,
     BlockTypeSelection,

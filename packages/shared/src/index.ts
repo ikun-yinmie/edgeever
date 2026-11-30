@@ -34,6 +34,7 @@ export * from "./sharing";
 export * from "./text-style";
 export * from "./paragraph-format";
 export * from "./video-embed";
+export * from "./handwriting";
 export * from "./font-size-scale";
 export * from "./editor-shortcut-keys";
 export { createEdgeEverCodeBlock, decodeCodeMetaJson, ensureCodeBlockTrailingParagraph } from "./code-block-meta";

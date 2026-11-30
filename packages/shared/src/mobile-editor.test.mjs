@@ -14,6 +14,7 @@ describe("mobile editor contract", () => {
   test("keeps the core toolbar compact and ordered by editing frequency", () => {
     expect(MOBILE_EDITOR_TOOLBAR_ACTIONS.map(({ id }) => id)).toEqual([
       "image",
+      "handwritingCanvas",
       "bold",
       "bulletList",
       "taskList",
@@ -32,6 +33,7 @@ describe("mobile editor contract", () => {
     expect(getMobileEditorPlaceholder("en-US")).toBe("Start writing...");
     expect(getMobileEditorToolbarLabel("zh-CN")).toBe("编辑器工具栏");
     expect(getMobileEditorToolbarActionLabel("bulletList", "en-US")).toBe("Bullet list");
+    expect(getMobileEditorToolbarActionLabel("handwritingCanvas", "zh-CN")).toBe("插入手写画布");
     expect(getMobileEditorToolbarActionLabel("taskList", "zh-CN")).toBe("任务清单");
     expect(getMobileEditorToolbarActionLabel("increaseListIndent", "zh-CN")).toBe("增加列表层级（Tab）");
     expect(getMobileEditorToolbarActionLabel("decreaseListIndent", "en-US")).toBe("Decrease list level (Shift + Tab)");

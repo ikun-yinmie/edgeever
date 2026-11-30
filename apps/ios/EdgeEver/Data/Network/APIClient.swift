@@ -615,6 +615,11 @@ actor APIClient {
         return response.memo
     }
 
+    func listLinkedMemoShareCandidates(memoId: String) async throws -> LinkedMemoShareCandidatesResponse {
+        let encoded = memoId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? memoId
+        return try await request(path: "/api/v1/memos/\(encoded)/share-linked-memos")
+    }
+
     func getMemoShare(memoId: String) async throws -> MemoShare? {
         struct Response: Codable { var share: MemoShare? }
         let response: Response = try await request(path: "/api/v1/memos/\(memoId)/share")

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { createEdgeEverClient } from "@edgeever/client";
 import { Modal, Pressable, ScrollView, View } from "react-native";
-import { ActivityIndicator, FileText, LayoutTemplate, X } from "./icons";
+import { ActivityIndicator, FileText, LayoutTemplate, Pencil, X } from "./icons";
 import { Text } from "./LocalizedText";
 import {
   mobileTemplateToCreateSeed,
@@ -149,6 +149,7 @@ export const MobileCreateChoiceModal = ({
   bottomOffset = 0,
   canCreate,
   onBlank,
+  onCanvas,
   onClose,
   onTemplate,
   visible,
@@ -156,6 +157,7 @@ export const MobileCreateChoiceModal = ({
   bottomOffset?: number;
   canCreate: boolean;
   onBlank: () => void;
+  onCanvas: () => void;
   onClose: () => void;
   onTemplate: () => void;
   visible: boolean;
@@ -191,6 +193,22 @@ export const MobileCreateChoiceModal = ({
               <View style={styles.templateChoiceText}>
                 <Text style={styles.templateChoiceTitle}>{translate("空白笔记")}</Text>
                 <Text style={styles.templateChoiceDescription}>{translate("从空白页开始记录")}</Text>
+              </View>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              disabled={!canCreate}
+              onPress={() => {
+                onClose();
+                onCanvas();
+              }}
+              style={[styles.templateChoiceRow, !canCreate && styles.templateChoiceRowDisabled]}
+            >
+              <View style={styles.templateChoiceIcon}>
+                <Pencil color="#0f172a" size={18} />
+              </View>
+              <View style={styles.templateChoiceText}>
+                <Text style={styles.templateChoiceTitle}>{translate("画布笔记")}</Text>
               </View>
             </Pressable>
             <Pressable

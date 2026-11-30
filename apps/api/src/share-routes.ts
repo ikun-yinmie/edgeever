@@ -8,7 +8,8 @@ import { authenticateRequest } from "./auth-service";
 import { hashPassword, randomToken, verifyPassword } from "./auth-crypto";
 import { parseByteRange, rangeNotSatisfiable } from "./byte-range";
 import { createId, isoNow, parseJsonArray } from "./entity-utils";
-import { apiError, notFound } from "./http-errors";
+import { apiError, forbidden, notFound } from "./http-errors";
+import { isGroupMember, listGroupShares, loadNotebookDescendantIds } from "./group-service";
 import { getShareMissingMessage, getShareServerConfig } from "./instance-settings-service";
 import { resolveObjectStorage } from "./object-storage";
 import { getAuditActor, getWorkspaceId, requireUser } from "./request-auth";
@@ -32,6 +33,7 @@ import {
 
 const SHARE_TOKEN_BYTES = 32;
 const SHARE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const MAX_LINKED_MEMO_SHARE_CANDIDATES = 500;
 
 type MemoShareRow = {
   memo_id: string;
@@ -343,6 +345,79 @@ export const registerMemoShareRoutes = (app: Hono<AppEnv>) => {
       memoDeleted: row.is_deleted === 1,
     }));
     return c.json({ shares });
+  });
+
+  // This is a selection lookup, never a grant. Read/edit access through a group
+  // is deliberately insufficient: only the account's own live memos qualify.
+  app.get("/api/v1/memos/:id/share-linked-memos", async (c) => {
+    const denied = requireUser(c);
+    if (denied) return denied;
+    const database = c.env.storage.db;
+    const workspaceId = getWorkspaceId(c);
+    const memoId = c.req.param("id");
+    const source = await database.prepare(
+      `SELECT mc.content_json, mc.content_markdown
+       FROM memos m INNER JOIN memo_contents mc ON mc.memo_id = m.id
+       WHERE m.id = ? AND m.workspace_id = ? AND m.is_deleted = 0`,
+    ).bind(memoId, workspaceId).first<{ content_json: string; content_markdown: string }>();
+    if (!source) return notFound(c, "Memo not found");
+
+    const groupId = c.req.query("groupId");
+    const sharedMemoIds = new Set<string>();
+    const sharedNotebookIds = new Set<string>();
+    if (groupId !== undefined) {
+      if (!groupId || !(await isGroupMember(database, groupId, c.get("auth").actorId ?? ""))) {
+        return forbidden(c, "You are not a member of this group.");
+      }
+      for (const share of await listGroupShares(database, groupId)) {
+        if (share.targetType === "memo") sharedMemoIds.add(share.targetId);
+        else {
+          for (const id of await loadNotebookDescendantIds(database, share.targetId)) sharedNotebookIds.add(id);
+        }
+      }
+    }
+
+    let contentJson: TiptapDoc | null = null;
+    try {
+      contentJson = JSON.parse(source.content_json) as TiptapDoc;
+    } catch {
+      // The Markdown mirror remains a recoverable source for older or damaged JSON.
+    }
+    let ids: string[];
+    let truncated = false;
+    try {
+      ids = collectMemoLinkIds(resolveMemoContentDoc(contentJson, source.content_markdown))
+        .filter((id) => id !== memoId);
+      truncated = ids.length > MAX_LINKED_MEMO_SHARE_CANDIDATES;
+      ids = ids.slice(0, MAX_LINKED_MEMO_SHARE_CANDIDATES);
+    } catch {
+      return apiError(c, "memo_content_invalid", "Memo content could not be read.", 422);
+    }
+    const candidates: { id: string; title: string | null; alreadyShared: boolean }[] = [];
+    // Bound SQL parameters for D1 as well as self-hosted SQLite. Never inspect
+    // a target's content, so backlinks and links-of-links cannot become grants.
+    for (let offset = 0; offset < ids.length; offset += 80) {
+      const batch = ids.slice(offset, offset + 80);
+      const rows = await database.prepare(
+        `SELECT m.id, m.title, m.notebook_id,
+                EXISTS(SELECT 1 FROM memo_shares ms WHERE ms.memo_id = m.id AND ms.workspace_id = m.workspace_id) AS public_shared
+         FROM memos m
+         WHERE m.workspace_id = ? AND m.is_deleted = 0 AND m.id IN (${batch.map(() => "?").join(", ")})`,
+      ).bind(workspaceId, ...batch).all<{ id: string; title: string | null; notebook_id: string; public_shared: number }>();
+      const byId = new Map(rows.results.map((row) => [row.id, row]));
+      for (const id of batch) {
+        const row = byId.get(id);
+        if (row) candidates.push({
+          id: row.id,
+          title: row.title,
+          alreadyShared: groupId !== undefined
+            ? sharedMemoIds.has(id) || sharedNotebookIds.has(row.notebook_id)
+            : Boolean(row.public_shared),
+        });
+      }
+    }
+    c.header("Cache-Control", "private, no-store");
+    return c.json({ candidates, truncated });
   });
 
   app.get("/api/v1/memos/:id/share", async (c) => {

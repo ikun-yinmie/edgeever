@@ -7,6 +7,8 @@ import {
 } from "./ai-direct-stream";
 
 import { createPluginCapabilities } from './plugin-capabilities';
+import type { LinkedMemoShareCandidate } from "./linked-note-sharing";
+export { createMemoShareSelection, LinkedMemoShareSelectionError, type LinkedMemoShareCandidate } from "./linked-note-sharing";
 import { aiDirectTargetKey } from "@edgeever/shared";
 import type {
   CompanionMemory,
@@ -2127,6 +2129,11 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
 
     listShareServers: () =>
       request<ShareServerConfig>("/api/v1/share-servers"),
+
+    listLinkedMemoShareCandidates: (memoId: string, groupId?: string) =>
+      request<{ candidates: LinkedMemoShareCandidate[]; truncated?: boolean }>(
+        `/api/v1/memos/${encodeURIComponent(memoId)}/share-linked-memos${groupId !== undefined ? `?groupId=${encodeURIComponent(groupId)}` : ""}`,
+      ),
 
     getMemoShare: (memoId: string) =>
       request<MemoShareResponse>(`/api/v1/memos/${memoId}/share`),

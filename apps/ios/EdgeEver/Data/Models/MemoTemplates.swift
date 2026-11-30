@@ -19,6 +19,8 @@ struct CreateMemoSeed: Equatable, Sendable {
     var title: String
     var contentMarkdown: String
     var tagsText: String
+    // Internal kind remains handwriting; templates and blank notes leave this nil.
+    var kind: String? = nil
 
     var hasContent: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

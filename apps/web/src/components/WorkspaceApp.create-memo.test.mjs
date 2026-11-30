@@ -61,8 +61,16 @@ describe("desktop create-note wiring", () => {
     expect(editorSource).toContain("currentEditor.isEditable");
   });
 
+  test("creates canvas notes in page mode with an editable paragraph while regular creation stays empty", () => {
+    const create = workspaceSource.split("const handleCreateMemoInNotebook =")[1]?.split("const handleCreateMemo =")[0] ?? "";
+    expect(create).toContain('kind === "handwriting" ? createHandwritingCanvasAttributes([], { layout: "page" }) : null');
+    expect(create).toContain('{ type: HANDWRITING_CANVAS_NODE_TYPE, attrs: handwriting },\n            { type: "paragraph" }');
+    expect(create).toContain(': diagram ? markdownToDoc(diagramFallbackMarkdown(diagram)) : undefined');
+    expect(create).toContain(': diagram ? serializeDiagramDocument(diagram) : ""');
+  });
+
   test("creates notes inside the right-clicked notebook from the sidebar tree", () => {
-    expect(workspaceSource).toContain("const handleCreateMemoInNotebook = (targetNotebookId: string, kind?: DiagramKind) => {");
+    expect(workspaceSource).toContain('const handleCreateMemoInNotebook = (targetNotebookId: string, kind?: DiagramKind | "handwriting") => {');
     expect(workspaceSource).toContain("handleCreateMemoInNotebook(targetNotebookId, kind)");
     expect(workspaceSource).toContain("onCreateMemoInNotebook={handleCreateMemoInNotebook}");
   });

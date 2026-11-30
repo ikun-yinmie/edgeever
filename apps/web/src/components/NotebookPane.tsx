@@ -33,6 +33,7 @@ import {
   ExternalLink,
   RotateCcw,
   FileText,
+  PenLine,
   Network,
   Workflow,
   ShieldCheck,
@@ -317,7 +318,7 @@ const SidebarRailButton = ({
   </Tooltip>
 );
 
-const CreateMemoTypeItems = ({ onCreateMemo }: { onCreateMemo: (kind?: DiagramKind) => void }) => {
+const CreateMemoTypeItems = ({ onCreateMemo }: { onCreateMemo: (kind?: DiagramKind | "handwriting") => void }) => {
   const { t } = useTranslation();
 
   return (
@@ -325,6 +326,10 @@ const CreateMemoTypeItems = ({ onCreateMemo }: { onCreateMemo: (kind?: DiagramKi
       <DropdownMenuItem onSelect={() => onCreateMemo()}>
         <FileText className="h-4 w-4" />
         {t("diagram.normalNote")}
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => onCreateMemo("handwriting")}>
+        <PenLine className="h-4 w-4" />
+        {t("diagram.handwritingNote")}
       </DropdownMenuItem>
       <DropdownMenuItem onSelect={() => onCreateMemo("mind-map")}>
         <Network className="h-4 w-4" />
@@ -614,9 +619,9 @@ export const NotebookPane = ({
   isOwner?: boolean;
   activeMemberNotesUserId?: string | null;
   onOpenMemberNotes?: (member: MemberNotesMember) => void;
-  onCreateMemo: (kind?: DiagramKind) => void;
+  onCreateMemo: (kind?: DiagramKind | "handwriting") => void;
   onSearchMemos: () => void;
-  onCreateMemoInNotebook?: (notebookId: string, kind?: DiagramKind) => void;
+  onCreateMemoInNotebook?: (notebookId: string, kind?: DiagramKind | "handwriting") => void;
   canCreateMemo: boolean;
   isCreatingMemo: boolean;
   syncSummary: SyncQueueSummary;

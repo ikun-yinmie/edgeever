@@ -106,6 +106,9 @@ enum TipTapContentSource: Sendable {
         if json.contains("\"heading\"") { score += 3 }
         if json.contains("\"table\"") || json.contains("\"tableRow\"") { score += 2 }
         if json.contains("\"codeBlock\"") { score += 3 }
+        // Canvas Markdown is a fence; score the actual node equally so a new
+        // page canvas keeps its trailing editable paragraph from the JSON seed.
+        if json.contains("\"edgeeverHandwritingCanvas\"") { score += 3 }
         if json.contains("\"bulletList\"") || json.contains("\"orderedList\"") || json.contains("\"taskList\"") { score += 2 }
         if json.contains("\"blockquote\"") { score += 1 }
         if json.contains("\"bold\"") || json.contains("\"italic\"") { score += 1 }

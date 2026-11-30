@@ -403,6 +403,30 @@ final class SharedTipTapRuntime: NSObject, WKScriptMessageHandler, WKNavigationD
         }
     }
 
+    /// Build an explicit page-canvas seed before mounting a new editor host.
+    /// The JS factory shares the document schema and never changes the warm editor body.
+    func createCanvasNoteSeed() async -> (markdown: String, json: String)? {
+        for _ in 0..<100 {
+            if ready { break }
+            do { try await Task.sleep(nanoseconds: 50_000_000) }
+            catch { return nil }
+        }
+        guard ready, !Task.isCancelled else { return nil }
+        let raw: Any? = await withCheckedContinuation { continuation in
+            webView.evaluateJavaScript(
+                "window.EdgeEverEditor && window.EdgeEverEditor.createCanvasNoteSeed ? window.EdgeEverEditor.createCanvasNoteSeed() : null"
+            ) { value, _ in
+                continuation.resume(returning: value)
+            }
+        }
+        guard let text = raw as? String,
+              let data = text.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+              let markdown = object["md"], let json = object["json"], !json.isEmpty
+        else { return nil }
+        return (markdown, json)
+    }
+
     /// Read current editor markdown + JSON after a mutation (avoids racing the async bridge onChange).
     func snapshotContent() async -> (markdown: String, json: String)? {
         guard ready else { return nil }

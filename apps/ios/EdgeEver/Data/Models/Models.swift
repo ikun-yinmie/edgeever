@@ -324,6 +324,17 @@ struct MemoShare: Codable, Equatable, Sendable {
     var passwordProtected: Bool?
 }
 
+struct LinkedMemoShareCandidate: Codable, Equatable, Sendable, Identifiable {
+    var id: String
+    var title: String?
+    var alreadyShared: Bool
+}
+
+struct LinkedMemoShareCandidatesResponse: Codable, Sendable {
+    var candidates: [LinkedMemoShareCandidate]
+    var truncated: Bool?
+}
+
 struct InstanceUser: Codable, Equatable, Sendable, Identifiable {
     var id: String
     var username: String

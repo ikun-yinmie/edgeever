@@ -283,7 +283,7 @@ export const CreateMemoModal = ({
     if (initialDraft) {
       const markdown = initialDraft.contentMarkdown;
       contentMarkdownRef.current = markdown;
-      contentJsonRef.current = markdownToDoc(markdown);
+      contentJsonRef.current = ("contentJson" in initialDraft ? initialDraft.contentJson : undefined) ?? markdownToDoc(markdown);
       setTitle(initialDraft.title);
       setTagsText(initialDraft.tagsText);
       setContentMarkdown(markdown);

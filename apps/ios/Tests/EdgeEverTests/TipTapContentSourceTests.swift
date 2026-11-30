@@ -106,6 +106,16 @@ final class TipTapContentSourceTests: XCTestCase {
         XCTAssertFalse(d.useJSON)
     }
 
+    func testNewCanvasNoteKeepsJSONAndItsEditableParagraph() {
+        let markdown = "```edgeever-handwriting-canvas\n{\"id\":\"canvas\",\"strokes\":[],\"layout\":\"page\"}\n```"
+        let json = #"{"type":"doc","content":[{"type":"edgeeverHandwritingCanvas","attrs":{"id":"canvas","strokesJson":"[]","layout":"page"}},{"type":"paragraph"}]}"#
+        for mode in [TipTapMode.editor, .viewer] {
+            let decision = TipTapContentSource.resolve(mode: mode, documentJSON: json, markdown: markdown)
+            XCTAssertTrue(decision.useJSON)
+            XCTAssertEqual(decision.payload, json)
+        }
+    }
+
     func testEditorPrefersJSONForSimpleImageNotes() {
         let md = "hello\n\n![](/api/v1/resources/res_x/blob)\n"
         let json = """

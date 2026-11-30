@@ -13,6 +13,8 @@ import { toCanvas } from "html-to-image";
 import {
   createEdgeEverDocumentExtensions,
   createNativeUnsupportedContentExtensions,
+  createHandwritingCanvasAttributes,
+  HANDWRITING_CANVAS_NODE_TYPE,
   DETAILS_EDITOR_CSS,
   diagramDocumentToX6Cells,
   attachDiagramReader,
@@ -44,7 +46,7 @@ import {
   generateCardCss,
 } from "@edgeever/shared/note-image-card";
 import { createEdgeEverMathematics } from "@edgeever/shared/mathematics";
-import { createIosImageGallery } from "./document-nodes";
+import { createIosCanvasNoteSeed, createIosImageGallery } from "./document-nodes";
 import { createImageInsertTransaction, groupUploadedImages, NATIVE_IMAGE_GALLERY_CSS } from "@edgeever/shared/native-image-gallery";
 
 const galleryStyle = document.createElement("style");
@@ -1121,6 +1123,14 @@ function setToolbarVisible(visible: boolean) {
       label: "▧+",
       run: () => post({ type: "pickImage" }),
     },
+    {
+      id: "handwritingCanvas",
+      label: "✎",
+      run: () => editor.chain().focus().insertContent({
+        type: HANDWRITING_CANVAS_NODE_TYPE,
+        attrs: createHandwritingCanvasAttributes(),
+      }).run(),
+    },
     { id: "bold", label: "B", run: () => editor.chain().focus().toggleBold().run() },
     {
       id: "bullet",
@@ -1160,6 +1170,7 @@ function setToolbarVisible(visible: boolean) {
     btn.dataset.action = action.id;
     const labels: Record<string, [string, string]> = {
       image: ["插入图片", "Insert image"],
+      handwritingCanvas: ["手写画布", "Handwriting canvas"],
       bold: ["粗体", "Bold"],
       bullet: ["项目符号列表", "Bullet list"],
       task: ["任务清单", "Task list"],
@@ -1312,6 +1323,7 @@ export type EdgeEverEditorAPI = {
   configure: (opts: ConfigureOptions) => void;
   setMarkdown: (md: string) => void;
   setDocumentFromJSON: (json: string) => void;
+  createCanvasNoteSeed: () => string;
   resolveResource: (requestId: string, dataUrl: string | null) => void;
   getMarkdown: () => string;
   getDocument: () => string;
@@ -1330,6 +1342,9 @@ export type EdgeEverEditorAPI = {
 };
 
 const api: EdgeEverEditorAPI = {
+  createCanvasNoteSeed() {
+    return JSON.stringify(createIosCanvasNoteSeed());
+  },
   exportImage(request) {
     void exportNoteImage(request);
   },

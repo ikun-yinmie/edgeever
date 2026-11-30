@@ -53,6 +53,7 @@ struct MemoEditView: View {
     @State private var showTemplatePicker = false
     @State private var showApplyTemplateConfirm = false
     @State private var pendingTemplateSeed: CreateMemoSeed?
+    @State private var canvasSeedPending = false
     @State private var resourceTarget: ResourceTarget?
     @State private var aiSelection: AiEditorSelection?
     @State private var showEmptyAiSelectionAlert = false
@@ -535,7 +536,7 @@ struct MemoEditView: View {
             ZStack {
                 // Mount TipTap only after local body is loaded — shared WebView must not
                 // receive empty defaults first (that used to autosave-wipe demo notes).
-                if contentHydrated {
+                if contentHydrated && !canvasSeedPending {
                     TipTapWebView(
                         mode: .editor,
                         documentJSON: contentJSON,
@@ -727,13 +728,13 @@ struct MemoEditView: View {
 
     private var canSubmitDone: Bool {
         if isCreate {
-            return !notebookId.isEmpty && !isCreating && !isUploading
+            return !notebookId.isEmpty && !isCreating && !isUploading && !canvasSeedPending
         }
         return !isSaving && !isUploading && editorReady
     }
 
     private var canUseTemplate: Bool {
-        isCreate && !isCreating && !isUploading
+        isCreate && !isCreating && !isUploading && !canvasSeedPending
     }
 
     private var availableNotebooks: [Notebook] {
@@ -856,6 +857,11 @@ struct MemoEditView: View {
         // 1) the note appears in the list, 2) the next "New note" opens empty.
         if isCreate {
             if busyChrome { return }
+            // Missing/old editor bundles must not silently create a regular note instead.
+            if canvasSeedPending {
+                leaveEditor()
+                return
+            }
             await pullEditorSnapshotIfPossible()
             await commitCreate()
         } else {
@@ -865,6 +871,7 @@ struct MemoEditView: View {
     }
 
     private func handleDone() async {
+        guard !canvasSeedPending else { return }
         await pullEditorSnapshotIfPossible()
         if isCreate {
             await commitCreate()
@@ -927,6 +934,20 @@ struct MemoEditView: View {
                 tagsText = seed.tagsText
                 contentMarkdown = seed.contentMarkdown
                 contentJSON = MemoEditViewModel.emptyDocJSON
+                if seed.kind == "handwriting" {
+                    canvasSeedPending = true
+                    if let canvas = await SharedTipTapRuntime.editor.createCanvasNoteSeed() {
+                        contentMarkdown = canvas.markdown
+                        contentJSON = canvas.json
+                        canvasSeedPending = false
+                    } else {
+                        error = env.preferences.t(
+                            "画布笔记无法加载，请更新应用后重试。",
+                            en: "Canvas note could not load. Update the app and try again.",
+                            ja: "キャンバスノートを読み込めません。アプリを更新して再試行してください。"
+                        )
+                    }
+                }
             }
             baselineMarkdown = contentMarkdown
         case .edit(let id):

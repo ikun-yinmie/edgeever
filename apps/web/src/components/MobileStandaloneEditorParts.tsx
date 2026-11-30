@@ -1,4 +1,4 @@
-import { Bold, Check, ChevronDown, ImagePlus, List, ListIndentDecrease, ListIndentIncrease, ListTodo, Minus, Quote } from "lucide-react";
+import { Bold, Check, ChevronDown, ImagePlus, List, ListIndentDecrease, ListIndentIncrease, ListTodo, Minus, PenLine, Quote } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   MOBILE_EDITOR_TOOLBAR_ACTIONS,
@@ -83,6 +83,7 @@ export const MobileEditorToolbar = ({
   blockquoteActive,
   locale,
   onPickImage,
+  onInsertHandwritingCanvas,
   onToggleBold,
   onToggleBulletList,
   onToggleTaskList,
@@ -100,6 +101,7 @@ export const MobileEditorToolbar = ({
   blockquoteActive: boolean;
   locale: MobileEditorLocale;
   onPickImage: () => void;
+  onInsertHandwritingCanvas: () => void;
   onToggleBold: () => void;
   onToggleBulletList: () => void;
   onToggleTaskList: () => void;
@@ -110,6 +112,7 @@ export const MobileEditorToolbar = ({
 }) => {
   const icons: Record<MobileEditorToolbarActionId, ReactNode> = {
     image: <ImagePlus aria-hidden="true" size={18} strokeWidth={2} />,
+    handwritingCanvas: <PenLine aria-hidden="true" size={18} strokeWidth={2.1} />,
     bold: <Bold aria-hidden="true" size={17} strokeWidth={2.4} />,
     bulletList: <List aria-hidden="true" size={18} strokeWidth={2.2} />,
     taskList: <ListTodo aria-hidden="true" size={18} strokeWidth={2.1} />,
@@ -120,6 +123,7 @@ export const MobileEditorToolbar = ({
   };
   const handlers: Record<MobileEditorToolbarActionId, () => void> = {
     image: onPickImage,
+    handwritingCanvas: onInsertHandwritingCanvas,
     bold: onToggleBold,
     bulletList: onToggleBulletList,
     taskList: onToggleTaskList,

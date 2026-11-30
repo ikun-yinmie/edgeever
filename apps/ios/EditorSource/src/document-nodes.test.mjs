@@ -12,7 +12,8 @@ import {
   MergeDivider as SharedMergeDivider,
 } from "@edgeever/shared";
 import { createEdgeEverMathematics } from "@edgeever/shared/mathematics";
-import { createIosImageGallery, ImageGallery, MergeDivider } from "./document-nodes.ts";
+import { readFileSync } from "node:fs";
+import { createIosCanvasNoteSeed, createIosImageGallery, ImageGallery, MergeDivider } from "./document-nodes.ts";
 
 const galleryDoc = {
   type: "doc",
@@ -33,6 +34,40 @@ const iosMarkdownManager = createEdgeEverMarkdownManager({
   pdf: false,
   file: false,
   pluginEmbed: false,
+});
+
+describe("iOS canvas-note creation", () => {
+  test("creates a fresh page canvas plus editable text paragraph with shared Markdown", () => {
+    const seed = createIosCanvasNoteSeed();
+    const doc = JSON.parse(seed.json);
+    expect(doc.content).toEqual([
+      { type: "edgeeverHandwritingCanvas", attrs: expect.objectContaining({ layout: "page", strokesJson: "[]" }) },
+      { type: "paragraph" },
+    ]);
+    expect(docToMarkdown(doc).trimEnd()).toBe(seed.md);
+    expect(markdownToDoc(seed.md).content[0]).toMatchObject(doc.content[0]);
+    expect(JSON.parse(createIosCanvasNoteSeed().json).content[0].attrs.id).not.toBe(doc.content[0].attrs.id);
+  });
+
+  test("uses the existing native type sheet and factory bridge, without changing blank creation", () => {
+    const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+    const workspace = read("../../EdgeEver/Features/Workspace/WorkspaceView.swift");
+    const sheet = read("../../EdgeEver/Features/Workspace/TemplatePickerSheet.swift");
+    const editor = read("../../EdgeEver/Features/Workspace/MemoEditView.swift");
+    const runtime = read("../../EdgeEver/Editor/TipTapWarmPool.swift");
+    const contentPolicy = read("../../EdgeEver/Editor/TipTapContentSource.swift");
+    const main = read("./main.ts");
+    expect(sheet).toContain('t("画布笔记", en: "Canvas note", ja: "キャンバスノート")');
+    expect(workspace).toContain('kind: "handwriting"');
+    expect(workspace).toContain("onBlank: { openCreateNote() }");
+    expect(editor).toContain('if seed.kind == "handwriting"');
+    expect(editor).toContain("await SharedTipTapRuntime.editor.createCanvasNoteSeed()");
+    expect(editor).toContain("contentJSON = canvas.json");
+    expect(editor).toContain("if canvasSeedPending {\n                leaveEditor()");
+    expect(runtime).toContain("window.EdgeEverEditor.createCanvasNoteSeed()");
+    expect(contentPolicy).toContain('if json.contains("\\"edgeeverHandwritingCanvas\\"") { score += 3 }');
+    expect(main).toContain("return JSON.stringify(createIosCanvasNoteSeed());");
+  });
 });
 
 describe("iOS document nodes share the web schema", () => {

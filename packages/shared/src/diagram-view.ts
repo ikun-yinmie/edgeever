@@ -108,11 +108,11 @@ export const diagramDocumentToX6Cells = (
       ...(architectureVisual ? { markup: architectureVisual.markup } : mindMapRole ? { markup: mindMapTopicMarkup(document.structure, mindMapRole) } : {}),
       attrs: {
         body: {
-          fill,
-          stroke,
-          strokeWidth: mindVisual?.body.strokeWidth ?? flowchartVisual?.body.strokeWidth ?? architectureVisual?.body.strokeWidth ?? 1,
           strokeDasharray: architectureVisual?.body.strokeDasharray ?? (isBoundary ? "7 5" : undefined),
           ...(mindVisual?.body ?? flowchartVisual?.body ?? architectureVisual?.body ?? {
+            fill,
+            stroke,
+            strokeWidth: 1,
             rx: isTerminator ? 24 : 11,
             ry: isTerminator ? 24 : 11,
           }),
@@ -209,13 +209,12 @@ export const diagramDocumentToX6Cells = (
         : { name: "rounded", args: { radius: 10 } },
       attrs: { line: {
         stroke,
-        strokeWidth: architectureEdge?.strokeWidth ?? (mindEdge ? mindMapEdgeLineAttrs(document.structure, stroke).strokeWidth : 1.5),
         strokeDasharray: architectureEdge?.strokeDasharray,
         sourceMarker: architectureEdge
           ? architectureEdge.sourceMarker
           : edge.bidirectional ? { name: "block", width: 7, height: 5 } : null,
         targetMarker: document.kind === "mind-map" ? null : architectureEdge?.targetMarker ?? { name: "block", width: 7, height: 5 },
-        ...(mindEdge ? mindMapEdgeLineAttrs(document.structure, stroke) : { fill: "none" }),
+        ...(mindEdge ? mindMapEdgeLineAttrs(document.structure, stroke) : { fill: "none", strokeWidth: architectureEdge?.strokeWidth ?? 1.5 }),
       } },
       labels: edge.label ? [{ attrs: {
         label: {

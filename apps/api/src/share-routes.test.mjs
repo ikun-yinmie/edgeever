@@ -4,6 +4,8 @@ import { globSync, readFileSync } from "node:fs";
 import { Hono } from "hono";
 import { hashPassword } from "./auth-crypto.ts";
 import { registerMemoShareRoutes, registerPublicShareRoutes } from "./share-routes.ts";
+import { registerGroupRoutes } from "./group-routes.ts";
+import { createEdgeEverClient, createMemoShareSelection } from "../../../packages/client/src/index.ts";
 
 class SqliteD1PreparedStatement {
   constructor(db, sql, bindings = []) {
@@ -360,6 +362,166 @@ describe("password-protected memo shares", () => {
 
     const publicResponse = await app.request(`/api/public/shares/${sourceToken}`, {}, environment);
     expect(publicResponse.status).toBe(200);
+    sqlite.close();
+  });
+});
+
+const linkedDoc = (...ids) => JSON.stringify({
+  type: "doc",
+  content: [{ type: "paragraph", content: ids.map((id) => ({
+    type: "text", text: id, marks: [{ type: "link", attrs: { href: `#memo=${id}` } }],
+  })) }],
+});
+
+const addLinkedMemo = (sqlite, id, { workspace = "ws_member", notebook = "nb_member", links = [], deleted = 0 } = {}) => {
+  sqlite.query("INSERT INTO memos (id, workspace_id, notebook_id, title, is_deleted) VALUES (?, ?, ?, ?, ?)")
+    .run(id, workspace, notebook, id, deleted);
+  sqlite.query("INSERT INTO memo_contents (memo_id, content_json, content_markdown, content_hash) VALUES (?, ?, '', ?)")
+    .run(id, linkedDoc(...links), id);
+};
+
+const addSharingGroup = (sqlite) => {
+  sqlite.query("INSERT INTO users (id, username, password_hash) VALUES ('user_member', 'member', 'hash')").run();
+  sqlite.query("INSERT INTO groups (id, name) VALUES ('group_test', 'Group')").run();
+  sqlite.query("INSERT INTO group_members (group_id, user_id, role) VALUES ('group_test', 'user_member', 'member')").run();
+};
+
+const selectionClient = (app, environment) => createEdgeEverClient({
+  baseUrl: "https://notes.test",
+  fetch: (url, init) => app.request(url, init, environment),
+});
+
+describe("linked-note share candidates", () => {
+  test("requires an interactive user for lookup", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    for (const auth of [null, { ...memberAuth, kind: "token" }]) {
+      const app = new Hono();
+      app.use("*", async (c, next) => { if (auth) c.set("auth", auth); await next(); });
+      registerMemoShareRoutes(app);
+      expect((await app.request("/api/v1/memos/memo_source/share-linked-memos", {}, environment)).status).toBe(403);
+    }
+    sqlite.close();
+  });
+
+  test("returns only manageable live direct targets, without disclosing tokens or traversing links", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    addSharingGroup(sqlite);
+    sqlite.query("INSERT INTO workspaces (id, name, is_personal) VALUES ('ws_foreign', 'Foreign', 1)").run();
+    sqlite.query("INSERT INTO notebooks (id, workspace_id, name) VALUES ('nb_foreign', 'ws_foreign', 'Foreign')").run();
+    addLinkedMemo(sqlite, "memo_foreign", { workspace: "ws_foreign", notebook: "nb_foreign" });
+    // Even an editable incoming group share cannot be republished by this account.
+    sqlite.query(`INSERT INTO group_shares (id, group_id, target_type, target_id, source_workspace_id, edit_mode)
+      VALUES ('incoming', 'group_test', 'memo', 'memo_foreign', 'ws_foreign', 'group')`).run();
+    addLinkedMemo(sqlite, "memo_deleted", { deleted: 1 });
+    addLinkedMemo(sqlite, "memo_transitive");
+    addLinkedMemo(sqlite, "memo_backlink", { links: ["memo_source"] });
+    sqlite.query("UPDATE memo_contents SET content_json = ? WHERE memo_id = 'memo_target'").run(linkedDoc("memo_transitive"));
+    sqlite.query("UPDATE memo_contents SET content_json = ? WHERE memo_id = 'memo_source'")
+      .run(linkedDoc("memo_target", "memo_private", "memo_target", "memo_source", "memo_deleted", "memo_foreign", "memo_missing"));
+    sqlite.query("UPDATE memo_shares SET password_hash = 'protected' WHERE memo_id = 'memo_target'").run();
+    const app = createShareApp(environment);
+    const response = await app.request("/api/v1/memos/memo_source/share-linked-memos", {}, environment);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({ candidates: [
+      { id: "memo_target", title: "Target", alreadyShared: true },
+      { id: "memo_private", title: "Private", alreadyShared: false },
+    ], truncated: false });
+    for (const id of ["memo_foreign", "memo_missing", "memo_deleted"]) {
+      expect((await app.request(`/api/v1/memos/${id}/share-linked-memos`, {}, environment)).status).toBe(404);
+    }
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM memo_shares").get().n).toBe(2);
+    sqlite.close();
+  });
+
+  test("uses resolved Markdown links when the source has no rich content", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    sqlite.query("UPDATE memo_contents SET content_json = ?, content_markdown = ? WHERE memo_id = 'memo_source'")
+      .run('{"type":"doc","content":[]}', "[Private](#memo=memo_private)");
+    const app = createShareApp(environment);
+    expect(await (await app.request("/api/v1/memos/memo_source/share-linked-memos", {}, environment)).json())
+      .toEqual({ candidates: [{ id: "memo_private", title: "Private", alreadyShared: false }], truncated: false });
+    sqlite.close();
+  });
+
+  test("checks group membership and recognizes direct and ancestor-notebook grants only in that group", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    addSharingGroup(sqlite);
+    sqlite.query("INSERT INTO groups (id, name) VALUES ('group_other', 'Other')").run();
+    sqlite.query("INSERT INTO group_members (group_id, user_id, role) VALUES ('group_other', 'user_member', 'member')").run();
+    sqlite.query("INSERT INTO notebooks (id, workspace_id, name, parent_id) VALUES ('nb_child', 'ws_member', 'Child', 'nb_member')").run();
+    sqlite.query("UPDATE memos SET notebook_id = 'nb_child' WHERE id = 'memo_private'").run();
+    sqlite.query(`INSERT INTO group_shares (id, group_id, target_type, target_id, source_workspace_id, edit_mode)
+      VALUES ('direct', 'group_test', 'memo', 'memo_target', 'ws_member', 'author')`).run();
+    const app = createShareApp(environment);
+    const path = "/api/v1/memos/memo_source/share-linked-memos";
+    expect((await app.request(`${path}?groupId=absent`, {}, environment)).status).toBe(403);
+    expect((await app.request(`${path}?groupId=`, {}, environment)).status).toBe(403);
+    const read = async (groupId) => (await (await app.request(`${path}?groupId=${groupId}`, {}, environment)).json()).candidates;
+    expect((await read("group_test")).map((item) => item.alreadyShared)).toEqual([true, false]);
+    expect((await read("group_other")).map((item) => item.alreadyShared)).toEqual([false, false]);
+    sqlite.query(`INSERT INTO group_shares (id, group_id, target_type, target_id, source_workspace_id, edit_mode)
+      VALUES ('notebook', 'group_test', 'notebook', 'nb_member', 'ws_member', 'author')`).run();
+    expect((await read("group_test")).map((item) => item.alreadyShared)).toEqual([true, true]);
+    sqlite.query("UPDATE group_shares SET revoked_at = '2026-11-29' WHERE id = 'notebook'").run();
+    expect((await read("group_test")).map((item) => item.alreadyShared)).toEqual([true, false]);
+    sqlite.close();
+  });
+
+  test("handles more than one bounded SQL batch", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    const ids = Array.from({ length: 85 }, (_, i) => `memo_link_${i}`);
+    ids.forEach((id) => addLinkedMemo(sqlite, id));
+    sqlite.query("UPDATE memo_contents SET content_json = ? WHERE memo_id = 'memo_source'").run(linkedDoc(...ids));
+    const response = await createShareApp(environment).request("/api/v1/memos/memo_source/share-linked-memos", {}, environment);
+    expect((await response.json()).candidates.map((candidate) => candidate.id)).toEqual(ids);
+    sqlite.close();
+  });
+
+  test("public selection preserves independent tokens, passwords, and revocation", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    sqlite.query("UPDATE memo_shares SET password_hash = 'keep-password', display_policy_json = ? WHERE memo_id = 'memo_target'")
+      .run('{"html":"hidden","markdown":"source"}');
+    const before = sqlite.query("SELECT * FROM memo_shares WHERE memo_id = 'memo_target'").get();
+    const client = selectionClient(createShareApp(environment), environment);
+    await createMemoShareSelection({
+      memoId: "memo_source", selectedMemoIds: ["memo_private", "memo_target", "memo_private"],
+      loadCandidates: () => client.listLinkedMemoShareCandidates("memo_source"),
+      shareMemo: client.createMemoShare,
+    });
+    expect(sqlite.query("SELECT * FROM memo_shares WHERE memo_id = 'memo_target'").get()).toEqual(before);
+    const linked = await client.getMemoShare("memo_private");
+    expect(linked.share.passwordProtected).toBe(false);
+    expect(linked.share.token).not.toBe(sourceToken);
+    await client.updateMemoShare("memo_source", { passwordProtected: true });
+    expect((await client.getMemoShare("memo_private")).share).toEqual(linked.share);
+    await client.revokeMemoShare("memo_source");
+    expect((await client.getMemoShare("memo_private")).share).toEqual(linked.share);
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM memo_shares").get().n).toBe(2);
+    sqlite.close();
+  });
+
+  test("group retries do not duplicate or update existing grants and revocation is independent", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    addSharingGroup(sqlite);
+    const app = createShareApp(environment);
+    registerGroupRoutes(app, { authenticateRequest: async () => memberAuth });
+    const client = selectionClient(app, environment);
+    await client.createGroupShare("group_test", { targetType: "memo", targetId: "memo_target", editMode: "author", allowCopy: false });
+    const before = sqlite.query("SELECT * FROM group_shares WHERE target_id = 'memo_target'").get();
+    const options = {
+      memoId: "memo_source", selectedMemoIds: ["memo_target", "memo_private"],
+      loadCandidates: () => client.listLinkedMemoShareCandidates("memo_source", "group_test"),
+      shareMemo: (targetId) => client.createGroupShare("group_test", { targetType: "memo", targetId, editMode: "group", allowCopy: true }),
+    };
+    await createMemoShareSelection(options);
+    await createMemoShareSelection(options);
+    expect(sqlite.query("SELECT * FROM group_shares WHERE target_id = 'memo_target'").get()).toEqual(before);
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM group_shares WHERE revoked_at IS NULL").get().n).toBe(3);
+    const source = sqlite.query("SELECT id FROM group_shares WHERE target_id = 'memo_source'").get();
+    await client.revokeGroupShare("group_test", source.id);
+    expect(sqlite.query("SELECT target_id FROM group_shares WHERE revoked_at IS NULL ORDER BY target_id").all())
+      .toEqual([{ target_id: "memo_private" }, { target_id: "memo_target" }]);
     sqlite.close();
   });
 });

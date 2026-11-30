@@ -6,6 +6,12 @@ describe("mobile locale translation", () => {
     expect(translateMobileText("正在同步笔记", "zh-CN")).toBe("正在同步笔记");
   });
 
+  test("names the independent canvas note consistently in all three locales", () => {
+    expect(translateMobileText("画布笔记", "zh-CN")).toBe("画布笔记");
+    expect(translateMobileText("画布笔记", "en-US")).toBe("Canvas note");
+    expect(translateMobileText("画布笔记", "ja")).toBe("キャンバスノート");
+  });
+
   test("translates mobile-only static copy", () => {
     expect(translateMobileText("正在同步笔记", "en-US")).toBe("Syncing your notes");
     expect(translateMobileText("从相册选择", "en-US")).toBe("Choose from library");

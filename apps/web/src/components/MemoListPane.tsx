@@ -1938,6 +1938,17 @@ export const MemoListPane = ({
               )}
               <DropdownMenuItem
                 className="flex h-9 w-full items-center gap-2 px-3 text-left text-sm text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
+                onClick={() => {
+                  const { memo } = memoContextMenu;
+                  setMemoContextMenu(null);
+                  void copyTextToClipboard(memo.title ?? "");
+                }}
+              >
+                <Copy className="h-4 w-4 text-slate-500" />
+                {t("memoList.copyFullTitle")}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className="flex h-9 w-full items-center gap-2 px-3 text-left text-sm text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
                 disabled={isLocalMemoId(memoContextMenu.memo.id)}
                 onClick={() => void handleCopyContextMemoId()}
               >

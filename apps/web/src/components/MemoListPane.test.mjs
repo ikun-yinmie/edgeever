@@ -24,6 +24,31 @@ describe("memo context menu", () => {
     expect(source).toContain("onOpenMemoInCurrentTab(memo.id);");
   });
 
+  test("copies the full memo title from the context menu without truncating or trimming it", () => {
+    const source = readFileSync(new URL("./MemoListPane.tsx", import.meta.url), "utf8");
+    const menuItem = source.match(/<DropdownMenuItem\b[\s\S]*?<\/DropdownMenuItem>/g)
+      ?.find((item) => item.includes('t("memoList.copyFullTitle")'));
+
+    expect(menuItem).toBeDefined();
+    expect(menuItem).not.toContain("disabled=");
+    const handler = menuItem.match(/onClick=\{\(\) => \{([\s\S]*?)\}\}/);
+    expect(handler).not.toBeNull();
+
+    const title = `  Full title 标题 ${"long title segment ".repeat(40)}end  `;
+    const memoContextMenu = { memo: { id: "local:memo", title } };
+    const copiedTexts = [];
+    const menuStates = [];
+    const onClick = new Function("memoContextMenu", "setMemoContextMenu", "copyTextToClipboard", handler[1]);
+
+    onClick(memoContextMenu, (state) => menuStates.push(state), async (text) => {
+      copiedTexts.push(text);
+      return true;
+    });
+
+    expect(copiedTexts).toEqual([title]);
+    expect(menuStates).toEqual([null]);
+  });
+
   test("filters notebook move targets with an inline search", () => {
     const source = readFileSync(new URL("./MemoListPane.tsx", import.meta.url), "utf8");
 

@@ -2,7 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, ExternalLink, Link2, LoaderCircle, RefreshCw, Share2, Trash2, UsersRound } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { ShareDisplayPolicySummary } from "@edgeever/client";
+import { createMemoShareSelection, LinkedMemoShareSelectionError, type ShareDisplayPolicySummary } from "@edgeever/client";
+import { LinkedMemoSharePicker, useLinkedMemoShareSelection } from "./LinkedMemoSharePicker";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -75,9 +76,27 @@ export const ShareMemoDialog = ({
     enabled: open && mode === "link",
     retry: false,
   });
+  const linkedSelection = useLinkedMemoShareSelection(memoId, open && mode === "link");
   const createMutation = useMutation({
-    mutationFn: () => api.createMemoShare(memoId),
-    onSuccess: (data) => queryClient.setQueryData(queryKey, data),
+    mutationFn: () => createMemoShareSelection({
+      memoId,
+      selectedMemoIds: linkedSelection.selectedMemoIds,
+      loadCandidates: linkedSelection.loadCandidates,
+      shareMemo: async (id) => {
+        const data = await api.createMemoShare(id);
+        // Keep completed independent grants visible even if a later write fails.
+        queryClient.setQueryData(memoShareQueryKey(id), data);
+        return data;
+      },
+    }),
+    onSuccess: () => linkedSelection.reset(),
+    onError: (mutationError) => {
+      if (mutationError instanceof LinkedMemoShareSelectionError) linkedSelection.reset();
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["memo-link-shares"] });
+      return linkedSelection.query.refetch();
+    },
   });
   const passwordMutation = useMutation({
     mutationFn: (passwordProtected: boolean) => api.updateMemoShare(memoId, { passwordProtected }),
@@ -223,7 +242,8 @@ export const ShareMemoDialog = ({
             />
           </div>
         ) : (
-          <div className="space-y-4 px-5 py-5">
+          <div className="max-h-[65vh] space-y-4 overflow-y-auto px-5 py-5">
+          <LinkedMemoSharePicker selection={linkedSelection} disabled={isWorking} />
           {shareQuery.isLoading ? (
             <div className="flex min-h-20 items-center justify-center text-slate-500" role="status">
               <LoaderCircle className="h-5 w-5 animate-spin" />
@@ -326,6 +346,11 @@ export const ShareMemoDialog = ({
                 />
               </div>
 
+              {linkedSelection.selectedMemoIds.length > 0 ? (
+                <Button variant="solid" disabled={isWorking} onClick={() => createMutation.mutate()}>
+                  {t("sharing.linkedNotes.submit", { defaultValue: "Share selected linked notes" })}
+                </Button>
+              ) : null}
               <p className="text-xs leading-5 text-slate-500">{t("sharing.liveContentHint")}</p>
               <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-between">
                 <Button variant="danger" disabled={isWorking} onClick={() => revokeMutation.mutate()}>
@@ -347,7 +372,11 @@ export const ShareMemoDialog = ({
               </Button>
             </div>
           )}
-          {error ? <p className="text-sm text-rose-600" role="alert">{t("sharing.error")}</p> : null}
+          {error ? <p className="text-sm text-rose-600" role="alert">{createMutation.error instanceof LinkedMemoShareSelectionError
+            ? t("sharing.linkedNotes.selectionChanged", { defaultValue: "Linked notes changed. No shares were created; review the selection and try again." })
+            : createMutation.error
+              ? t("sharing.linkedNotes.shareError", { defaultValue: "Sharing did not finish. Some notes may already be shared; review the selection and retry. Completed shares stay active." })
+              : t("sharing.error")}</p> : null}
           </div>
         )}
       </DialogContent>

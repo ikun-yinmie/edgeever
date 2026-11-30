@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, type DragEvent } from "react";
 import { useTranslation } from "react-i18next";
 import * as m from "motion/react-m";
-import { Boxes, ChevronDown, FileText, MoreHorizontal, Network, Notebook as NotebookIcon, Pencil, Plus, Trash2, Workflow } from "lucide-react";
+import { Boxes, ChevronDown, FileText, MoreHorizontal, Network, Notebook as NotebookIcon, Pencil, PenLine, Plus, Trash2, Workflow } from "lucide-react";
 import type { NotebookNode, NotebookDropPosition } from "@/lib/app-helpers";
 import {
   hasMemoDragData,
@@ -51,7 +51,7 @@ export const NotebookTreeItem = ({
   selectedNotebookId: string | null;
   onSelect: (notebookId: string) => void;
   onCreateNotebook: (parentId?: string | null) => void;
-  onCreateMemo?: (notebookId: string, kind?: DiagramKind) => void;
+  onCreateMemo?: (notebookId: string, kind?: DiagramKind | "handwriting") => void;
   onRenameNotebook: (notebook: Notebook) => void;
   onDeleteNotebook: (notebook: Notebook) => void;
   onMoveNotebook: (notebookId: string, targetNotebookId: string, position: NotebookDropPosition) => void;
@@ -378,6 +378,13 @@ export const NotebookTreeItem = ({
                 >
                   <FileText className="h-4 w-4" />
                   {t("diagram.normalNote")}
+                </ContextMenuItem>
+                <ContextMenuItem
+                  className="flex h-9 items-center gap-2 px-3 text-sm text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
+                  onSelect={() => onCreateMemo(node.id, "handwriting")}
+                >
+                  <PenLine className="h-4 w-4" />
+                  {t("diagram.handwritingNote")}
                 </ContextMenuItem>
                 <ContextMenuItem
                   className="flex h-9 items-center gap-2 px-3 text-sm text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"

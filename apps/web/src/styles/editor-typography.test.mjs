@@ -111,6 +111,45 @@ describe("editor typography contract", () => {
     }
   });
 
+  test("allows saved window canvases to shrink inside the mobile grid", () => {
+    const standalone = readStyle("./mobile-markdown-editor.css");
+    const rules = declarationsForSelector(standalone, ".edgeever-mobile-tiptap-editor:has(.edgeever-handwriting-canvas)");
+    expect(rules).toMatch(/min-width\s*:\s*0\s*;/);
+  });
+
+  test("fits page handwriting inside each body host without changing window layout", () => {
+    const page = '[data-handwriting-page="true"]';
+    const web = readStyle("./globals.css");
+    const standalone = readStyle("./mobile-markdown-editor.css");
+    const android = readStyle("../../../mobile/src/components/LocalTiptapEditor.tsx");
+    const ios = readStyle("../../../ios/EditorSource/src/styles.css");
+    const fixtures = [
+      [readStyle("../components/EditorPane.tsx"), web, ".edgeever-editor[data-handwriting-host]", `.ProseMirror${page}`],
+      [readStyle("../components/MobileStandaloneTiptapEditor.tsx"), standalone, ".edgeever-mobile-tiptap-editor[data-handwriting-host]", page],
+      [android, android, ".edgeever-editor-scroll[data-handwriting-host]", page],
+      [readStyle("../../../ios/EditorSource/index.html"), ios, "#editor[data-handwriting-host]", page],
+    ];
+
+    for (const [markup, styles, host, root] of fixtures) {
+      expect(markup).toContain('data-handwriting-host="true"');
+      const pageRules = declarationsForSelector(styles, `${host}:has(${page}) ${root}`);
+      expect(pageRules).toMatch(/max-width\s*:\s*none\s*;/);
+      expect(pageRules).toMatch(/padding\s*:\s*0\s*;/);
+      expect(pageRules).toMatch(/min-height\s*:\s*0\s*;/);
+      expect(pageRules).not.toMatch(/(?:position\s*:\s*fixed|(?:min-)?height\s*:\s*100[dsv]*vh)/);
+    }
+
+    const editorPane = fixtures[0][0];
+    expect(editorPane.match(/data-handwriting-wrapper="true"/g)).toHaveLength(2);
+    expect(declarationsForSelector(web, `.edgeever-editor[data-handwriting-host]:has(${page}) [data-handwriting-wrapper]`))
+      .toMatch(/max-width\s*:\s*none\s*!important/);
+    expect(declarationsForSelector(web, `.edgeever-editor[data-handwriting-host]:has(${page})`))
+      .toMatch(/scrollbar-gutter\s*:\s*auto/);
+    const standaloneHostRules = declarationsForSelector(standalone, `.edgeever-mobile-tiptap-editor[data-handwriting-host]:has(${page})`);
+    expect(standaloneHostRules).toMatch(/margin-inline\s*:\s*-16px/);
+    expect(standaloneHostRules).not.toMatch(/(?:overflow(?:-[xy])?|position)\s*:/);
+  });
+
   test("does not let preset themes override body rhythm", () => {
     for (const filename of PRESET_THEME_FILES) {
       const source = readStyle(`./editor-themes/${filename}`);

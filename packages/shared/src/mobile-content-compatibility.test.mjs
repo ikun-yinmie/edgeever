@@ -6,7 +6,11 @@ import {
   prepareNativeEditorContent,
   restoreNativeEditorContent,
 } from "./mobile-content-compatibility.ts";
-import { docToMarkdown } from "./content.ts";
+import { docToMarkdown, markdownToDoc } from "./content.ts";
+import {
+  HANDWRITING_CANVAS_NODE_TYPE,
+  createHandwritingCanvasAttributes,
+} from "./handwriting.ts";
 
 const futureDocument = {
   type: "doc",
@@ -84,6 +88,35 @@ describe("native editor unknown-content compatibility", () => {
     expect(prepareNativeEditorContent(galleryDocument)).toEqual(galleryDocument);
     expect(restoreNativeEditorContent(prepareNativeEditorContent(galleryDocument)))
       .toEqual(galleryDocument);
+  });
+
+  test("keeps handwriting canvas IDs, pressure, and stroke JSON native through edit/save and Markdown", () => {
+    const attrs = createHandwritingCanvasAttributes([{
+      id: "pen-stroke",
+      points: [
+        { x: 10.25, y: 20.5, pressure: 0 },
+        { x: 512, y: 256, pressure: 0.35 },
+        { x: 1024, y: 512, pressure: 1 },
+      ],
+      color: "#16a06e",
+      width: 4.5,
+    }]);
+    const canvas = { type: HANDWRITING_CANVAS_NODE_TYPE, attrs };
+    const handwritingDocument = { type: "doc", content: [canvas] };
+    const originalJson = JSON.stringify(handwritingDocument);
+    for (const locale of ["zh-CN", "en-US", "ja"]) {
+      const prepared = prepareNativeEditorContent(handwritingDocument, locale);
+      expect(prepared).toEqual(handwritingDocument);
+      expect(restoreNativeEditorContent(prepared)).toEqual(handwritingDocument);
+      expect(markdownToDoc(docToMarkdown(prepared))).toEqual(handwritingDocument);
+      // Clearing the native atom is persisted as an empty canvas, not restored
+      // from a stale unsupported-content snapshot on save.
+      const cleared = { type: "doc", content: [{ ...canvas, attrs: { ...attrs, strokesJson: "[]" } }] };
+      expect(restoreNativeEditorContent(cleared)).toEqual(cleared);
+    }
+    const nested = { type: "doc", content: [{ type: "blockquote", content: [canvas] }] };
+    expect(restoreNativeEditorContent(prepareNativeEditorContent(nested))).toEqual(nested);
+    expect(JSON.stringify(handwritingDocument)).toBe(originalJson);
   });
 
   test("keeps Markdown generation alive by projecting unknown content to text", () => {

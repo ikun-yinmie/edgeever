@@ -101,13 +101,31 @@ for (const [name, viewport] of [
       await expect(children.last()).toBeVisible();
       await expect(grandchild).toBeHidden();
 
-      await parent.locator(":scope > .edgeever-task-toggle").click();
-      await enterAfterParent();
-      await page.keyboard.press("Backspace");
+      // Expanded parent: Enter at the title end goes straight into a child task
+      // (no sibling, no Tab needed). Enter on that empty child merges it into the
+      // previous child as a sub-content paragraph, keeping the parent expanded.
+      // Shift+Enter on the title is the way to add a paragraph directly under the parent.
+      // (The parent is already expanded from the Tab step above.)
       await expect(parent).toHaveAttribute("data-collapsed", "false");
+      const childrenBeforeEnter = await children.count();
+      const previousChild = children.nth(childrenBeforeEnter - 1);
+      await focusParagraphEnd(parentTitle);
+      await page.keyboard.press("Enter");
+      await expect(rootItems).toHaveCount(3);
+      await expect(children).toHaveCount(childrenBeforeEnter + 1);
+      await expect(children.last()).toHaveAttribute("data-checked", "false");
+      expect(await children.last().evaluate((element) => element.contains(window.getSelection()?.anchorNode ?? null))).toBe(true);
+      await page.keyboard.press("Enter");
+      await expect(children).toHaveCount(childrenBeforeEnter);
       await expect(rootItems).toHaveCount(3);
       await page.keyboard.insertText("Child paragraph");
-      await expect(parent.locator(":scope > div > p")).toHaveText(["Parent task", "Child paragraph"]);
+      await expect(previousChild.locator(":scope > div > p")).toHaveText(["Indented child", "Child paragraph"]);
+      await expect(parent).toHaveAttribute("data-collapsed", "false");
+
+      await focusParagraphEnd(parentTitle);
+      await page.keyboard.press("Shift+Enter");
+      await page.keyboard.insertText("Parent note");
+      await expect(parent.locator(":scope > div > p")).toHaveText(["Parent task", "Parent note"]);
       await child.locator(":scope > .edgeever-task-toggle").click();
       await expect(grandchild).toBeVisible();
       await expect(grandchild.locator("p")).toHaveText("Grandchild task");
@@ -183,16 +201,17 @@ test("expanded task insertion, folding and selected-block indentation preserve t
     const children = parent.locator(':scope > div > ul[data-type="taskList"] > li');
     const originalChild = await editor.evaluate(element => (element as any).editor.getJSON().content[0].content[0].content[1].content[0]);
 
+    // Expanded parent: Enter at the title end lands directly in a new child
+    // task appended after the existing children (no sibling, no Tab).
     await focusParagraphEnd(title);
     await page.keyboard.press("Enter");
-    await expect(rootItems).toHaveCount(3);
-    await expect(children).toHaveCount(2);
-    await page.keyboard.press("Tab");
     await expect(rootItems).toHaveCount(2);
     await expect(children).toHaveCount(3);
     await page.keyboard.insertText("First inserted");
-    await expect(children.first().locator("p")).toHaveText("First inserted");
-    expect(await editor.evaluate(element => (element as any).editor.getJSON().content[0].content[0].content[1].content[1])).toEqual(originalChild);
+    await expect(children.last().locator("p")).toHaveText("First inserted");
+    expect(await editor.evaluate(element => (element as any).editor.getJSON().content[0].content[0].content[1].content[0])).toEqual(originalChild);
+    expect(await editor.evaluate(element => (element as any).editor.getJSON().content[0].content[0].content[1].content[1].attrs))
+      .toMatchObject({ checked: false, collapsed: false });
 
     await parent.locator(":scope > .edgeever-task-toggle").click();
     await expect(parent).toHaveAttribute("data-collapsed", "true");

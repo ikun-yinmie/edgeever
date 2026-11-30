@@ -115,6 +115,14 @@ struct WorkspaceView: View {
                 CreateChoiceSheet(
                     canCreate: !store.notebooks.isEmpty,
                     onBlank: { openCreateNote() },
+                    onCanvas: {
+                        openCreateNote(seed: CreateMemoSeed(
+                            title: env.preferences.t("画布笔记", en: "Canvas note", ja: "キャンバスノート"),
+                            contentMarkdown: "",
+                            tagsText: "",
+                            kind: "handwriting"
+                        ))
+                    },
                     onTemplate: { openCreateFromTemplate() }
                 )
             }

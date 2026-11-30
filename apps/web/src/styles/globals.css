@@ -803,6 +803,23 @@ textarea {
   font-feature-settings: "chws" 1;
 }
 
+/* Page canvases use the article viewport, retaining the header and side panes. */
+.edgeever-editor[data-handwriting-host]:has([data-handwriting-page="true"]) {
+  scrollbar-gutter: auto;
+}
+
+.edgeever-editor[data-handwriting-host]:has([data-handwriting-page="true"]) [data-handwriting-wrapper] {
+  /* The content column also has an inline maxWidth outside focus mode. */
+  max-width: none !important;
+  padding: 0;
+}
+
+.edgeever-editor[data-handwriting-host]:has([data-handwriting-page="true"]) .ProseMirror[data-handwriting-page="true"] {
+  max-width: none;
+  min-height: 0;
+  padding: 0;
+}
+
 .edgeever-block-drag-handle {
   z-index: 20;
   display: none;

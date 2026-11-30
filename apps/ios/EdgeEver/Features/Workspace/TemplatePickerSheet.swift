@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// Android `MobileCreateChoiceModal` — blank vs template.
+/// Android `MobileCreateChoiceModal` — blank, canvas, or template.
 struct CreateChoiceSheet: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
 
     var canCreate: Bool
     var onBlank: () -> Void
+    var onCanvas: () -> Void
     var onTemplate: () -> Void
 
     var body: some View {
@@ -55,6 +56,14 @@ struct CreateChoiceSheet: View {
                     onBlank()
                 }
                 choiceRow(
+                    systemImage: "pencil.tip.crop.circle",
+                    title: env.preferences.t("画布笔记", en: "Canvas note", ja: "キャンバスノート"),
+                    description: env.preferences.t("在画布上自由书写和绘画", en: "Write and draw freely on a canvas", ja: "キャンバスに自由に書いたり描いたりする")
+                ) {
+                    dismiss()
+                    onCanvas()
+                }
+                choiceRow(
                     systemImage: "square.grid.2x2",
                     title: env.preferences.t("从模板新建", en: "New from template"),
                     description: env.preferences.t(
@@ -71,7 +80,7 @@ struct CreateChoiceSheet: View {
             .padding(.bottom, 12)
         }
         .background(AppTheme.card)
-        .presentationDetents([.height(280)])
+        .presentationDetents([.height(370)])
         .presentationDragIndicator(.hidden)
         .accessibilityIdentifier("createChoiceSheet")
     }

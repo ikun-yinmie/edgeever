@@ -270,7 +270,7 @@ describe("NotebookPane shared sections", () => {
   });
 
   test("forwards notebook-scoped create-note requests to the tree", () => {
-    expect(source).toContain("onCreateMemoInNotebook?: (notebookId: string, kind?: DiagramKind) => void;");
+    expect(source).toContain('onCreateMemoInNotebook?: (notebookId: string, kind?: DiagramKind | "handwriting") => void;');
     expect(source).toContain("onCreateMemo={onCreateMemoInNotebook}");
   });
 });

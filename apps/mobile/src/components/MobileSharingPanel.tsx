@@ -1,15 +1,16 @@
-import type { CollaborationGroup, GroupShareSummary } from "@edgeever/client";
+import { createMemoShareSelection, LinkedMemoShareSelectionError, type CollaborationGroup, type GroupShareSummary, type LinkedMemoShareCandidate } from "@edgeever/client";
 import { parseDiagramDocument, resolveMemoContentDoc, type MemoDetail, type MemoEditSession, type TiptapDoc } from "@edgeever/shared";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Keyboard, ScrollView, Switch, View } from "react-native";
+import { Keyboard, Modal, ScrollView, Switch, View } from "react-native";
 import { Alert, Pressable, Text } from "./LocalizedText";
 import LocalTiptapEditor, { type LocalTiptapEditorRef } from "./LocalTiptapEditor";
 import { canAdministerMobileGroups, canManageMobileShare, createMobileFeedbackRequestId, mobileAccountError } from "../lib/mobile-account-sharing";
 import { safeDomCall } from "../lib/safe-dom-call";
 import { buildMobileSharedMemoSave, getMobileSharedMemoCapabilities, readMobileSharedEditorSnapshot } from "../lib/mobile-shared-editor";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
-import { useMobileLocale } from "../lib/mobile-locale";
+import { useMobileLinkedShareCopy, useMobileLocale } from "../lib/mobile-locale";
+import { useMobileLinkedShareSelection } from "../lib/mobile-linked-share-selection";
 import { SAFE_DOM_WEBVIEW_PROPS } from "../lib/mobile-dom";
 import { hasMobileVisualDiagram, resolveMobileMemoViewerContent } from "../lib/mobile-diagram";
 import { useMobileTheme } from "../lib/mobile-theme";
@@ -19,8 +20,64 @@ import { PanelButton, PanelField, PanelLoading, PanelModal, PanelNotice, useMobi
 
 type Route = { kind: "group"; group: CollaborationGroup } | { kind: "notebook"; id: string; title: string } | { kind: "memo"; id: string; title: string };
 type Navigate = (route: Route) => void;
-type Action = (operation: () => Promise<unknown>, after?: () => void) => void;
+type ActionErrorHandler = (error: unknown) => void | Promise<unknown>;
+type Action = (operation: () => Promise<unknown>, after?: () => void, onError?: ActionErrorHandler) => void;
 const SHARING_KEY = ["native-sharing"] as const;
+
+type LinkedSharePickerProps = {
+  candidates: LinkedMemoShareCandidate[];
+  truncated?: boolean;
+  selectedIds: string[];
+  onChange: (ids: string[]) => void;
+  busy: boolean;
+};
+
+// Shared by public-link and group sharing; already-shared rows are informational,
+// while every explicitly selected ID is still revalidated and created on submit.
+const LinkedMemoSharePicker = ({ candidates, truncated, selectedIds, onChange, busy, hint }: LinkedSharePickerProps & { hint?: string }) => {
+  const s = usePanelStyles();
+  const t = useSettingsCopy();
+  const copy = useMobileLinkedShareCopy();
+  return <View style={s.stack}>
+    <Text style={s.help}>{hint ?? copy.hint}</Text>
+    {truncated ? <PanelNotice message={copy.truncated} /> : null}
+    {candidates.map((candidate) => {
+      const checked = selectedIds.includes(candidate.id);
+      const disabled = busy || candidate.alreadyShared;
+      return <Pressable accessibilityRole="checkbox" accessibilityState={{ checked, disabled }} disabled={disabled} key={candidate.id} onPress={() => onChange(checked ? selectedIds.filter((id) => id !== candidate.id) : [...selectedIds, candidate.id])} style={s.item}>
+        <Text style={s.label}>{`${checked ? "☑" : "□"} ${candidate.title || t("无标题")}`}</Text>
+        {candidate.alreadyShared ? <Text style={s.help}>{copy.alreadyShared}</Text> : null}
+      </Pressable>;
+    })}
+  </View>;
+};
+
+export const MobileLinkedMemoShareModal = ({ candidates, truncated, error, busy, onCancel, onShare }: Omit<LinkedSharePickerProps, "selectedIds" | "onChange"> & {
+  error?: string;
+  onCancel: () => void;
+  onShare: (ids: string[]) => void;
+}) => {
+  const { resolvedTheme } = useMobileTheme();
+  const s = usePanelStyles();
+  const copy = useMobileLinkedShareCopy();
+  const linkedSelection = useMobileLinkedShareSelection({ scope: "public", enabled: true, status: "success", candidates });
+  useEffect(() => linkedSelection.reset(), [candidates]);
+  return <Modal animationType="slide" transparent visible onRequestClose={() => { if (!busy) onCancel(); }}>
+    <View style={{ flex: 1, justifyContent: "center", padding: 20, backgroundColor: "#0008" }}>
+      <View style={{ maxHeight: "82%", borderRadius: 18, padding: 18, gap: 14, backgroundColor: resolvedTheme === "dark" ? "#1f2937" : "#fff" }}>
+        <Text style={s.title}>{copy.title}</Text>
+        <ScrollView keyboardShouldPersistTaps="handled" style={{ flexShrink: 1 }}>
+          {error ? <PanelNotice error message={error} /> : null}
+          <LinkedMemoSharePicker candidates={candidates} truncated={truncated} selectedIds={linkedSelection.selectedIds} onChange={linkedSelection.setSelectedIds} busy={busy} />
+        </ScrollView>
+        <View style={[s.row, { justifyContent: "flex-end" }]}>
+          <PanelButton disabled={busy} label="取消" onPress={onCancel} />
+          <PanelButton disabled={busy} label={linkedSelection.selectedIds.length ? copy.submit : "只分享当前笔记"} onPress={() => onShare(linkedSelection.selectedIds)} />
+        </View>
+      </View>
+    </View>
+  </Modal>;
+};
 
 export const MobileSharingPanel = () => {
   const { client, session } = useSession();
@@ -33,16 +90,19 @@ export const MobileSharingPanel = () => {
   const groups = useQuery({ queryKey: [...SHARING_KEY, "groups"], queryFn: () => client!.listGroups(), enabled: Boolean(client), refetchInterval: 30_000 });
   const shared = useQuery({ queryKey: [...SHARING_KEY, "overview"], queryFn: () => client!.getSharedWithMe(), enabled: Boolean(client), refetchInterval: 30_000 });
   const mutation = useMutation({
-    mutationFn: async ({ operation }: { operation: () => Promise<unknown>; after?: () => void }) => operation(),
+    mutationFn: async ({ operation }: { operation: () => Promise<unknown>; after?: () => void; onError?: ActionErrorHandler }) => operation(),
     onSuccess: async (_data, variables) => {
       // Permission and membership changes can affect every received list and
       // currently viewed document, not just the group being managed.
       await cache.invalidateQueries({ queryKey: SHARING_KEY });
       variables.after?.();
     },
-    onError: () => { void cache.invalidateQueries({ queryKey: SHARING_KEY }); },
+    onError: async (error, variables) => {
+      await variables.onError?.(error);
+      await cache.invalidateQueries({ queryKey: SHARING_KEY });
+    },
   });
-  const act: Action = (operation, after) => { mutation.mutate({ operation, after }); };
+  const act: Action = (operation, after, onError) => { mutation.mutate({ operation, after, onError }); };
   const navigate: Navigate = (route) => { mutation.reset(); setRoutes((old) => [...old, route]); };
   const closeGuard = useRef<(() => void) | null>(null);
   const back = () => {
@@ -51,7 +111,7 @@ export const MobileSharingPanel = () => {
   };
   const closeMemo = () => { mutation.reset(); setRoutes((old) => old.slice(0, -1)); };
   const route = routes.at(-1);
-  const error = mutation.error ? <PanelNotice error message={mobileAccountError(mutation.error)} /> : null;
+  const error = mutation.error && !mutation.variables?.onError ? <PanelNotice error message={mobileAccountError(mutation.error)} /> : null;
   const busy = mutation.isPending;
   const admin = canAdministerMobileGroups(session?.user);
   return <View style={s.stack}>
@@ -283,22 +343,73 @@ const CreateShare = ({ groupId, act, busy, onCreated }: { groupId: string; act: 
   const [selected, setSelected] = useState<{ id: string; title: string } | null>(null);
   const [canEdit, setCanEdit] = useState(false);
   const [allowCopy, setAllowCopy] = useState(false);
+  const [shareError, setShareError] = useState("");
+  const linkedCopy = useMobileLinkedShareCopy();
   const notes = useInfiniteQuery({ queryKey: [...SHARING_KEY, "own-memos", debouncedSearch], queryFn: ({ pageParam }) => client!.listMemos({ q: debouncedSearch, limit: 30, cursor: pageParam }), initialPageParam: null as string | null, getNextPageParam: (last) => last.nextCursor ?? undefined, enabled: kind === "memo" });
   const notebooks = useQuery({ queryKey: [...SHARING_KEY, "own-notebooks"], queryFn: () => client!.listNotebooks(), enabled: kind === "notebook" });
+  const linkedCandidatesQuery = useQuery({
+    queryKey: [...SHARING_KEY, "linked-memo-candidates", groupId, selected?.id ?? null],
+    queryFn: () => client!.listLinkedMemoShareCandidates(selected!.id, groupId),
+    enabled: kind === "memo" && Boolean(selected?.id),
+    retry: false,
+  });
+  const linkedSelection = useMobileLinkedShareSelection({
+    scope: JSON.stringify([groupId, kind, selected?.id ?? null]),
+    enabled: kind === "memo" && Boolean(selected?.id),
+    status: linkedCandidatesQuery.status,
+    candidates: linkedCandidatesQuery.data?.candidates,
+  });
+  const latestLinkedSelection = useRef(linkedSelection);
+  latestLinkedSelection.current = linkedSelection;
+  useEffect(() => { setShareError(""); }, [kind, selected?.id, groupId]);
   const items = kind === "memo" ? notes.data?.pages.flatMap((page) => page.memos.map((memo) => ({ id: memo.id, title: memo.title || t("无标题") }))) : notebooks.data?.notebooks.filter((notebook) => notebook.name.toLowerCase().includes(search.trim().toLowerCase())).map((notebook) => ({ id: notebook.id, title: notebook.name }));
   return <View style={s.panel}>
     <Text style={s.title}>{t("选择共享内容")}</Text>
-    <View style={s.row}><PanelButton label="笔记" onPress={() => { setKind("memo"); setSelected(null); }} /><PanelButton label="笔记本" onPress={() => { setKind("notebook"); setSelected(null); }} /></View>
-    <PanelField label="搜索个人笔记" onChangeText={setSearch} value={search} />
+    <View style={s.row}><PanelButton disabled={busy} label="笔记" onPress={() => { setKind("memo"); setSelected(null); }} /><PanelButton disabled={busy} label="笔记本" onPress={() => { setKind("notebook"); setSelected(null); }} /></View>
+    <PanelField editable={!busy} label="搜索个人笔记" onChangeText={setSearch} value={search} />
     <SharingQueryState query={kind === "memo" ? notes : notebooks} />
     {!(kind === "memo" ? notes.isError : notebooks.isError) ? items?.map((item) => <Pressable accessibilityRole="radio" accessibilityState={{ checked: selected?.id === item.id }} disabled={busy} key={item.id} onPress={() => setSelected(item)} style={s.item}><Text style={s.label}>{`${selected?.id === item.id ? "✓ " : ""}${item.title}`}</Text></Pressable>) : null}
     {kind === "memo" && notes.hasNextPage ? <PanelButton disabled={notes.isFetchingNextPage} label="更多结果" onPress={() => void notes.fetchNextPage()} /> : null}
     <View style={s.row}><Switch accessibilityLabel={t("成员可编辑")} disabled={busy} onValueChange={setCanEdit} value={canEdit} /><Text style={s.help}>{t("成员可编辑")}</Text></View>
     <View style={s.row}><Switch accessibilityLabel={t("允许保存副本")} disabled={busy} onValueChange={setAllowCopy} value={allowCopy} /><Text style={s.help}>{t("允许保存副本")}</Text></View>
     {selected ? <Text style={s.label}>{selected.title}</Text> : null}
-    <PanelButton disabled={busy || !selected} label="确认共享" onPress={() => {
+    {shareError ? <PanelNotice error message={shareError} /> : null}
+    {selected && kind === "memo" ? <View style={s.stack}>
+      {linkedCandidatesQuery.isPending ? <PanelNotice message={linkedCopy.loading} /> : linkedCandidatesQuery.isError ? <>
+        <PanelNotice error message={linkedCopy.loadError} />
+        <PanelButton disabled={busy} label={linkedCopy.retry} onPress={() => void linkedCandidatesQuery.refetch()} />
+      </> : <LinkedMemoSharePicker candidates={linkedCandidatesQuery.data.candidates} truncated={linkedCandidatesQuery.data.truncated} selectedIds={linkedSelection.selectedIds} onChange={linkedSelection.setSelectedIds} busy={busy} hint={linkedCopy.groupHint} />}
+    </View> : null}
+    <PanelButton disabled={busy || !selected || (kind === "memo" && linkedCandidatesQuery.isPending)} label={kind === "memo" && linkedCandidatesQuery.isError ? "只分享当前笔记" : "确认共享"} onPress={() => {
       if (!selected) return;
-      Alert.alert(t("确认共享"), `${selected.title}\n${t(canEdit ? "组内全员可编辑" : "其他人只能查看，无法修改。")}`, [{ text: t("取消"), style: "cancel" }, { text: t("确认共享"), onPress: () => act(() => client!.createGroupShare(groupId, { targetType: kind, targetId: selected.id, editMode: canEdit ? "group" : "author", editorUserIds: [], allowCopy }), onCreated) }]);
+      const submitLabel = t(kind === "memo" && linkedCandidatesQuery.isError ? "只分享当前笔记" : "确认共享");
+      let writeAttempted = false;
+      Alert.alert(submitLabel, `${selected.title}\n${t(canEdit ? "组内全员可编辑" : "其他人只能查看，无法修改。")}`, [{ text: t("取消"), style: "cancel" }, { text: submitLabel, onPress: () => {
+        // Native confirmation can outlive a candidate refresh or a group switch.
+        if (latestLinkedSelection.current.scope !== linkedSelection.scope) return;
+        const selectedIds = latestLinkedSelection.current.selectedIds;
+        setShareError("");
+        act(() => kind === "memo"
+          ? createMemoShareSelection({
+              memoId: selected.id,
+              selectedMemoIds: selectedIds,
+              loadCandidates: () => client!.listLinkedMemoShareCandidates(selected.id, groupId),
+              shareMemo: (id) => {
+                writeAttempted = true;
+                return client!.createGroupShare(groupId, { targetType: "memo", targetId: id, editMode: canEdit ? "group" : "author", editorUserIds: [], allowCopy });
+              },
+            })
+          : client!.createGroupShare(groupId, { targetType: kind, targetId: selected.id, editMode: canEdit ? "group" : "author", editorUserIds: [], allowCopy }), onCreated, (error) => {
+            setShareError(error instanceof LinkedMemoShareSelectionError
+              ? linkedCopy.selectionChanged
+              : kind === "memo" && selectedIds.length
+                ? writeAttempted ? linkedCopy.shareError : linkedCopy.loadError
+                : t(mobileAccountError(error)));
+            linkedSelection.reset();
+            // The parent invalidates SHARING_KEY after this handler, refetching
+            // the active candidate query as well as the actual group grants.
+          });
+      } }]);
     }} />
   </View>;
 };

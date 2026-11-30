@@ -171,6 +171,12 @@ html[data-theme="dark"] body {
   caret-color: #0f766e;
 }
 
+#editor[data-handwriting-host]:has([data-handwriting-page="true"]) [data-handwriting-page="true"] {
+  max-width: none;
+  min-height: 0;
+  padding: 0;
+}
+
 .edgeever-prose p.is-editor-empty:first-child::before,
 .ProseMirror p.is-editor-empty:first-child::before {
   color: var(--placeholder);

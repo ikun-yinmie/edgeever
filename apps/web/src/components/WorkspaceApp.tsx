@@ -59,7 +59,7 @@ import { cn } from "@/lib/utils";
 import { RECENT_MEMOS_HOME_QUERY_KEY } from "@/lib/recent-memos";
 import type { MemoTask } from "@/lib/memo-tasks";
 import { isBrowserOffline, isBrowserOnline } from "@/lib/network-status";
-import { createDefaultDiagramDocument, diagramFallbackMarkdown, getNotebookDescendantIds, markdownToDoc, parseDiagramDocument, serializeDiagramDocument, type DiagramKind, type Notebook, type AuthUser, type MemberNotesMember, type MemoSummary, type MemoDetail, type MemoTemplate as SavedMemoTemplate } from "@edgeever/shared";
+import { createDefaultDiagramDocument, createHandwritingCanvasAttributes, diagramFallbackMarkdown, getNotebookDescendantIds, HANDWRITING_CANVAS_NODE_TYPE, handwritingCanvasToMarkdown, markdownToDoc, parseDiagramDocument, serializeDiagramDocument, type DiagramKind, type Notebook, type AuthUser, type MemberNotesMember, type MemoSummary, type MemoDetail, type MemoTemplate as SavedMemoTemplate } from "@edgeever/shared";
 import { toggleMobileMemoSelection } from "@edgeever/shared/mobile-ui";
 import type {
   Pane,
@@ -2452,7 +2452,7 @@ const WorkspaceAppForUser = ({
   const handleImportScreenshotRef = useRef(handleImportScreenshot);
   handleImportScreenshotRef.current = handleImportScreenshot;
 
-  const handleCreateMemoInNotebook = (targetNotebookId: string, kind?: DiagramKind) => {
+  const handleCreateMemoInNotebook = (targetNotebookId: string, kind?: DiagramKind | "handwriting") => {
     if (!targetNotebookId || memoView === "trash") {
       return;
     }
@@ -2467,17 +2467,29 @@ const WorkspaceAppForUser = ({
     setTemplatesOpen(false);
     setMobileBottomNavActive("home");
     creatingMemoSelectionRef.current = true;
-    const diagram = kind ? createDefaultDiagramDocument(kind) : null;
+    const handwriting = kind === "handwriting" ? createHandwritingCanvasAttributes([], { layout: "page" }) : null;
+    const diagram = kind && kind !== "handwriting" ? createDefaultDiagramDocument(kind) : null;
     createMemoMutation.mutate({
       notebookId: targetNotebookId,
-      title: diagram ? (kind === "mind-map" ? t("diagram.mindMap") : kind === "architecture" ? t("diagram.architecture") : t("diagram.flowchart")) : "",
-      contentJson: diagram ? markdownToDoc(diagramFallbackMarkdown(diagram)) : undefined,
-      contentMarkdown: diagram ? serializeDiagramDocument(diagram) : "",
+      title: handwriting
+        ? t("diagram.handwritingNote")
+        : diagram
+          ? (kind === "mind-map" ? t("diagram.mindMap") : kind === "architecture" ? t("diagram.architecture") : t("diagram.flowchart"))
+          : "",
+      contentJson: handwriting
+        ? { type: "doc", content: [
+            { type: HANDWRITING_CANVAS_NODE_TYPE, attrs: handwriting },
+            { type: "paragraph" },
+          ] }
+        : diagram ? markdownToDoc(diagramFallbackMarkdown(diagram)) : undefined,
+      contentMarkdown: handwriting
+        ? handwritingCanvasToMarkdown(handwriting)
+        : diagram ? serializeDiagramDocument(diagram) : "",
       tags: [],
     });
   };
 
-  const handleCreateMemo = (kind?: DiagramKind) => {
+  const handleCreateMemo = (kind?: DiagramKind | "handwriting") => {
     const targetNotebookId = createMemoNotebookId;
     if (!targetNotebookId) {
       return;
