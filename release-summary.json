@@ -1,20 +1,20 @@
 {
-  "version": "1.112.0",
+  "version": "1.113.0",
   "changes": {
     "en-US": [
-      "Bring Android up to date with task overview and filtering, group sharing and permitted shared-note editing, verified email, in-app feedback, and login-device management.",
-      "Separate native apps from mobile Web and limit personal accounts to one Web session and one native-client session per operating system. Conflicting new logins are refused while existing sessions stay active.",
-      "Let administrators explicitly mark shared accounts in member management. Shared accounts allow concurrent logins without granting additional management or note-access permissions."
+      "Select directly linked notes to share alongside a note, with access revalidated before each share.",
+      "Create notes with an editable handwriting canvas, including pressure-sensitive strokes and adjustable canvas layouts.",
+      "Improve task-list keyboard editing and saved-template note creation across Web and Android."
     ],
     "zh-CN": [
-      "补齐 Android 待办总览与筛选、群组共享及授权编辑、邮箱绑定验证、站内反馈和登录设备管理。",
-      "区分手机客户端与手机 Web；个人账号在每个操作系统分别允许一个 Web 和一个客户端登录，冲突时拒绝新登录并保留原会话。",
-      "成员管理支持由管理员明确指定共享账号，允许多人同时登录；共享身份不额外授予管理或笔记访问权限。"
+      "分享笔记时可选择同时分享直接链接的笔记，并在创建每项分享前重新验证权限。",
+      "新增可编辑的手写画布笔记，支持压感笔迹与画布布局调整。",
+      "改进 Web 和 Android 上任务列表的键盘编辑与从已保存模板新建笔记体验。"
     ],
     "ja": [
-      "Android にタスク一覧と絞り込み、グループ共有と権限に応じた共有ノート編集、メール確認、アプリ内フィードバック、ログイン端末管理を追加。",
-      "ネイティブアプリとモバイル Web を区別し、個人アカウントは OS ごとに Web とアプリ各1端末でログイン可能に。競合する新規ログインは拒否し、既存セッションは維持します。",
-      "管理者がメンバー管理で共有アカウントを明示的に指定可能に。共有アカウントは同時ログインを許可しますが、管理権限やノートへのアクセス権限は追加しません。"
+      "ノートを共有する際、直接リンクされたノートも選択でき、共有作成前にアクセス権を再確認します。",
+      "筆圧対応のストロークとレイアウト調整に対応した、編集可能な手書きキャンバスノートを作成できます。",
+      "Web と Android で、タスクリストのキーボード編集と保存済みテンプレートからのノート作成を改善しました。"
     ]
   }
 }
