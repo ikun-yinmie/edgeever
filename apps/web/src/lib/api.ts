@@ -29,6 +29,8 @@ export type {
   SharedWithMeResponse,
   SiteBranding,
   SiteBrandingResponse,
+  SmtpTestPayload,
+  SmtpTestResponse,
   JsonBackupPage,
   MarkdownExportPage,
   MemoShareResponse,

@@ -5,8 +5,11 @@ import { Mail } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { LoadingIndicator } from "@/components/ui/LoadingIndicator";
 import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { api, type InstanceAdminSettings } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { getSmtpSettingsError, getVerificationPreviewValues, getVerificationTemplateErrors, hasUnsavedSmtpSettings, previewVerificationTemplate } from "./email-settings";
 import { AdminSettingsSaveFooter } from "./AdminSettingsSaveFooter";
 import { useInstanceAdminSettings } from "./useInstanceAdminSettings";
 import {
@@ -28,8 +31,12 @@ const Field = ({ label, children }: { label: string; children: React.ReactNode }
 /** SMTP sender plus the send-rate limits that guard the verification endpoint. */
 export const EmailSettingsCard = () => {
   const { t } = useTranslation();
-  const { draft, isLoading, isSaving, savedAt, saveError, update, save } = useInstanceAdminSettings();
+  const { draft, savedSettings, isLoading, isSaving, savedAt, saveError, update, save } = useInstanceAdminSettings();
   const [smtpPassword, setSmtpPassword] = useState("");
+  const [testRecipient, setTestRecipient] = useState("");
+  const [isTesting, setIsTesting] = useState(false);
+  const [testRecipientInvalid, setTestRecipientInvalid] = useState(false);
+  const [testFeedback, setTestFeedback] = useState<{ success: boolean; message: string } | null>(null);
   const [feedbackErrors, setFeedbackErrors] = useState<{ recipient?: string; contact?: string }>({});
 
   if (isLoading || !draft) {
@@ -40,7 +47,45 @@ export const EmailSettingsCard = () => {
     );
   }
 
+  const subject = draft.verificationEmailSubject ?? "";
+  const text = draft.verificationEmailText ?? "";
+  const smtpError = getSmtpSettingsError(draft);
+  const templateErrors = getVerificationTemplateErrors(subject, text);
+  const hasValidationError = Boolean(smtpError || templateErrors.subject || templateErrors.text);
+  const smtpUnsaved = hasUnsavedSmtpSettings(draft, savedSettings, smtpPassword);
+  const smtpConfigured = Boolean(savedSettings?.smtpHost?.trim() && savedSettings.smtpFromAddress?.trim());
+  const testBlocked = isSaving || isTesting || smtpUnsaved || !smtpConfigured || hasValidationError;
+  const previewValues = getVerificationPreviewValues(draft);
+  const updateEmailSettings = (patch: Partial<InstanceAdminSettings>) => {
+    setTestFeedback(null);
+    update(patch);
+  };
+
+  const handleTest = async () => {
+    if (testBlocked) return;
+    const to = testRecipient.trim();
+    setTestFeedback(null);
+    if (!z.email().max(200).safeParse(to).success) {
+      setTestRecipientInvalid(true);
+      return;
+    }
+    setTestRecipientInvalid(false);
+    setIsTesting(true);
+    try {
+      const result = await api.testSmtp({ to });
+      if (result.ok !== true || result.accepted !== true) throw new Error(t("adminConsole.smtpTestUnexpectedResponse"));
+      setTestFeedback({ success: true, message: t("adminConsole.smtpTestAccepted", { to }) });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      setTestFeedback({ success: false, message: t("adminConsole.smtpTestFailed", { detail }) });
+    } finally {
+      setIsTesting(false);
+    }
+  };
+
   const handleSave = () => {
+    if (isTesting || hasValidationError) return;
+    setTestFeedback(null);
     const recipient = draft.feedbackRecipientEmail?.trim() || null;
     const contact = draft.contactEmail?.trim() || null;
     const errors = {
@@ -64,6 +109,8 @@ export const EmailSettingsCard = () => {
         smtpUsername: draft.smtpUsername,
         smtpFromAddress: draft.smtpFromAddress,
         smtpFromName: draft.smtpFromName,
+        verificationEmailSubject: subject,
+        verificationEmailText: text,
         abuseGuardEnabled: draft.abuseGuardEnabled,
         codeIpHourlyLimit: draft.codeIpHourlyLimit,
         codeIpDailyLimit: draft.codeIpDailyLimit,
@@ -91,60 +138,140 @@ export const EmailSettingsCard = () => {
           </p>
         )}
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={t("adminConsole.smtpHost")}>
-            <Input
-              className="h-9"
-              onChange={(event) => update({ smtpHost: event.target.value || null })}
-              value={draft.smtpHost ?? ""}
-            />
-          </Field>
-          <Field label={t("adminConsole.smtpPort")}>
-            <Input
-              className="h-9"
-              max={65535}
-              min={1}
-              onChange={(event) => update({ smtpPort: event.target.value ? Number(event.target.value) : null })}
-              type="number"
-              value={draft.smtpPort ?? ""}
-            />
-          </Field>
-          <Field label={t("adminConsole.smtpUsername")}>
-            <Input
-              className="h-9"
-              onChange={(event) => update({ smtpUsername: event.target.value || null })}
-              value={draft.smtpUsername ?? ""}
-            />
-          </Field>
-          <Field label={t("adminConsole.smtpPassword")}>
-            <Input
-              className="h-9"
-              onChange={(event) => setSmtpPassword(event.target.value)}
-              placeholder={t("adminConsole.smtpPasswordPlaceholder")}
-              type="password"
-              value={smtpPassword}
-            />
-          </Field>
-          <Field label={t("adminConsole.smtpFromAddress")}>
-            <Input
-              className="h-9"
-              onChange={(event) => update({ smtpFromAddress: event.target.value || null })}
-              type="email"
-              value={draft.smtpFromAddress ?? ""}
-            />
-          </Field>
-          <Field label={t("adminConsole.smtpFromName")}>
-            <Input
-              className="h-9"
-              onChange={(event) => update({ smtpFromName: event.target.value || null })}
-              value={draft.smtpFromName ?? ""}
-            />
-          </Field>
-        </div>
-        <div className="flex items-center justify-between gap-4">
-          <p className="text-xs text-slate-500">{t("adminConsole.smtpSecureHint")}</p>
-          <Switch aria-label={t("adminConsole.smtpSecureLabel")} checked={draft.smtpSecure} onCheckedChange={(checked) => update({ smtpSecure: checked })} />
-        </div>
+        <fieldset className="space-y-3" disabled={isSaving || isTesting}>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label={t("adminConsole.smtpHost")}>
+              <Input
+                className="h-9"
+                onChange={(event) => updateEmailSettings({ smtpHost: event.target.value || null })}
+                value={draft.smtpHost ?? ""}
+              />
+            </Field>
+            <Field label={t("adminConsole.smtpPort")}>
+              <Input
+                aria-describedby="smtp-port-hint smtp-port-error"
+                aria-invalid={Boolean(smtpError)}
+                className="h-9"
+                placeholder="587"
+                max={65535}
+                min={1}
+                onChange={(event) => updateEmailSettings({ smtpPort: event.target.value ? Number(event.target.value) : null })}
+                type="number"
+                value={draft.smtpPort ?? ""}
+              />
+            </Field>
+            <Field label={t("adminConsole.smtpUsername")}>
+              <Input
+                className="h-9"
+                onChange={(event) => updateEmailSettings({ smtpUsername: event.target.value || null })}
+                value={draft.smtpUsername ?? ""}
+              />
+            </Field>
+            <Field label={t("adminConsole.smtpPassword")}>
+              <Input
+                className="h-9"
+                onChange={(event) => { setSmtpPassword(event.target.value); setTestFeedback(null); }}
+                placeholder={t("adminConsole.smtpPasswordPlaceholder")}
+                type="password"
+                value={smtpPassword}
+              />
+            </Field>
+            <Field label={t("adminConsole.smtpFromAddress")}>
+              <Input
+                className="h-9"
+                onChange={(event) => updateEmailSettings({ smtpFromAddress: event.target.value || null })}
+                type="email"
+                value={draft.smtpFromAddress ?? ""}
+              />
+            </Field>
+            <Field label={t("adminConsole.smtpFromName")}>
+              <Input
+                className="h-9"
+                onChange={(event) => updateEmailSettings({ smtpFromName: event.target.value || null })}
+                value={draft.smtpFromName ?? ""}
+              />
+            </Field>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-medium text-slate-900">{t("adminConsole.smtpSecureLabel")}</p>
+              <p className="text-xs text-slate-500" id="smtp-port-hint">{t("adminConsole.smtpSecureHint")}</p>
+            </div>
+            <Switch aria-label={t("adminConsole.smtpSecureLabel")} checked={draft.smtpSecure} onCheckedChange={(checked) => updateEmailSettings({ smtpSecure: checked })} />
+          </div>
+          {smtpError ? <p className="text-xs text-rose-600" id="smtp-port-error" role="alert">{t(smtpError)}</p> : null}
+        </fieldset>
+
+        <section className="space-y-3 border-t border-slate-100 pt-5">
+          <h3 className={SECTION_CLASSNAME}>{t("adminConsole.smtpTestSection")}</h3>
+          <p className="text-xs text-slate-500" id="smtp-test-hint">{t("adminConsole.smtpTestHint")}</p>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <div className="min-w-0 flex-1">
+              <Field label={t("adminConsole.smtpTestRecipient")}>
+                <Input
+                  aria-describedby="smtp-test-hint smtp-test-recipient-error"
+                  aria-invalid={testRecipientInvalid}
+                  autoComplete="email"
+                  className="h-9"
+                  disabled={isTesting || isSaving}
+                  onChange={(event) => { setTestRecipient(event.target.value); setTestRecipientInvalid(false); setTestFeedback(null); }}
+                  type="email"
+                  value={testRecipient}
+                />
+              </Field>
+            </div>
+            <Button aria-busy={isTesting} disabled={testBlocked} onClick={() => void handleTest()} type="button" variant="outline">
+              {t(isTesting ? "adminConsole.smtpTesting" : "adminConsole.smtpTestSend")}
+            </Button>
+          </div>
+          {testRecipientInvalid ? <p className="text-xs text-rose-600" id="smtp-test-recipient-error" role="alert">{t("adminConsole.smtpTestRecipientInvalid")}</p> : null}
+          {smtpUnsaved ? <p className="text-xs text-amber-700">{t("adminConsole.smtpTestSaveFirst")}</p> : !smtpConfigured ? <p className="text-xs text-amber-700">{t("adminConsole.smtpTestConfigureFirst")}</p> : null}
+          {isTesting ? <LoadingIndicator label={t("adminConsole.smtpTesting")} /> : null}
+          {testFeedback ? <p className={cn("break-words text-xs", testFeedback.success ? "text-emerald-700" : "text-rose-600")} role={testFeedback.success ? "status" : "alert"}>{testFeedback.message}</p> : null}
+        </section>
+
+        <section className="space-y-3 border-t border-slate-100 pt-5">
+          <h3 className={SECTION_CLASSNAME}>{t("adminConsole.verificationEmailSection")}</h3>
+          <p className="text-xs text-slate-500" id="verification-email-hint">{t("adminConsole.verificationEmailHint")}</p>
+          <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600" id="verification-email-variables">{t("adminConsole.verificationEmailVariables")}</p>
+          <fieldset className="space-y-3" disabled={isSaving || isTesting}>
+            <Field label={t("adminConsole.verificationEmailSubject")}>
+              <Input
+                aria-describedby="verification-email-hint verification-email-variables verification-email-subject-error"
+                aria-invalid={Boolean(templateErrors.subject)}
+                className="h-9"
+                maxLength={200}
+                onChange={(event) => updateEmailSettings({ verificationEmailSubject: event.target.value })}
+                placeholder={t("adminConsole.verificationEmailDefaultSubject")}
+                value={subject}
+              />
+            </Field>
+            {templateErrors.subject ? <p className="text-xs text-rose-600" id="verification-email-subject-error" role="alert">{t(templateErrors.subject)}</p> : null}
+            <Field label={t("adminConsole.verificationEmailText")}>
+              <textarea
+                aria-describedby="verification-email-hint verification-email-variables verification-email-text-error"
+                aria-invalid={Boolean(templateErrors.text)}
+                className="min-h-32 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50"
+                maxLength={10000}
+                onChange={(event) => updateEmailSettings({ verificationEmailText: event.target.value })}
+                placeholder={t("adminConsole.verificationEmailDefaultText")}
+                rows={6}
+                value={text}
+              />
+            </Field>
+            {templateErrors.text ? <p className="text-xs text-rose-600" id="verification-email-text-error" role="alert">{t(templateErrors.text)}</p> : null}
+            <Button onClick={() => updateEmailSettings({ verificationEmailSubject: "", verificationEmailText: "" })} type="button" variant="outline">
+              {t("adminConsole.verificationEmailReset")}
+            </Button>
+            <p className="text-xs text-slate-500">{t("adminConsole.verificationEmailResetHint")}</p>
+          </fieldset>
+          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <h4 className="text-xs font-semibold text-slate-700">{t("adminConsole.verificationEmailPreview")}</h4>
+            <p className="text-xs text-slate-500">{t("adminConsole.verificationEmailPreviewHint", previewValues)}</p>
+            <p className="whitespace-pre-wrap break-words text-sm font-medium text-slate-900">{subject.trim() ? previewVerificationTemplate(subject, previewValues) : t("adminConsole.verificationEmailDefaultSubject")}</p>
+            <p className="whitespace-pre-wrap break-words text-sm text-slate-700">{text.trim() ? previewVerificationTemplate(text, previewValues) : t("adminConsole.verificationEmailDefaultText")}</p>
+          </div>
+        </section>
 
         <section className="space-y-3 border-t border-slate-100 pt-5">
           <h3 className={SECTION_CLASSNAME}>{t("adminConsole.feedbackSection")}</h3>
@@ -237,7 +364,7 @@ export const EmailSettingsCard = () => {
 
         {saveError ? <p className="text-sm text-rose-600">{saveError}</p> : null}
 
-        <AdminSettingsSaveFooter isSaving={isSaving} savedAt={savedAt} onSave={handleSave} />
+        <AdminSettingsSaveFooter disabled={isTesting || hasValidationError} isSaving={isSaving} savedAt={savedAt} onSave={handleSave} />
       </CardContent>
     </Card>
   );

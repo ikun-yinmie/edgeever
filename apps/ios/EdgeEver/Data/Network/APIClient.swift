@@ -626,13 +626,22 @@ actor APIClient {
         return response.share
     }
 
-    func createMemoShare(memoId: String) async throws -> MemoShare {
+    func createMemoShare(memoId: String, linkedMemoIds: [String]? = nil) async throws -> MemoShare {
         struct Response: Codable { var share: MemoShare }
-        let response: Response = try await request(
-            path: "/api/v1/memos/\(memoId)/share",
-            method: "POST",
-            body: EmptyBody()
-        )
+        let response: Response
+        if let linkedMemoIds {
+            response = try await request(
+                path: "/api/v1/memos/\(memoId)/share",
+                method: "POST",
+                body: MemoShareCreateInput(linkedMemoIds: linkedMemoIds)
+            )
+        } else {
+            response = try await request(
+                path: "/api/v1/memos/\(memoId)/share",
+                method: "POST",
+                body: EmptyBody()
+            )
+        }
         return response.share
     }
 

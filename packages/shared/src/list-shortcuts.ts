@@ -306,7 +306,7 @@ const offsetOfChildren = (item: ProseMirrorNode, index: number) => {
  * 2. tr.setStoredMarks([]) is cleared so that any typing in the new task item begins clean without formatting.
  * 3. Attributes such as checked: false and collapsed: false are reset on the new taskItem.
  * 4. Splitting a task's leading paragraph keeps its existing sub-content on the original item.
- * 5. Enter at the end of an expanded parent's title appends a child task under its existing children.
+ * 5. Enter at the end of an expanded parent's title inserts a child task before its existing children.
  */
 export const splitTaskItemWithoutInheritedMarks = (
   state: EditorState,
@@ -330,9 +330,8 @@ export const splitTaskItemWithoutInheritedMarks = (
     && selection.$from.sameParent(selection.$to);
 
   if (inLeadingTitle && taskItem.childCount > 1 && taskItem.attrs.collapsed !== true) {
-    // Enter at the end of an expanded parent's title appends an empty child task
-    // to the parent's sub-list (after the existing children, before any trailing
-    // paragraph) instead of a sibling that lands after every child.
+    // Enter at the end of an expanded parent's title inserts an empty first
+    // child into the existing sub-list without moving descendants or attachments.
     const subListIndex = taskItem.childCount >= 2 && taskItem.child(1).type.name === "taskList"
       ? 1
       : taskItem.lastChild?.type.name === "taskList" ? taskItem.childCount - 1 : -1;
@@ -343,9 +342,9 @@ export const splitTaskItemWithoutInheritedMarks = (
         { checked: false, collapsed: false },
         state.schema.nodes.paragraph.create(),
       );
-      const subListEnd = subListPos + taskItem.child(subListIndex).nodeSize - 1;
-      const tr = state.tr.insert(subListEnd, newChild);
-      const cursor = subListEnd + 2;
+      const firstChildPos = subListPos + 1;
+      const tr = state.tr.insert(firstChildPos, newChild);
+      const cursor = firstChildPos + 2;
       tr.setSelection(TextSelection.create(tr.doc, cursor));
       tr.setStoredMarks([]);
       dispatch(tr.scrollIntoView());

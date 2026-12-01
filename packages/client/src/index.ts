@@ -9,6 +9,7 @@ import {
 import { createPluginCapabilities } from './plugin-capabilities';
 import type { LinkedMemoShareCandidate } from "./linked-note-sharing";
 export { createMemoShareSelection, LinkedMemoShareSelectionError, type LinkedMemoShareCandidate } from "./linked-note-sharing";
+import type { PublicLinkedMemoShare } from "@edgeever/shared";
 import { aiDirectTargetKey } from "@edgeever/shared";
 import type {
   CompanionMemory,
@@ -399,10 +400,13 @@ export type InstanceAdminSettings = {
   smtpUsername: string | null;
   smtpFromAddress: string | null;
   smtpFromName: string | null;
+  verificationEmailSubject: string;
+  verificationEmailText: string;
   feedbackEnabled: boolean;
   feedbackRecipientEmail: string | null;
   contactEmail: string | null;
   shareMissingMessage: string | null;
+  shareLinkedMissingMessage: string | null;
   shareServers: ShareServerEntry[] | null;
   defaultShareServerUrl: string | null;
   editorShortcuts: Record<string, { key: string; ctrlOrMeta: boolean; shift: boolean; alt: boolean }> | null;
@@ -442,6 +446,9 @@ export type InstanceAdminSettingsResponse = {
   settings: InstanceAdminSettings;
 };
 
+export type SmtpTestPayload = { to: string };
+export type SmtpTestResponse = { ok: true; accepted: true };
+
 export type MemberNotesAccessResponse = {
   settings: MemberNotesAccessSettings;
 };
@@ -472,10 +479,13 @@ export type InstanceAdminSettingsUpdatePayload = {
   smtpPassword?: string | null;
   smtpFromAddress?: string | null;
   smtpFromName?: string | null;
+  verificationEmailSubject?: string;
+  verificationEmailText?: string;
   feedbackEnabled?: boolean;
   feedbackRecipientEmail?: string | null;
   contactEmail?: string | null;
   shareMissingMessage?: string | null;
+  shareLinkedMissingMessage?: string | null;
   shareServers?: ShareServerEntry[] | null;
   defaultShareServerUrl?: string | null;
   siteName?: string | null;
@@ -573,6 +583,15 @@ export type MemoShareResponse = {
 
 export type PublicMemoShareResponse = {
   share: PublicMemoShare;
+};
+
+export type PublicLinkedMemoShareResponse = {
+  linkedShare: PublicLinkedMemoShare;
+};
+
+export type RevokeMemoShareResponse = {
+  ok: true;
+  revokedMemoIds: string[];
 };
 
 export type NotebookResponse = {
@@ -1144,6 +1163,11 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
     getPublicMemoShare: (token: string) =>
       request<PublicMemoShareResponse>(`/api/public/shares/${encodeURIComponent(token)}`),
 
+    getPublicLinkedMemoShare: (token: string, memoId: string) =>
+      request<PublicLinkedMemoShareResponse>(
+        `/api/public/shares/${encodeURIComponent(token)}/linked/${encodeURIComponent(memoId)}`,
+      ),
+
     unlockPublicMemoShare: (token: string, password: string) =>
       request<{ ok: true }>(`/api/public/shares/${encodeURIComponent(token)}/unlock`, {
         method: "POST",
@@ -1713,6 +1737,12 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
     getInstanceAdminSettings: () =>
       request<InstanceAdminSettingsResponse>("/api/v1/admin/instance-settings"),
 
+    testSmtp: (payload: SmtpTestPayload) =>
+      request<SmtpTestResponse>("/api/v1/admin/smtp/test", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+
     getEditorShortcutDefaults: () =>
       request<{ editorShortcuts: Record<string, { key: string; ctrlOrMeta: boolean; shift: boolean; alt: boolean }> | null }>(
         "/api/v1/editor-shortcut-defaults",
@@ -2141,10 +2171,10 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
     listMemoLinkShares: () =>
       request<{ shares: MemoLinkShareListItem[] }>(`/api/v1/memo-link-shares`),
 
-    createMemoShare: (memoId: string) =>
+    createMemoShare: (memoId: string, linkedMemoIds?: readonly string[]) =>
       request<{ share: MemoShare }>(`/api/v1/memos/${memoId}/share`, {
         method: "POST",
-        body: JSON.stringify({}),
+        body: linkedMemoIds === undefined ? JSON.stringify({}) : JSON.stringify({ linkedMemoIds }),
       }),
 
     updateMemoShare: (memoId: string, payload: { passwordProtected: boolean }) =>
@@ -2154,7 +2184,7 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
       }),
 
     revokeMemoShare: (memoId: string) =>
-      request<{ ok: true }>(`/api/v1/memos/${memoId}/share`, { method: "DELETE" }),
+      request<RevokeMemoShareResponse>(`/api/v1/memos/${memoId}/share`, { method: "DELETE" }),
 
     createMemoEditSession: (memoId: string) =>
       request<{ editSession: MemoEditSession }>(`/api/v1/memos/${memoId}/edit-sessions`, {

@@ -1706,6 +1706,41 @@ textarea {
   line-height: 1.5;
 }
 
+/* The first subtask entry is a view decoration, never persisted empty content. */
+.ProseMirror .edgeever-task-add-child {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  margin: 0.25rem 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: rgb(var(--slate-400-rgb));
+  font: inherit;
+  text-align: left;
+  cursor: text;
+}
+
+.ProseMirror .edgeever-task-add-child::before {
+  content: "";
+  box-sizing: border-box;
+  flex: 0 0 1rem;
+  width: 1rem;
+  height: 1rem;
+  margin-top: 0.2rem;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+}
+
+.ProseMirror .edgeever-task-add-child:hover {
+  color: rgb(var(--slate-500-rgb));
+}
+
+.ProseMirror .edgeever-task-add-child:focus-visible {
+  outline: 2px solid var(--brand-green);
+  outline-offset: 2px;
+}
+
 .ProseMirror .edgeever-task-toggle {
   display: inline-flex;
   flex: 0 0 auto;
@@ -3861,5 +3896,81 @@ textarea {
 :root.dark .edgeever-loading__paper,
 :root.dark .edgeever-loading__note {
   box-shadow: 0 5px 16px rgb(0 0 0 / 0.25);
+}
+
+.edgeever-handwriting-toolbar {
+  align-items: center;
+  gap: 0.45rem !important;
+  margin-bottom: 0.65rem !important;
+  padding: 0.35rem;
+  border: 1px solid hsl(var(--border));
+  border-radius: 0.75rem;
+  background: hsl(var(--muted) / 0.3);
+}
+
+.edgeever-handwriting-toolbar > button {
+  position: relative;
+  color: hsl(var(--muted-foreground));
+}
+
+.edgeever-handwriting-toolbar > button:hover:not(:disabled),
+.edgeever-handwriting-toolbar > button[data-active="true"] {
+  border-color: rgb(var(--brand-green-rgb) / 0.45) !important;
+  background: rgb(var(--brand-green-rgb) / 0.1) !important;
+  color: var(--brand-green);
+}
+
+.edgeever-handwriting-toolbar > button:focus-visible,
+.edgeever-handwriting-toolbar input:focus-visible,
+.edgeever-handwriting-toolbar label:focus-within {
+  outline: 2px solid rgb(var(--brand-green-rgb) / 0.55);
+  outline-offset: 2px;
+}
+
+.edgeever-handwriting-toolbar [data-tooltip]::after {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 0.4rem);
+  left: 50%;
+  max-width: 12rem;
+  padding: 0.3rem 0.45rem;
+  border-radius: 0.35rem;
+  background: hsl(var(--foreground));
+  color: hsl(var(--background));
+  content: attr(data-tooltip);
+  font-size: 0.7rem;
+  line-height: 1.2;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -0.2rem);
+  transition: opacity 120ms ease, transform 120ms ease;
+  white-space: nowrap;
+}
+
+.edgeever-handwriting-toolbar [data-tooltip]:hover::after,
+.edgeever-handwriting-toolbar [data-tooltip]:focus-visible::after {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.edgeever-handwriting-toolbar [data-color] {
+  position: relative;
+  border: 2px solid transparent;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.13);
+}
+
+.edgeever-handwriting-toolbar [data-color][data-active="true"] {
+  border-color: hsl(var(--foreground));
+  box-shadow: 0 0 0 2px hsl(var(--background)), 0 0 0 3px hsl(var(--foreground) / 0.45);
+}
+
+@media (max-width: 640px) {
+  .edgeever-handwriting-toolbar {
+    gap: 0.35rem !important;
+  }
+
+  .edgeever-handwriting-toolbar [data-color-group] > span {
+    display: none;
+  }
 }
 

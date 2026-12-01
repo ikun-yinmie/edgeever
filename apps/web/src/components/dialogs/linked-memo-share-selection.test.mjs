@@ -70,6 +70,21 @@ for (const groupId of [undefined, "group-a"]) {
       }
     });
 
+    test("allows included public shares to be selected without enabling independent shares", () => {
+      const candidatesWithShares = [
+        ...candidates,
+        { id: "included", title: "Included", alreadyShared: true, independent: false },
+        { id: "independent", title: "Independent", alreadyShared: true, independent: true },
+      ];
+      const selection = reconcileLinkedMemoShareSelection(
+        { scope: context.scope, ids: ["a", "included", "independent"] },
+        { ...context, candidates: candidatesWithShares },
+      );
+      expect(selection.ids).toEqual(["a", "included"]);
+      const picker = readFileSync(new URL("./LinkedMemoSharePicker.tsx", import.meta.url), "utf8");
+      expect(picker).toContain("candidate.alreadyShared && candidate.independent !== false");
+    });
+
     test("keeps visible selectable checks through a successful background refresh", async () => {
       const selection = selected();
       expect(reconcileLinkedMemoShareSelection(selection, { ...context, candidates: [...candidates] })).toBe(selection);
@@ -201,7 +216,17 @@ describe("linked-note picker scopes and wiring", () => {
         ? "if (mutationError instanceof LinkedMemoShareSelectionError) linkedSelection.reset()"
         : "if (selectionChanged) linkedSelection.reset()");
       // Pending is held until candidates refresh after partial success or errors.
-      expect(dialog).toContain("return linkedSelection.query.refetch()");
+      expect(dialog).toContain("linkedSelection.query.refetch()");
     }
+  });
+
+  test("public sharing uses one batch callback and clears every cascaded password on revoke", () => {
+    const dialog = readFileSync(new URL("./ShareMemoDialog.tsx", import.meta.url), "utf8");
+    expect(dialog).toContain("shareMemoBatch: async (sourceId, linkedMemoIds)");
+    expect(dialog).toContain("api.createMemoShare(sourceId, linkedMemoIds)");
+    expect(dialog).toContain("const revokedIds = [...new Set([memoId, ...revokedMemoIds])]");
+    expect(dialog).toContain("clearStoredSharePassword(id)");
+    expect(dialog).toContain('queryClient.invalidateQueries({ queryKey: ["linked-memo-share-candidates"] })');
+    expect(dialog).toContain("selectedMemoIds: linkedSelection.selectedMemoIds");
   });
 });

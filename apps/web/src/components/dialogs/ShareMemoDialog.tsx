@@ -78,14 +78,18 @@ export const ShareMemoDialog = ({
   });
   const linkedSelection = useLinkedMemoShareSelection(memoId, open && mode === "link");
   const createMutation = useMutation({
-    mutationFn: () => createMemoShareSelection({
+    mutationFn: ({ selectedMemoIds }: { selectedMemoIds: string[] }) => createMemoShareSelection({
       memoId,
-      selectedMemoIds: linkedSelection.selectedMemoIds,
+      selectedMemoIds,
       loadCandidates: linkedSelection.loadCandidates,
       shareMemo: async (id) => {
         const data = await api.createMemoShare(id);
-        // Keep completed independent grants visible even if a later write fails.
         queryClient.setQueryData(memoShareQueryKey(id), data);
+        return data;
+      },
+      shareMemoBatch: async (sourceId, linkedMemoIds) => {
+        const data = await api.createMemoShare(sourceId, linkedMemoIds);
+        queryClient.setQueryData(memoShareQueryKey(sourceId), data);
         return data;
       },
     }),
@@ -93,9 +97,12 @@ export const ShareMemoDialog = ({
     onError: (mutationError) => {
       if (mutationError instanceof LinkedMemoShareSelectionError) linkedSelection.reset();
     },
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: ["memo-link-shares"] });
-      return linkedSelection.query.refetch();
+    onSettled: async (_data, _error, { selectedMemoIds }) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["memo-link-shares"] }),
+        ...[memoId, ...selectedMemoIds].map((id) => queryClient.invalidateQueries({ queryKey: memoShareQueryKey(id) })),
+        linkedSelection.query.refetch(),
+      ]);
     },
   });
   const passwordMutation = useMutation({
@@ -113,10 +120,18 @@ export const ShareMemoDialog = ({
   });
   const revokeMutation = useMutation({
     mutationFn: () => api.revokeMemoShare(memoId),
-    onSuccess: () => {
-      clearStoredSharePassword(memoId);
+    onSuccess: async ({ revokedMemoIds }) => {
+      const revokedIds = [...new Set([memoId, ...revokedMemoIds])];
       setRevealedPassword("");
-      queryClient.setQueryData(queryKey, { share: null });
+      await Promise.all(revokedIds.map(async (id) => {
+        clearStoredSharePassword(id);
+        queryClient.setQueryData(memoShareQueryKey(id), { share: null });
+        await queryClient.invalidateQueries({ queryKey: memoShareQueryKey(id) });
+      }));
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["memo-link-shares"] }),
+        queryClient.invalidateQueries({ queryKey: ["linked-memo-share-candidates"] }),
+      ]);
     },
   });
   const shareServersQuery = useShareServerConfig(open && mode === "link");
@@ -347,7 +362,7 @@ export const ShareMemoDialog = ({
               </div>
 
               {linkedSelection.selectedMemoIds.length > 0 ? (
-                <Button variant="solid" disabled={isWorking} onClick={() => createMutation.mutate()}>
+                <Button variant="solid" disabled={isWorking} onClick={() => createMutation.mutate({ selectedMemoIds: linkedSelection.selectedMemoIds })}>
                   {t("sharing.linkedNotes.submit", { defaultValue: "Share selected linked notes" })}
                 </Button>
               ) : null}
@@ -366,7 +381,7 @@ export const ShareMemoDialog = ({
           ) : (
             <div className="space-y-4">
               <p className="text-sm leading-6 text-slate-600">{t("sharing.inactiveHint")}</p>
-              <Button className="w-full" variant="solid" disabled={isWorking} onClick={() => createMutation.mutate()}>
+              <Button className="w-full" variant="solid" disabled={isWorking} onClick={() => createMutation.mutate({ selectedMemoIds: linkedSelection.selectedMemoIds })}>
                 {createMutation.isPending ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
                 {t("sharing.create")}
               </Button>

@@ -20,6 +20,8 @@ export type MemoShare = {
   createdAt: string;
   updatedAt: string;
   passwordProtected: boolean;
+  /** False when the share exists only because another note included it. */
+  independent?: boolean;
   /** Plaintext is returned only immediately after the owner enables or regenerates a password. */
   password?: string;
 };
@@ -37,12 +39,21 @@ export type PublicMemoShare = {
   memoShareTokens: Record<string, string>;
 };
 
+export type PublicLinkedMemoShare =
+  | { token: string }
+  | {
+      token: null;
+      memoTitle: string | null;
+      authorName: string | null;
+      authorEmail: string | null;
+      messageTemplate: string | null;
+    };
+
 const RESOURCE_URL_PATTERN = /^\/api\/v1\/resources\/([^/?#]+)\/blob(?:[?#].*)?$/;
 
 const rewriteAttributeValue = (
   value: unknown,
   token: string,
-  memoShareTokens: Readonly<Record<string, string>>,
 ) => {
   if (typeof value !== "string") return value;
   const match = value.match(RESOURCE_URL_PATTERN);
@@ -51,25 +62,24 @@ const rewriteAttributeValue = (
   }
 
   const memoId = parseMemoLinkHref(value);
-  const shareToken = memoId ? memoShareTokens[memoId] : null;
-  return shareToken ? `/share/${encodeURIComponent(shareToken)}` : value;
+  return memoId ? `/share/${encodeURIComponent(token)}/linked/${encodeURIComponent(memoId)}` : value;
 };
 
-/** Rewrites EdgeEver-owned resources and publicly shared memo links for anonymous viewers. */
+/** Rewrites owned resources and routes note links through the source share's access check. */
 export const rewriteMemoResourcesForShare = (
   doc: TiptapDoc,
   token: string,
-  memoShareTokens: Readonly<Record<string, string>> = {},
+  _memoShareTokens: Readonly<Record<string, string>> = {},
 ): TiptapDoc => {
   const visit = (node: TiptapNode | TiptapTextNode): TiptapNode | TiptapTextNode => {
     const attrs = "attrs" in node && node.attrs
-      ? Object.fromEntries(Object.entries(node.attrs).map(([key, value]) => [key, rewriteAttributeValue(value, token, memoShareTokens)]))
+      ? Object.fromEntries(Object.entries(node.attrs).map(([key, value]) => [key, rewriteAttributeValue(value, token)]))
       : undefined;
     const marks = "marks" in node && node.marks
       ? node.marks.map((mark) => ({
           ...mark,
           attrs: mark.attrs
-            ? Object.fromEntries(Object.entries(mark.attrs).map(([key, value]) => [key, rewriteAttributeValue(value, token, memoShareTokens)]))
+            ? Object.fromEntries(Object.entries(mark.attrs).map(([key, value]) => [key, rewriteAttributeValue(value, token)]))
             : undefined,
         }))
       : undefined;

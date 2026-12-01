@@ -4,7 +4,13 @@ import { globSync, readFileSync } from "node:fs";
 import { Hono } from "hono";
 import { sha256 } from "./hash-utils.ts";
 import { registerInstanceAdminRoutes } from "./instance-admin-routes.ts";
-import { getShareServerConfig } from "./instance-settings-service.ts";
+import { InstanceAdminSettingsUpdateSchema } from "@edgeever/shared";
+import {
+  getInstanceSettingsRow,
+  getShareLinkedMissingMessage,
+  getShareServerConfig,
+  mapInstanceSettingsRow,
+} from "./instance-settings-service.ts";
 import { encryptSecret } from "./secret-encryption.ts";
 
 class SqliteD1PreparedStatement {
@@ -65,11 +71,12 @@ const createEnvironment = ({ beforeSmtpCompatibility = false } = {}) => {
   };
 };
 
-const createTestApp = (role = "owner") => {
+const createTestApp = (role = "owner", overrides = {}) => {
   const app = new Hono();
   registerInstanceAdminRoutes(app, {
-    // Delivery failure is controlled; never perform DNS/SMTP in these tests.
-    sendRegistrationCodeEmail: async () => { throw new Error("Simulated delivery failure"); },
+    // Delivery is injectable so route tests never perform DNS/SMTP.
+    sendRegistrationCodeEmail: overrides.sendRegistrationCodeEmail ?? (async () => {}),
+    sendSmtpTestEmail: overrides.sendSmtpTestEmail ?? (async () => {}),
     authenticateRequest: async () => ({
       kind: "user",
       actorType: "user",
@@ -167,6 +174,236 @@ describe("SMTP transport migration compatibility", () => {
       smtp_password_encrypted: "encrypted-secret",
     });
     sqlite.close();
+  });
+});
+
+describe("share message settings schema", () => {
+  test.each(["shareMissingMessage", "shareLinkedMissingMessage"])("validates partial updates for %s", (field) => {
+    expect(InstanceAdminSettingsUpdateSchema.parse({ [field]: "  {memoTitle}: {authorName}  " }))
+      .toEqual({ [field]: "{memoTitle}: {authorName}" });
+    expect(InstanceAdminSettingsUpdateSchema.parse({ [field]: null })).toEqual({ [field]: null });
+    expect(InstanceAdminSettingsUpdateSchema.parse({ [field]: "   " })).toEqual({ [field]: "" });
+    expect(InstanceAdminSettingsUpdateSchema.safeParse({ [field]: "x".repeat(500) }).success).toBe(true);
+    expect(InstanceAdminSettingsUpdateSchema.safeParse({ [field]: "x".repeat(501) }).success).toBe(false);
+    expect(InstanceAdminSettingsUpdateSchema.safeParse({ [field]: 123 }).success).toBe(false);
+  });
+});
+
+describe("linked share message settings", () => {
+  const patchSettings = (app, environment, payload) => app.request("/api/v1/admin/instance-settings", {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  }, environment);
+
+  test("defaults to null and falls back when the instance row is absent", async () => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      const response = await createTestApp().request("/api/v1/admin/instance-settings", {}, environment);
+      expect(response.status).toBe(200);
+      expect((await response.json()).settings.shareLinkedMissingMessage).toBeNull();
+      expect(await getShareLinkedMissingMessage(environment.storage.db)).toBeNull();
+      sqlite.query("DELETE FROM instance_settings WHERE id = 'instance'").run();
+      expect(mapInstanceSettingsRow(await getInstanceSettingsRow(environment.storage.db)).shareLinkedMissingMessage).toBeNull();
+      expect(await getShareLinkedMissingMessage(environment.storage.db)).toBeNull();
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("normalizes stored templates for public callers", async () => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      updateSettings(sqlite, { share_linked_missing_message: "  {memoTitle}: {authorName}  " });
+      expect(await getShareLinkedMissingMessage(environment.storage.db)).toBe("{memoTitle}: {authorName}");
+      updateSettings(sqlite, { share_linked_missing_message: "   " });
+      expect(await getShareLinkedMissingMessage(environment.storage.db)).toBeNull();
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test.each(["owner", "admin"])("allows %s to save both messages without changing other settings", async (role) => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      const app = createTestApp(role);
+      updateSettings(sqlite, { registration_enabled: 1, contact_email: "contact@example.com", site_name: "Site" });
+      const response = await patchSettings(app, environment, {
+        shareMissingMessage: "  Original missing message  ",
+        shareLinkedMissingMessage: "  《{memoTitle}》: {authorName}  ",
+      });
+      expect(response.status).toBe(200);
+      expect((await response.json()).settings).toMatchObject({
+        shareMissingMessage: "Original missing message",
+        shareLinkedMissingMessage: "《{memoTitle}》: {authorName}",
+        registrationEnabled: true,
+        contactEmail: "contact@example.com",
+        siteName: "Site",
+      });
+      expect(await getShareLinkedMissingMessage(environment.storage.db)).toBe("《{memoTitle}》: {authorName}");
+      expect(sqlite.query("SELECT share_missing_message, share_linked_missing_message FROM instance_settings").get())
+        .toEqual({ share_missing_message: "Original missing message", share_linked_missing_message: "《{memoTitle}》: {authorName}" });
+
+      const partial = await patchSettings(app, environment, { shareMissingMessage: "Updated original" });
+      expect(partial.status).toBe(200);
+      expect((await partial.json()).settings.shareLinkedMissingMessage).toBe("《{memoTitle}》: {authorName}");
+      const linkedOnly = await patchSettings(app, environment, { shareLinkedMissingMessage: "Linked only" });
+      expect(linkedOnly.status).toBe(200);
+      expect((await linkedOnly.json()).settings.shareMissingMessage).toBe("Updated original");
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test.each([null, "   "])("uses default copy when the template is cleared with %j", async (value) => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      updateSettings(sqlite, { share_linked_missing_message: "Custom template" });
+      const response = await patchSettings(createTestApp(), environment, { shareLinkedMissingMessage: value });
+      expect(response.status).toBe(200);
+      expect((await response.json()).settings.shareLinkedMissingMessage).toBe(value === null ? null : "");
+      expect(await getShareLinkedMissingMessage(environment.storage.db)).toBeNull();
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("rejects invalid templates without changing the stored value", async () => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      updateSettings(sqlite, { share_linked_missing_message: "Original template" });
+      for (const value of ["x".repeat(501), 123]) {
+        const response = await patchSettings(createTestApp(), environment, { shareLinkedMissingMessage: value });
+        expect(response.status).toBe(400);
+      }
+      expect(await getShareLinkedMissingMessage(environment.storage.db)).toBe("Original template");
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe("verification email template settings", () => {
+  const patchSettings = (app, environment, payload) => app.request("/api/v1/admin/instance-settings", {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  }, environment);
+
+  test("persists owner templates, returns them to admins, and permits blank defaults", async () => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      const app = createTestApp();
+      const initial = await app.request("/api/v1/admin/instance-settings", {}, environment);
+      expect((await initial.json()).settings).toMatchObject({ verificationEmailSubject: null, verificationEmailText: null });
+      const saved = await patchSettings(app, environment, {
+        verificationEmailSubject: "Sign in to {siteName}",
+        verificationEmailText: "Your code is {code}; valid for {expiresMinutes} minutes at {siteName}.",
+      });
+      expect(saved.status).toBe(200);
+      expect((await saved.json()).settings).toMatchObject({
+        verificationEmailSubject: "Sign in to {siteName}",
+        verificationEmailText: "Your code is {code}; valid for {expiresMinutes} minutes at {siteName}.",
+      });
+      expect(sqlite.query("SELECT verification_email_subject, verification_email_text FROM instance_settings").get()).toEqual({
+        verification_email_subject: "Sign in to {siteName}",
+        verification_email_text: "Your code is {code}; valid for {expiresMinutes} minutes at {siteName}.",
+      });
+      const cleared = await patchSettings(app, environment, { verificationEmailSubject: "  ", verificationEmailText: null });
+      expect((await cleared.json()).settings).toMatchObject({ verificationEmailSubject: "", verificationEmailText: null });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("validates template lengths, subject safety and required body code placeholder", () => {
+    for (const invalid of [
+      { verificationEmailSubject: `Custom subject\r\nBcc: victim@example.com` },
+      { verificationEmailSubject: "Code {code}" },
+      { verificationEmailSubject: "x".repeat(201) },
+      { verificationEmailText: "No code here" },
+      { verificationEmailText: `{code}${"x".repeat(10000)}` },
+    ]) {
+      expect(InstanceAdminSettingsUpdateSchema.safeParse(invalid).success).toBe(false);
+    }
+    expect(InstanceAdminSettingsUpdateSchema.safeParse({ verificationEmailText: "  " }).success).toBe(true);
+    expect(InstanceAdminSettingsUpdateSchema.safeParse({ verificationEmailText: "Use {code}" }).success).toBe(true);
+  });
+
+  test("allows admins to read but only the owner to edit the templates", async () => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      const admin = createTestApp("admin");
+      const read = await admin.request("/api/v1/admin/instance-settings", {}, environment);
+      expect(read.status).toBe(200);
+      const edit = await patchSettings(admin, environment, { verificationEmailText: "{code}" });
+      expect(edit.status).toBe(403);
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe("SMTP test send endpoint", () => {
+  test("requires a saved configuration, rejects mailbox ports, and accepts a delivery", async () => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      let sends = 0;
+      const sentConfigs = [];
+      const app = createTestApp("owner", { sendSmtpTestEmail: async (config) => { sends++; sentConfigs.push(config); } });
+      const unconfigured = await jsonRequest(app, "/api/v1/admin/smtp/test", { to: "smtp-test-unconfigured@example.com" }, environment);
+      expect(unconfigured.status).toBe(400);
+      expect(sends).toBe(0);
+      await configureSmtp(sqlite);
+      updateSettings(sqlite, {
+        site_name: "Relay QA",
+        verification_email_subject: "Test {siteName}",
+        verification_email_text: "Use {code} in {siteName}.",
+      });
+      updateSettings(sqlite, { smtp_port: 993 });
+      const mailboxPort = await jsonRequest(app, "/api/v1/admin/smtp/test", { to: "smtp-test-imap@example.com" }, environment);
+      expect(mailboxPort.status).toBe(400);
+      expect((await mailboxPort.json()).error.code).toBe("smtp_port_not_supported");
+      expect(sends).toBe(0);
+      updateSettings(sqlite, { smtp_port: 465, smtp_secure: 1 });
+      const accepted = await jsonRequest(app, "/api/v1/admin/smtp/test", { to: "smtp-test-accepted@example.com" }, environment);
+      expect(accepted.status).toBe(200);
+      expect(await accepted.json()).toEqual({ ok: true, accepted: true });
+      expect(sends).toBe(1);
+      expect(sentConfigs[0]).toMatchObject({
+        verificationEmailSubject: "Test {siteName}",
+        verificationEmailText: "Use {code} in {siteName}.",
+        siteName: "Relay QA",
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("is owner-only, sanitized on failure, and rate-limited", async () => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      await configureSmtp(sqlite);
+      const admin = createTestApp("admin");
+      expect((await jsonRequest(admin, "/api/v1/admin/smtp/test", { to: "smtp-test-admin@example.com" }, environment)).status).toBe(403);
+
+      const failure = createTestApp("owner", { sendSmtpTestEmail: async () => { throw new Error("private-password raw server line"); } });
+      const failed = await jsonRequest(failure, "/api/v1/admin/smtp/test", { to: "smtp-test-failure@example.com" }, environment);
+      expect(failed.status).toBe(502);
+      const failureBody = await failed.text();
+      expect(failureBody).not.toContain("private-password");
+      expect(failureBody).not.toContain("raw server line");
+      const sends = [];
+      const app = createTestApp("owner", { sendSmtpTestEmail: async (_config, to) => { sends.push(to); } });
+      for (let index = 0; index < 3; index++) {
+        expect((await jsonRequest(app, "/api/v1/admin/smtp/test", { to: "smtp-test-limited@example.com" }, environment)).status).toBe(200);
+      }
+      const limited = await jsonRequest(app, "/api/v1/admin/smtp/test", { to: "smtp-test-limited@example.com" }, environment);
+      expect(limited.status).toBe(429);
+      expect(sends).toHaveLength(3);
+    } finally {
+      sqlite.close();
+    }
   });
 });
 
@@ -924,6 +1161,41 @@ describe("administrator role boundaries", () => {
 });
 
 describe("email verification code policy", () => {
+  test("cleans a failed delivery challenge so retry is immediate and only the new code works", async () => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      updateSettings(sqlite, { registration_enabled: 1, registration_code_required: 1, code_resend_cooldown_seconds: 120 });
+      await configureSmtp(sqlite);
+      const codes = [];
+      const app = createTestApp("owner", {
+        sendRegistrationCodeEmail: async (_smtp, _email, code) => {
+          codes.push(code);
+          if (codes.length === 1) throw new Error("ambiguous delivery failure");
+        },
+      });
+      const first = await jsonRequest(app, "/api/v1/public/registration/code", { email: "retry-code@example.com" }, environment);
+      expect(first.status).toBe(502);
+      expect(sqlite.query("SELECT COUNT(*) AS count FROM email_verifications WHERE email = ?").get("retry-code@example.com").count).toBe(0);
+
+      const retry = await jsonRequest(app, "/api/v1/public/registration/code", { email: "retry-code@example.com" }, environment);
+      expect(retry.status).toBe(200);
+      expect(codes).toHaveLength(2);
+      expect(codes[0]).not.toBe(codes[1]);
+      expect(sqlite.query("SELECT id, code_hash FROM email_verifications WHERE email = ?").all("retry-code@example.com")).toHaveLength(1);
+
+      const oldCodeRegistration = await jsonRequest(app, "/api/v1/public/registration/register", registerPayload({
+        username: "oldcodeuser", email: "retry-code@example.com", emailCode: codes[0],
+      }), environment);
+      expect(oldCodeRegistration.status).toBe(400);
+      const validRegistration = await jsonRequest(app, "/api/v1/public/registration/register", registerPayload({
+        username: "newcodeuser", email: "retry-code@example.com", emailCode: codes[1],
+      }), environment);
+      expect(validRegistration.status).toBe(201);
+    } finally {
+      sqlite.close();
+    }
+  });
+
   test("stores the configured lifetime and reports the resend cooldown", async () => {
     const { sqlite, environment } = createEnvironment();
     const app = createTestApp();

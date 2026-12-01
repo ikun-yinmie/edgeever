@@ -43,7 +43,7 @@ const LinkedMemoSharePicker = ({ candidates, truncated, selectedIds, onChange, b
     {truncated ? <PanelNotice message={copy.truncated} /> : null}
     {candidates.map((candidate) => {
       const checked = selectedIds.includes(candidate.id);
-      const disabled = busy || candidate.alreadyShared;
+      const disabled = busy || (candidate.alreadyShared && candidate.independent !== false);
       return <Pressable accessibilityRole="checkbox" accessibilityState={{ checked, disabled }} disabled={disabled} key={candidate.id} onPress={() => onChange(checked ? selectedIds.filter((id) => id !== candidate.id) : [...selectedIds, candidate.id])} style={s.item}>
         <Text style={s.label}>{`${checked ? "☑" : "□"} ${candidate.title || t("无标题")}`}</Text>
         {candidate.alreadyShared ? <Text style={s.help}>{copy.alreadyShared}</Text> : null}

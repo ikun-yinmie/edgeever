@@ -139,7 +139,7 @@ describe("Enter on collapsed task items", () => {
     const previous = state.doc.firstChild.firstChild;
     const next = enter(state);
     const list = next.doc.firstChild;
-    // Expanded + title end: Enter appends a child under the kept descendants (see below).
+    // Expanded + title end: Enter inserts the first child before the kept descendants (see below).
     expect(list.childCount).toBe(2);
     expect(list.firstChild.firstChild.eq(previous.firstChild)).toBe(true);
     expect(list.lastChild.eq(state.doc.firstChild.lastChild)).toBe(true);
@@ -160,7 +160,7 @@ describe("Enter on collapsed task items", () => {
     };
 
     for (const nested of [false, true]) {
-      test(`appends a child task under the last child instead of a ${nested ? "nested " : ""}sibling`, () => {
+      test(`prepends a child task before the existing children instead of a ${nested ? "nested " : ""}sibling`, () => {
         const state = expandedState({ nested });
         const parentBefore = nearestTaskItem(state.selection.$from);
         const depth = state.selection.$from.depth;
@@ -171,22 +171,24 @@ describe("Enter on collapsed task items", () => {
         expect(next.selection.$from.parentOffset).toBe(0);
         expect(next.selection.$from.node(-1).eq(task(""))).toBe(true);
         expect(next.selection.$from.node(-1).attrs).toMatchObject({ checked: false, collapsed: false });
+        expect(next.selection.$from.index(next.selection.$from.depth - 2)).toBe(0);
         expect(next.storedMarks).toEqual([]);
-        // Everything the parent already had stays byte-identical, in order,
-        // and the new task is appended inside the existing sub-list.
+        // Existing children and their subtrees stay unchanged and in order;
+        // only a new first child is inserted into the existing sub-list.
         expect(parent.childCount).toBe(parentBefore.childCount);
         parent.content.forEach((child, _offset, index) => {
           const before = parentBefore.child(index);
           if (index === 1) {
             expect(child.childCount).toBe(before.childCount + 1);
             expect(child.type === before.type).toBe(true);
-            for (let i = 0; i < before.childCount; i += 1) expect(child.child(i).eq(before.child(i))).toBe(true);
+            expect(child.attrs).toEqual(before.attrs);
+            for (let i = 0; i < before.childCount; i += 1) expect(child.child(i + 1).eq(before.child(i))).toBe(true);
           } else {
             expect(child.eq(before)).toBe(true);
           }
         });
-        expect(parent.child(1).lastChild.eq(task(""))).toBe(true);
-        expect(nearestTaskItem(next.selection.$from).eq(task(""))).toBe(true);
+        expect(parent.child(1).firstChild.eq(task(""))).toBe(true);
+        expect(nearestTaskItem(next.selection.$from)).toBe(parent.child(1).firstChild);
         next.doc.check();
 
         const typed = next.apply(next.tr.insertText("New child"));
@@ -200,25 +202,28 @@ describe("Enter on collapsed task items", () => {
       });
     }
 
-    test("inserts after the children even when a trailing paragraph follows them", () => {
+    test("prepends before existing children even when a trailing paragraph follows them", () => {
       const state = expandedState();
       const next = enter(state);
       const parent = enclosingParentTaskItem(next.selection.$from);
       expect(parent.child(1).type.name).toBe("taskList");
       expect(parent.child(1).childCount).toBe(2);
+      expect(parent.child(1).firstChild.eq(task(""))).toBe(true);
+      expect(parent.child(1).lastChild.eq(nearestTaskItem(state.selection.$from).child(1).firstChild)).toBe(true);
       expect(parent.child(2).type.name).toBe("paragraph");
       expect(parent.child(2).textContent).toBe("Child details");
       expect(next.selection.$from.node(-2)).toBe(parent.child(1));
     });
 
-    test("inserts after the children when the sub-list is the last block", () => {
+    test("prepends before existing children when the sub-list is the last block", () => {
       const state = expandedState({ subListLast: true });
       const next = enter(state);
       const parent = enclosingParentTaskItem(next.selection.$from);
       expect(parent.child(1).textContent).toBe("Child details");
       expect(parent.child(2).type.name).toBe("taskList");
       expect(parent.child(2).childCount).toBe(2);
-      expect(parent.child(2).lastChild.eq(task(""))).toBe(true);
+      expect(parent.child(2).firstChild.eq(task(""))).toBe(true);
+      expect(parent.child(2).lastChild.eq(nearestTaskItem(state.selection.$from).child(2).firstChild)).toBe(true);
     });
 
     test("mid-title and collapsed-title Enters keep creating siblings", () => {
@@ -242,32 +247,37 @@ describe("Enter on collapsed task items", () => {
     });
   });
 
-  test("consecutive Enter turns a fresh child task into a sub-content paragraph", () => {
+  test("consecutive Enter on an empty last child still creates a sub-content paragraph", () => {
     const state = createState({ attrs: { collapsed: false } });
     const originalParent = state.doc.firstChild.firstChild;
     const originalSibling = state.doc.firstChild.lastChild;
-    // Enter at the expanded title end creates an empty child task...
-    const split = enter(state);
-    const fresh = EditorState.create({ doc: split.doc, selection: split.selection, plugins: [history()] });
-    // ...and Enter on that empty child merges it into the previous child as a
-    // paragraph (indexInItem > 0 path), leaving the parent expanded.
+    // This empty child follows an existing child, as if Enter was pressed at
+    // that child's title end; inserting from the parent now uses the first slot.
+    const emptyChild = task("");
+    const parent = originalParent.copy(originalParent.content.replaceChild(1,
+      originalParent.child(1).copy(originalParent.child(1).content.addToEnd(emptyChild)),
+    ));
+    const doc = schema.nodes.doc.create(null, taskList([parent, originalSibling]));
+    let cursor;
+    doc.descendants((node, pos) => { if (node === emptyChild) cursor = pos + 2; });
+    const fresh = EditorState.create({ doc, selection: TextSelection.create(doc, cursor), plugins: [history()] });
     let subContent;
     expect(handleConsecutiveListEnter(fresh, (transaction) => {
       subContent = fresh.apply(transaction);
     })).toBe(true);
 
     expect(subContent.doc.firstChild.childCount).toBe(2);
-    const parent = subContent.doc.firstChild.firstChild;
-    expect(parent.attrs.collapsed).toBe(false);
-    expect(parent.firstChild.eq(originalParent.firstChild)).toBe(true);
-    const subList = parent.child(1);
+    const updatedParent = subContent.doc.firstChild.firstChild;
+    expect(updatedParent.attrs.collapsed).toBe(false);
+    expect(updatedParent.firstChild.eq(originalParent.firstChild)).toBe(true);
+    const subList = updatedParent.child(1);
     expect(subList.childCount).toBe(originalParent.child(1).childCount);
     const mergedChild = subList.lastChild;
     expect(mergedChild.firstChild.textContent).toBe("Child");
     expect(mergedChild.child(1).type.name).toBe("paragraph");
     expect(mergedChild.child(1).content.size).toBe(0);
     expect(mergedChild.child(2).eq(originalParent.child(1).lastChild.child(1))).toBe(true);
-    expect(parent.child(2).eq(originalParent.child(2))).toBe(true);
+    expect(updatedParent.child(2).eq(originalParent.child(2))).toBe(true);
     expect(subContent.doc.firstChild.lastChild.eq(originalSibling)).toBe(true);
     expect(subContent.selection.$from.parent).toBe(mergedChild.child(1));
     expect(subContent.selection.$from.parentOffset).toBe(0);
@@ -350,7 +360,7 @@ describe("task hierarchy and selected content", () => {
     const next = enter(current);
     expect(next.doc.firstChild.childCount).toBe(3);
     expect(next.doc.firstChild.child(0).eq(previous)).toBe(true);
-    // The empty title is kept as-is; only a child task is appended.
+    // The empty title is kept as-is; only a first child task is inserted.
     expect(next.doc.firstChild.child(1).firstChild.eq(parent.firstChild)).toBe(true);
     expect(next.doc.firstChild.child(1).child(1).childCount).toBe(parent.child(1).childCount + 1);
     expect(next.selection.$from.node(-1).eq(task(""))).toBe(true);

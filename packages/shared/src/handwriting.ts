@@ -58,6 +58,50 @@ export type HandwritingCanvasOptions = {
 
 const DEFAULT_COLOR = "#1f2937";
 const MIN_STROKE_WIDTH = 0.5;
+
+export const HANDWRITING_CANVAS_COMMON_COLORS = [
+  "#1f2937", "#6b7280", "#ef4444", "#f97316", "#eab308", "#22c55e", "#06b6d4", "#3b82f6", "#8b5cf6", "#ec4899",
+] as const;
+
+type IconDefinition = { tag: "path"; attrs: Record<string, string> }[];
+const ICON_PATHS: Record<"pen" | "eraser" | "undo" | "clear", IconDefinition> = {
+  pen: [
+    { tag: "path", attrs: { d: "M14.7 6.3 17.7 9.3M4 20l4.1-1 9.6-9.6a2.12 2.12 0 0 0-3-3L5.1 16 4 20Z" } },
+    { tag: "path", attrs: { d: "m12 8 4 4" } },
+  ],
+  eraser: [
+    { tag: "path", attrs: { d: "m7 16 8.9-8.9a2.12 2.12 0 0 1 3 3L10 19H5a2 2 0 0 1-1.4-3.4L7 12" } },
+    { tag: "path", attrs: { d: "M12 19h8" } },
+  ],
+  undo: [
+    { tag: "path", attrs: { d: "M9 14 4 9l5-5" } },
+    { tag: "path", attrs: { d: "M4 9h9a6 6 0 0 1 6 6v1" } },
+  ],
+  clear: [
+    { tag: "path", attrs: { d: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7l1-3h4l1 3" } },
+  ],
+};
+
+const appendIcon = (owner: Document, kind: keyof typeof ICON_PATHS) => {
+  const icon = owner.createElementNS(SVG_NAMESPACE, "svg");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("aria-hidden", "true");
+  icon.setAttribute("focusable", "false");
+  icon.style.cssText = "width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;pointer-events:none;";
+  for (const definition of ICON_PATHS[kind]) {
+    const path = owner.createElementNS(SVG_NAMESPACE, definition.tag);
+    for (const [attribute, value] of Object.entries(definition.attrs)) path.setAttribute(attribute, value);
+    icon.appendChild(path);
+  }
+  return icon;
+};
+
+const setIconButton = (element: HTMLButtonElement, owner: Document, kind: keyof typeof ICON_PATHS) => {
+  element.replaceChildren(appendIcon(owner, kind));
+  element.dataset.iconAction = kind;
+};
+
+
 const MAX_STROKE_WIDTH = 48;
 const COLOR_PATTERN = /^#[\da-f]{6}$/i;
 const ID_PATTERN = /^[\w.:@-]{1,160}$/;
@@ -368,26 +412,52 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
   svg.style.cssText = "display:block;width:100%;height:100%;overflow:hidden;touch-action:none;";
   surface.appendChild(svg);
 
-  const button = () => {
+  const button = (icon = false) => {
     const element = document.createElement("button");
     element.type = "button";
-    element.style.cssText = "min-height:40px;padding:6px 10px;border:1px solid #8886;border-radius:8px;background:transparent;color:inherit;font:inherit;touch-action:manipulation;";
+    element.style.cssText = `display:inline-flex;align-items:center;justify-content:center;flex:none;${icon ? "width:34px;padding:0;" : "min-width:fit-content;padding:0 10px;"}min-height:34px;border:1px solid #8886;border-radius:8px;background:transparent;color:inherit;font:inherit;touch-action:manipulation;transition:background .15s,border-color .15s,color .15s;`;
     element.addEventListener("pointerdown", (event) => event.stopPropagation());
     element.addEventListener("mousedown", (event) => event.preventDefault());
     return element;
   };
-  const penButton = button();
-  const eraserButton = button();
-  const undoButton = button();
-  const clearButton = button();
+  const penButton = button(true);
+  const eraserButton = button(true);
+  const undoButton = button(true);
+  const clearButton = button(true);
   const windowButton = button();
   const pageButton = button();
-  const colorLabel = document.createElement("label");
+  setIconButton(penButton, dom.ownerDocument, "pen");
+  setIconButton(eraserButton, dom.ownerDocument, "eraser");
+  setIconButton(undoButton, dom.ownerDocument, "undo");
+  setIconButton(clearButton, dom.ownerDocument, "clear");
+  const colorLabel = document.createElement("div");
+  colorLabel.setAttribute("role", "group");
+  colorLabel.setAttribute("data-color-group", "true");
+  colorLabel.style.cssText = "display:inline-flex;align-items:center;gap:5px;min-height:34px;padding:0 4px;border:1px solid #8884;border-radius:8px;";
   const colorText = document.createElement("span");
+  colorText.style.cssText = "font-size:12px;opacity:.72;";
   const colorInput = document.createElement("input");
   colorInput.type = "color";
   colorInput.value = color;
-  colorInput.style.cssText = "width:36px;height:36px;padding:2px;border:1px solid #8886;border-radius:8px;background:transparent;vertical-align:middle;";
+  colorInput.setAttribute("data-custom-color", "true");
+  colorInput.style.cssText = "width:26px;height:26px;padding:1px;border:1px solid #8886;border-radius:6px;background:transparent;cursor:pointer;";
+  const colorSwatches = HANDWRITING_CANVAS_COMMON_COLORS.map((swatch) => {
+    const element = document.createElement("button");
+    element.type = "button";
+    element.setAttribute("data-color", swatch);
+    element.style.cssText = `width:20px;height:20px;padding:0;border-radius:999px;background:${swatch};cursor:pointer;touch-action:manipulation;`;
+    element.addEventListener("pointerdown", (event) => event.stopPropagation());
+    element.addEventListener("mousedown", (event) => event.preventDefault());
+    element.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (destroyed || !editor.isEditable) return;
+      color = swatch;
+      colorInput.value = color;
+      updateControls();
+    });
+    return element;
+  });
   const widthLabel = document.createElement("label");
   const widthText = document.createElement("span");
   const widthInput = document.createElement("input");
@@ -396,9 +466,10 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
   widthInput.max = String(MAX_STROKE_WIDTH);
   widthInput.step = "0.5";
   widthInput.value = String(width);
-  widthInput.style.cssText = "width:96px;vertical-align:middle;touch-action:manipulation;";
+  widthInput.style.cssText = "width:88px;vertical-align:middle;touch-action:manipulation;accent-color:#16a06e;";
   colorLabel.appendChild(colorText);
   colorLabel.appendChild(colorInput);
+  for (const swatch of colorSwatches) colorLabel.appendChild(swatch);
   widthLabel.appendChild(widthText);
   widthLabel.appendChild(widthInput);
   toolbar.appendChild(penButton);
@@ -577,21 +648,25 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
   const updateControls = () => {
     const labels = locale();
     toolbar.setAttribute("aria-label", labels.canvas);
-    penButton.textContent = labels.pen;
-    penButton.setAttribute("aria-label", labels.pen);
-    eraserButton.textContent = labels.eraser;
-    eraserButton.setAttribute("aria-label", labels.eraser);
-    undoButton.textContent = labels.undo;
-    undoButton.setAttribute("aria-label", labels.undo);
-    clearButton.textContent = labels.clear;
-    clearButton.setAttribute("aria-label", labels.clear);
+    const iconLabels: Array<[HTMLButtonElement, keyof typeof ICON_PATHS, string]> = [
+      [penButton, "pen", labels.pen],
+      [eraserButton, "eraser", labels.eraser],
+      [undoButton, "undo", labels.undo],
+      [clearButton, "clear", labels.clear],
+    ];
+    for (const [control, kind, label] of iconLabels) {
+      setIconButton(control, dom.ownerDocument, kind);
+      control.setAttribute("aria-label", label);
+      control.setAttribute("data-tooltip", label);
+    }
     colorLabel.setAttribute("aria-label", labels.color);
     colorLabel.dataset.label = labels.color;
     colorText.textContent = `${labels.color} `;
+    colorInput.setAttribute("aria-label", labels.color);
+    colorInput.setAttribute("data-tooltip", `${labels.color} · custom`);
     widthLabel.setAttribute("aria-label", labels.width);
     widthLabel.dataset.label = labels.width;
     widthText.textContent = `${labels.width} `;
-    colorInput.setAttribute("aria-label", labels.color);
     widthInput.setAttribute("aria-label", labels.width);
     const editable = editor.isEditable;
     toolbar.hidden = !editable;
@@ -599,7 +674,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     toolbar.style.display = editable ? "flex" : "none";
     surface.style.touchAction = editable ? "none" : "auto";
     svg.style.touchAction = editable ? "none" : "auto";
-    for (const control of [penButton, eraserButton, undoButton, clearButton, colorInput, widthInput, windowButton, pageButton]) {
+    for (const control of [penButton, eraserButton, undoButton, clearButton, colorInput, widthInput, windowButton, pageButton, ...colorSwatches]) {
       control.disabled = !editable;
     }
     dom.dataset.editable = String(editable);
@@ -622,9 +697,23 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     penButton.disabled = !editable || atCapacity();
     penButton.setAttribute("aria-pressed", String(mode === "pen"));
     eraserButton.setAttribute("aria-pressed", String(mode === "eraser"));
+    penButton.dataset.active = String(mode === "pen");
+    eraserButton.dataset.active = String(mode === "eraser");
+    for (const [control, active] of [[penButton, mode === "pen"], [eraserButton, mode === "eraser"]] as const) {
+      control.style.color = active ? "var(--brand-green, #16a06e)" : "";
+      control.style.borderColor = active ? "rgb(22 160 110 / 0.45)" : "";
+      control.style.background = active ? "rgb(22 160 110 / 0.1)" : "";
+    }
     undoButton.disabled = !editable || undoHistory.length === 0;
     clearButton.disabled = !editable || strokes.length === 0;
     colorInput.value = normalizeHandwritingColor(color);
+    for (const swatch of colorSwatches) {
+      const selected = swatch.getAttribute("data-color") === color;
+      swatch.setAttribute("aria-label", `${labels.color} ${swatch.getAttribute("data-color")}`);
+      swatch.setAttribute("aria-pressed", String(selected));
+      swatch.setAttribute("data-tooltip", swatch.getAttribute("data-color") ?? "");
+      swatch.dataset.active = String(selected);
+    }
     widthInput.value = String(width);
     status.hidden = !editable || !(limitReached || atCapacity());
     status.textContent = status.hidden ? "" : `Canvas limit reached (${strokes.length}/${MAX_HANDWRITING_STROKES} strokes; ${pointCount(strokes)}/${MAX_HANDWRITING_POINTS_TOTAL} points; ${MAX_HANDWRITING_POINTS_PER_STROKE} points/stroke). ${labels.undo} / ${labels.eraser} / ${labels.clear}`;
@@ -674,7 +763,10 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
   penButton.addEventListener("click", () => setMode("pen"));
   eraserButton.addEventListener("click", () => setMode("eraser"));
   colorInput.addEventListener("input", () => {
-    if (!destroyed && editor.isEditable) color = normalizeHandwritingColor(colorInput.value);
+    if (!destroyed && editor.isEditable) {
+      color = normalizeHandwritingColor(colorInput.value);
+      updateControls();
+    }
   });
   widthInput.addEventListener("input", () => {
     if (!destroyed && editor.isEditable) width = normalizeHandwritingWidth(widthInput.value);

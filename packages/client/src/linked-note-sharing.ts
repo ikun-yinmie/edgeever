@@ -2,6 +2,8 @@ export type LinkedMemoShareCandidate = {
   id: string;
   title: string | null;
   alreadyShared: boolean;
+  /** False when the candidate is only included by another public share. */
+  independent?: boolean;
 };
 
 export class LinkedMemoShareSelectionError extends Error {
@@ -22,18 +24,25 @@ export const createMemoShareSelection = async <T>({
   selectedMemoIds = [],
   loadCandidates,
   shareMemo,
+  shareMemoBatch,
 }: {
   memoId: string;
   selectedMemoIds?: readonly string[];
   loadCandidates: () => Promise<{ candidates: LinkedMemoShareCandidate[] }>;
   shareMemo: (id: string) => Promise<T>;
+  /** Public-link flow: create/promote the whole selection in one request. */
+  shareMemoBatch?: (sourceId: string, linkedMemoIds: readonly string[]) => Promise<T>;
 }): Promise<T | undefined> => {
   const selected = [...new Set(selectedMemoIds)];
   // Validate the entire selection before the first write. An empty selection
   // keeps the original single-note flow available even if lookup is offline.
   const candidates = selected.length ? (await loadCandidates()).candidates : [];
   const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
-  if (selected.some((id) => id === memoId || !byId.has(id))) {
+  if (selected.some((id) => {
+    if (id === memoId || !byId.has(id)) return true;
+    const candidate = byId.get(id)!;
+    return Boolean(shareMemoBatch && candidate.alreadyShared && candidate.independent !== false);
+  })) {
     throw new LinkedMemoShareSelectionError();
   }
 
@@ -46,6 +55,7 @@ export const createMemoShareSelection = async <T>({
       if (!isAlreadyShared(error)) throw error;
     }
   };
+  if (selected.length && shareMemoBatch) return shareMemoBatch(memoId, selected);
   const source = selected.length ? await share(memoId) : await shareMemo(memoId);
   for (const id of selected) await share(id);
   return source;

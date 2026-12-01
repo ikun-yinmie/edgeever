@@ -1016,6 +1016,10 @@ export const WorkspaceScreen = ({
           shareCreateAttempted.current = true;
           return client.createMemoShare(id);
         },
+        shareMemoBatch: (sourceId, linkedMemoIds) => {
+          shareCreateAttempted.current = true;
+          return client.createMemoShare(sourceId, linkedMemoIds);
+        },
       });
       if (!response) throw new Error("Share link was not created");
       return `${session.baseUrl.replace(/\/+$/, "")}/share/${encodeURIComponent(response.share.token)}`;

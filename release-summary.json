@@ -1,20 +1,23 @@
 {
-  "version": "1.113.0",
+  "version": "1.114.0",
   "changes": {
     "en-US": [
-      "Select directly linked notes to share alongside a note, with access revalidated before each share.",
-      "Create notes with an editable handwriting canvas, including pressure-sensitive strokes and adjustable canvas layouts.",
-      "Improve task-list keyboard editing and saved-template note creation across Web and Android."
+      "Share linked notes together and automatically revoke dependent links when their last source is unshared, while preserving independently shared notes.",
+      "Show a clear notice and explicitly configured public contact for unshared linked notes, with customizable copy and source-password protection.",
+      "Customize verification email templates, send SMTP test emails, and receive clearer configuration and delivery error guidance.",
+      "Add subtasks directly from task items, refine task-list keyboard editing, and use a compact handwriting toolbar with preset colors."
     ],
     "zh-CN": [
-      "分享笔记时可选择同时分享直接链接的笔记，并在创建每项分享前重新验证权限。",
-      "新增可编辑的手写画布笔记，支持压感笔迹与画布布局调整。",
-      "改进 Web 和 Android 上任务列表的键盘编辑与从已保存模板新建笔记体验。"
+      "支持一并分享内链笔记；取消最后一个来源分享时自动撤销附属分享，同时保留独立分享的笔记。",
+      "未分享的内链笔记会显示明确提示与单独配置的公开联系邮箱，支持自定义文案，并遵守来源分享的密码保护。",
+      "支持自定义验证码邮件模板和发送 SMTP 测试邮件，提供更清晰的配置与投递失败提示。",
+      "支持从任务项直接添加子任务，改进任务列表键盘编辑，并为手写画布提供紧凑工具栏与预设颜色。"
     ],
     "ja": [
-      "ノートを共有する際、直接リンクされたノートも選択でき、共有作成前にアクセス権を再確認します。",
-      "筆圧対応のストロークとレイアウト調整に対応した、編集可能な手書きキャンバスノートを作成できます。",
-      "Web と Android で、タスクリストのキーボード編集と保存済みテンプレートからのノート作成を改善しました。"
+      "リンク先ノートをまとめて共有し、最後の共有元を解除すると従属リンクも自動解除します。独立して共有したノートは維持されます。",
+      "未共有のリンク先ノートに案内と明示的に設定した公開連絡先を表示します。文面の変更に対応し、共有元のパスワード保護を維持します。",
+      "認証メールのテンプレート編集と SMTP テスト送信に対応し、設定や配信エラーの案内を改善しました。",
+      "タスクから直接サブタスクを追加でき、キーボード編集を改善しました。手書きツールバーをコンパクトにし、定番色を追加しました。"
     ]
   }
 }

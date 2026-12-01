@@ -1166,8 +1166,11 @@ struct MemoDetailView: View {
                         return
                     }
                 } else {
-                    let availableIds = Set(result.candidates.map(\.id))
-                    guard selectedIds.allSatisfy({ $0 != memo.id && availableIds.contains($0) }) else {
+                    let candidatesById = Dictionary(uniqueKeysWithValues: result.candidates.map { ($0.id, $0) })
+                    guard selectedIds.allSatisfy({ id in
+                        guard id != memo.id, let candidate = candidatesById[id] else { return false }
+                        return candidate.isSelectableForLinkedShare
+                    }) else {
                         throw APIError(
                             status: 409,
                             code: "linked_share_selection_changed",
@@ -1181,15 +1184,14 @@ struct MemoDetailView: View {
                 }
             }
 
-            // A failed response can still follow a committed write. Never claim
-            // that nothing was shared once any create request has been sent.
+            // The API validates the complete selection and creates the source plus
+            // all selected linked shares atomically. An empty array is the explicit
+            // source-only flow and also promotes a linked-only share to independent.
             writeAttempted = true
-            let share = try await env.session.client.createMemoShare(memoId: memo.id)
-            for id in selectedIds {
-                // Idempotent create also covers grants revoked since discovery;
-                // alreadyShared is only a display hint, not a write-time filter.
-                _ = try await env.session.client.createMemoShare(memoId: id)
-            }
+            let share = try await env.session.client.createMemoShare(
+                memoId: memo.id,
+                linkedMemoIds: selectedIds
+            )
             let base = env.session.session?.baseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
             guard let url = URL(string: "\(base)/share/\(share.token)") else { return }
             let title = memo.title?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1342,14 +1344,14 @@ private struct LinkedMemoSharePickerSheet: View {
                                 }
                             }
                         }
-                        .disabled(candidate.alreadyShared)
+                        .disabled(!candidate.isSelectableForLinkedShare)
                     }
                 } footer: {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(env.preferences.t(
-                            "仅列出你有权管理的直接内链笔记；默认不勾选。新建公开链接默认不设密码；每篇笔记的分享、密码和撤销均独立管理。所选笔记中的内链不会继续分享。",
-                            en: "Only direct linked notes you can manage are listed; none are selected by default. New public links start without a password; each note keeps its own share, password, and revoke controls. Links inside selected notes are not included.",
-                            ja: "管理できる直接リンク先のみ表示し、初期状態では選択されません。新しい公開リンクには初期状態でパスワードが設定されません。共有・パスワード・取り消しはノートごとに管理します。選択したノート内のリンク先は対象外です。"
+                            "仅包含勾选的直接内链笔记。新建公开链接默认不设密码。本笔记取消分享时，由本笔记连带开启且无其他来源的分享会一并取消；原本独立分享的笔记不受影响。",
+                            en: "Only selected directly linked notes are included. New public links start without a password. Revoking this note's share also revokes shares enabled through this note when they have no other sources. Notes that were already shared independently are unaffected.",
+                            ja: "選択した直接リンク先のノートのみが対象です。新しい公開リンクには初期状態でパスワードが設定されません。このノートの共有を取り消すと、このノートと一緒に有効になり、ほかに共有元がない共有も取り消されます。もともと独立して共有されていたノートには影響しません。"
                         ))
                         if truncated {
                             Text(env.preferences.t(

@@ -36,7 +36,7 @@ describe("shared memo resources", () => {
     expect(source.content[0].attrs.src).toBe("/api/v1/resources/res_image/blob");
   });
 
-  test("rewrites references to publicly shared notes without exposing private targets", () => {
+  test("routes shared and unshared note references through the source share", () => {
     const source = {
       type: "doc",
       content: [{
@@ -50,7 +50,25 @@ describe("shared memo resources", () => {
 
     const rewritten = rewriteMemoResourcesForShare(source, "source_token", { memo_public: "target_token" });
 
-    expect(rewritten.content[0].content[0].marks[0].attrs.href).toBe("/share/target_token");
-    expect(rewritten.content[0].content[1].marks[0].attrs.href).toBe("#memo=memo_private");
+    expect(rewritten.content[0].content[0].marks[0].attrs.href).toBe("/share/source_token/linked/memo_public");
+    expect(rewritten.content[0].content[1].marks[0].attrs.href).toBe("/share/source_token/linked/memo_private");
+    expect(source.content[0].content[1].marks[0].attrs.href).toBe("#memo=memo_private");
+  });
+
+  test("encodes the source and target and handles absolute note links", () => {
+    const source = {
+      type: "doc",
+      content: [{
+        type: "paragraph",
+        content: [{
+          type: "text", text: "Note",
+          marks: [{ type: "link", attrs: { href: "https://notes.example.com/#memo=memo%2Fone%3Ftwo" } }],
+        }],
+      }],
+    };
+    const rewritten = rewriteMemoResourcesForShare(source, "source/token");
+    expect(rewritten.content[0].content[0].marks[0].attrs.href).toBe(
+      "/share/source%2Ftoken/linked/memo%2Fone%3Ftwo",
+    );
   });
 });

@@ -305,6 +305,7 @@ const canvasFixture = ({ initial = [], editable = true, options = {}, layout = "
     doc, editor, schema, view, toolbar, surface, svg, status, pageHint, resizeRow, resizeHandle, transactions, listeners, plugin, windowCanvas, pageCanvas,
     pen, eraser, colorLabel, widthLabel, undo, clear,
     color: colorLabel.childNodes[1],
+    colorSwatches: colorLabel.childNodes.slice(2),
     width: widthLabel.childNodes[1],
     strokes: () => JSON.parse(state.doc.nodeAt(0).attrs.strokesJson),
     attrs: () => state.doc.nodeAt(0).attrs,
@@ -405,6 +406,36 @@ describe("handwriting NodeView", () => {
     expect(f.toolbar.getAttribute("aria-label")).toBe(HANDWRITING_CANVAS_LABEL);
     drawDot(f);
     expect(f.strokes()).toHaveLength(1);
+  });
+
+  test("renders compact icon actions, a common color palette, and a custom color picker", () => {
+    const f = canvasFixture();
+    for (const control of [f.pen, f.eraser, f.undo, f.clear]) {
+      expect(control.firstChild?.localName).toBe("svg");
+      expect(control.getAttribute("data-tooltip")).toBeTruthy();
+      expect(control.getAttribute("title")).toBeNull();
+    }
+    expect(f.pen.style.cssText).toContain("width:34px");
+    expect(f.pen.style.color).toContain("brand-green");
+    expect(f.eraser.style.color).toBe("");
+    expect(f.windowCanvas.style.cssText).not.toContain("width:34px");
+    expect(f.colorLabel.getAttribute("role")).toBe("group");
+    expect(f.colorSwatches).toHaveLength(10);
+    expect(f.colorSwatches.every((swatch) => swatch.localName === "button")).toBe(true);
+    expect(f.colorSwatches.every((swatch) => !swatch.style.cssText.includes("border:") && !swatch.style.cssText.includes("box-shadow"))).toBe(true);
+    expect(f.colorSwatches.every((swatch) => /^#[\da-f]{6}$/i.test(swatch.getAttribute("data-color") ?? ""))).toBe(true);
+    expect(f.color.type).toBe("color");
+    expect(f.color.getAttribute("data-custom-color")).toBe("true");
+    const selectedColor = f.colorSwatches.find((swatch) => swatch.getAttribute("data-color") === "#ef4444");
+    expect(selectedColor).toBeTruthy();
+    selectedColor.click();
+    expect(f.color.value).toBe("#ef4444");
+    expect(selectedColor.getAttribute("aria-pressed")).toBe("true");
+    drawDot(f, { x: 240, y: 120 });
+    expect(f.strokes()[0]).toMatchObject({ color: "#ef4444" });
+    f.color.value = "#AABBCC";
+    fire(f.color, "input");
+    expect(f.colorSwatches.every((swatch) => swatch.getAttribute("aria-pressed") !== "true")).toBe(true);
   });
 
   test("read-only canvases hide the flex toolbar, allow touch scrolling, and ignore drawing", () => {

@@ -76,7 +76,7 @@ export const LinkedMemoSharePicker = ({
           <label className="flex items-center gap-2 py-1 text-sm text-slate-700" key={candidate.id}>
             <Checkbox
               checked={selectedMemoIds.includes(candidate.id)}
-              disabled={disabled || candidate.alreadyShared}
+              disabled={disabled || (candidate.alreadyShared && candidate.independent !== false)}
               onCheckedChange={(checked) => setChecked(candidate.id, checked === true)}
             />
             <span className="min-w-0 flex-1 truncate">{candidate.title || t("common.untitledMemo")}</span>

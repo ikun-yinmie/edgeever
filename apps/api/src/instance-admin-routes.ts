@@ -6,6 +6,7 @@ import {
   RegisterSchema,
 } from "@edgeever/shared";
 import { zValidator } from "@hono/zod-validator";
+import { z } from "zod";
 import type { Hono } from "hono";
 import { audit, auditStatement } from "./audit";
 import type { AppContext, AppEnv, AuthContext } from "./api-context";
@@ -34,7 +35,7 @@ import {
 } from "./instance-settings-service";
 import { requireInstanceAdmin } from "./request-auth";
 import { hitRateLimit } from "./rate-limit";
-import { sendRegistrationCodeEmail } from "./smtp-client";
+import { getSmtpErrorDetails, sendRegistrationCodeEmail, sendSmtpTestEmail } from "./smtp-client";
 import { sha256 } from "./hash-utils";
 import { createDefaultNotebookRows, createWorkspaceDefaultSeedStatements } from "./workspace-provisioning";
 import type { DatabaseAdapter, PreparedStatementAdapter } from "./storage-contract";
@@ -50,6 +51,7 @@ const ABUSE_REGISTER_DAILY_LIMIT = 30;
 const ABUSE_FAILURE_HOURLY_LIMIT = 20;
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const SmtpTestRequestSchema = z.object({ to: z.string().trim().toLowerCase().email().max(200) });
 
 const generateVerificationCode = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, "0");
 
@@ -88,6 +90,7 @@ const getRequestIp = (context: AppContext): string | null => {
 type RegistrationRouteDependencies = {
   authenticateRequest: (context: AppContext, touch: boolean) => Promise<AuthContext | null>;
   sendRegistrationCodeEmail?: typeof sendRegistrationCodeEmail;
+  sendSmtpTestEmail?: typeof sendSmtpTestEmail;
 };
 
 type InviteRow = {
@@ -347,12 +350,13 @@ export const registerInstanceAdminRoutes = (
       const expiresAt = new Date(now + ttlMs).toISOString();
       const nowIso = isoNow();
 
+      const verificationId = createId("evc");
       await database.batch([
         database.prepare(`DELETE FROM email_verifications WHERE email = ?`).bind(email),
         database.prepare(
           `INSERT INTO email_verifications (id, email, code_hash, attempts, expires_at, created_at, ip, device_id)
            VALUES (?, ?, ?, 0, ?, ?, ?, ?)`,
-        ).bind(createId("evc"), email, codeHash, expiresAt, nowIso, ip, deviceId ?? null),
+        ).bind(verificationId, email, codeHash, expiresAt, nowIso, ip, deviceId ?? null),
       ]);
 
       try {
@@ -364,7 +368,11 @@ export const registerInstanceAdminRoutes = (
           ttlMs / 1000,
         );
       } catch (error) {
-        console.error("[registration] failed to send verification code", error);
+        console.error("[registration] verification email failed", { verificationId, ...getSmtpErrorDetails(error) });
+        // A failed or ambiguous send must not leave a usable code or consume the
+        // per-email pending/cooldown budget. Delete only this request's row so
+        // a concurrent newer request is never invalidated.
+        await database.prepare(`DELETE FROM email_verifications WHERE id = ?`).bind(verificationId).run();
         return apiError(context, "email_delivery_failed", "Failed to send the verification email. Please try again later.", 502);
       }
 
@@ -564,6 +572,8 @@ export const registerInstanceAdminRoutes = (
     "smtpFromAddress",
     "smtpFromName",
     "smtpPassword",
+    "verificationEmailSubject",
+    "verificationEmailText",
     "feedbackEnabled",
     "feedbackRecipientEmail",
     "contactEmail",
@@ -574,6 +584,43 @@ export const registerInstanceAdminRoutes = (
     if (denied) return denied;
     const settings = await getInstanceSettingsRow(context.env.storage.db);
     return context.json({ settings: mapInstanceSettingsRow(settings) });
+  });
+
+  app.post("/api/v1/admin/smtp/test", zValidator("json", SmtpTestRequestSchema), async (context) => {
+    const denied = await requireInstanceAdminRequest(context);
+    if (denied) return denied;
+    if (context.get("auth")!.role !== "owner") {
+      return forbidden(context, "Only the site owner can send a test email.");
+    }
+
+    const { to } = context.req.valid("json");
+    const settings = await getInstanceSettingsRow(context.env.storage.db);
+    if ([110, 143, 993, 995].includes(settings.smtp_port ?? 587)) {
+      return apiError(context, "smtp_port_not_supported", "This is an IMAP/POP3 mailbox port, not an SMTP submission port. Use your provider's SMTP port (commonly 465 or 587).", 400);
+    }
+    const smtp = await getSmtpConfig(context.env, settings);
+    if (!smtp) {
+      return apiError(context, "smtp_not_configured", "Save a valid SMTP host, port, sender address, and credentials before sending a test email.", 400);
+    }
+    const recipientKey = await sha256(to.toLowerCase());
+    if (!hitRateLimit(`smtp-test:${context.get("auth")!.actorId}:${recipientKey}`, 3, 60 * 60 * 1000)) {
+      return tooManyRequests(context, "A test email to this address was sent too recently. Try again later.");
+    }
+    try {
+      await (dependencies.sendSmtpTestEmail ?? sendSmtpTestEmail)(
+        smtp,
+        to,
+        context.req.header("accept-language") ?? null,
+        Math.min(3600, Math.max(30, settings.code_ttl_seconds)),
+      );
+      return context.json({ ok: true, accepted: true });
+    } catch (error) {
+      const details = getSmtpErrorDetails(error);
+      return apiError(context, "smtp_test_failed", details.message, 502, {
+        phase: details.phase,
+        code: details.code,
+      });
+    }
   });
 
   // Read-only editor shortcut defaults for signed-in users (no sensitive fields).
@@ -712,10 +759,13 @@ export const registerInstanceAdminRoutes = (
       if (input.smtpUsername !== undefined) setColumn("smtp_username", input.smtpUsername, "smtpUsername");
       if (input.smtpFromAddress !== undefined) setColumn("smtp_from_address", input.smtpFromAddress, "smtpFromAddress");
       if (input.smtpFromName !== undefined) setColumn("smtp_from_name", input.smtpFromName, "smtpFromName");
+      if (input.verificationEmailSubject !== undefined) setColumn("verification_email_subject", input.verificationEmailSubject, "verificationEmailSubject");
+      if (input.verificationEmailText !== undefined) setColumn("verification_email_text", input.verificationEmailText, "verificationEmailText");
       if (input.feedbackEnabled !== undefined) setColumn("feedback_enabled", input.feedbackEnabled ? 1 : 0, "feedbackEnabled");
       if (input.feedbackRecipientEmail !== undefined) setColumn("feedback_recipient_email", input.feedbackRecipientEmail, "feedbackRecipientEmail");
       if (input.contactEmail !== undefined) setColumn("contact_email", input.contactEmail, "contactEmail");
       if (input.shareMissingMessage !== undefined) setColumn("share_missing_message", input.shareMissingMessage, "shareMissingMessage");
+      if (input.shareLinkedMissingMessage !== undefined) setColumn("share_linked_missing_message", input.shareLinkedMissingMessage, "shareLinkedMissingMessage");
       if (input.desktopSessionTtlDays !== undefined) setColumn("desktop_session_ttl_days", input.desktopSessionTtlDays, "desktopSessionTtlDays");
       if (input.siteName !== undefined) setColumn("site_name", input.siteName, "siteName");
       if (input.siteDescription !== undefined) setColumn("site_description", input.siteDescription, "siteDescription");

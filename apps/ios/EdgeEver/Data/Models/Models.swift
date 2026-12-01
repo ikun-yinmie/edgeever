@@ -322,12 +322,22 @@ struct MemoShare: Codable, Equatable, Sendable {
     var createdAt: String
     var updatedAt: String
     var passwordProtected: Bool?
+    var independent: Bool?
+}
+
+struct MemoShareCreateInput: Encodable, Sendable {
+    var linkedMemoIds: [String]
 }
 
 struct LinkedMemoShareCandidate: Codable, Equatable, Sendable, Identifiable {
     var id: String
     var title: String?
     var alreadyShared: Bool
+    var independent: Bool?
+
+    var isSelectableForLinkedShare: Bool {
+        !alreadyShared || independent == false
+    }
 }
 
 struct LinkedMemoShareCandidatesResponse: Codable, Sendable {

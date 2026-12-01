@@ -35,6 +35,9 @@ const WorkspaceApp = lazy(() => import("@/components/WorkspaceApp").then((module
 const PublicSharePage = lazyWithChunkRetry("PublicSharePage", () =>
   import("@/components/PublicSharePage").then((module) => ({ default: module.PublicSharePage }))
 );
+const PublicLinkedSharePage = lazyWithChunkRetry("PublicLinkedSharePage", () =>
+  import("@/components/PublicSharePage").then((module) => ({ default: module.PublicLinkedSharePage }))
+);
 const AdminConsolePane = lazy(() => import("@/components/AdminConsolePane").then((module) => ({ default: module.AdminConsolePane })));
 
 const AuthLoadingScreen = ({ title, detail }: { title?: string; detail?: string }) => {
@@ -388,6 +391,7 @@ export const App = () => {
       <PwaInstallProvider>
         <Routes>
           <Route path="/share/:token" element={<Suspense fallback={<AuthLoadingScreen />}><PublicSharePage /></Suspense>} />
+          <Route path="/share/:token/linked/:memoId" element={<Suspense fallback={<AuthLoadingScreen />}><PublicLinkedSharePage /></Suspense>} />
           <Route path={EVERNOTE_MIGRATION_PATH} element={<EvernoteMigrationRoute />} />
           <Route path="/" element={<AuthenticatedWorkspace />} />
           <Route path={ADMIN_CONSOLE_PATH} element={<AdminConsoleRoute />} />

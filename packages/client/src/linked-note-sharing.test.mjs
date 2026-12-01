@@ -60,6 +60,40 @@ describe("explicit linked-note share selection", () => {
     expect(writes).toEqual([]);
   });
 
+  test("creates selected public shares through one batch callback", async () => {
+    const { options, writes, loads } = setup();
+    const result = await createMemoShareSelection({
+      ...options,
+      selectedMemoIds: ["a", "included", "a"],
+      loadCandidates: async () => {
+        loads.push(true);
+        return { candidates: [
+          ...candidates,
+          { id: "included", title: "Included elsewhere", alreadyShared: true, independent: false },
+        ] };
+      },
+      shareMemo: async (id) => { writes.push(`single:${id}`); return { id }; },
+      shareMemoBatch: async (sourceId, linkedMemoIds) => {
+        writes.push({ sourceId, linkedMemoIds: [...linkedMemoIds] });
+        return { id: sourceId };
+      },
+    });
+    expect(result).toEqual({ id: "source" });
+    expect(writes).toEqual([{ sourceId: "source", linkedMemoIds: ["a", "included"] }]);
+    expect(loads).toEqual([true]);
+  });
+
+  test("rejects newly independent public candidates before invoking the batch callback", async () => {
+    const { options, writes } = setup();
+    await expect(createMemoShareSelection({
+      ...options,
+      selectedMemoIds: ["a"],
+      loadCandidates: async () => ({ candidates: [{ ...candidates[0], alreadyShared: true, independent: true }] }),
+      shareMemoBatch: async (...args) => { writes.push(args); },
+    })).rejects.toBeInstanceOf(LinkedMemoShareSelectionError);
+    expect(writes).toEqual([]);
+  });
+
   test("revalidates active grants and uses idempotent create calls", async () => {
     const { options, writes } = setup();
     await createMemoShareSelection({

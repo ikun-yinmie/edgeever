@@ -22,6 +22,66 @@ const CRLF = "\r\n";
 const DELIVERY_TIMEOUT_MS = 30_000;
 const encoder = new TextEncoder();
 
+type SmtpPhase = "configuration" | "connect" | "greeting" | "ehlo" | "tls" | "authentication" | "sender" | "recipient" | "data";
+
+class SmtpDeliveryError extends Error {
+  constructor(readonly phase: SmtpPhase, readonly code: string, cause: unknown) {
+    super(cause && typeof cause === "object" && "message" in cause ? String(cause.message) : "SMTP delivery failed", { cause });
+    this.name = "SmtpDeliveryError";
+  }
+}
+
+const phaseMessages: Record<SmtpPhase, string> = {
+  configuration: "Check the saved SMTP host, port, sender and credentials.",
+  connect: "Could not connect to the SMTP server. Check its address, port and network access.",
+  greeting: "The server did not provide a valid SMTP greeting. Check that this is an outgoing mail service.",
+  ehlo: "The SMTP server rejected the connection greeting.",
+  tls: "The encrypted SMTP connection failed. Check the TLS mode and server certificate.",
+  authentication: "SMTP authentication failed. Check the username and mail authorization password.",
+  sender: "The SMTP server rejected the configured sender address.",
+  recipient: "The SMTP server rejected the test recipient address.",
+  data: "The SMTP server did not accept the message for delivery.",
+};
+
+/** Only these bounded diagnostics may be returned to an administrator. */
+export const getSmtpErrorDetails = (error: unknown) => {
+  const phase = error instanceof SmtpDeliveryError ? error.phase : "connect";
+  const code = error instanceof SmtpDeliveryError ? error.code : "smtp_delivery_failed";
+  const message = code === "smtp_receiving_port"
+    ? "This port is for receiving email (IMAP/POP3). Use the provider's SMTP port, usually 465 with TLS or 587 with STARTTLS."
+    : code === "smtp_protocol_mismatch"
+      ? "The server returned an IMAP/POP3 greeting instead of SMTP. Check the outgoing mail host and port."
+      : code === "smtp_timeout" ? `SMTP delivery timed out. ${phaseMessages[phase]}` : phaseMessages[phase];
+  return { code, phase, message };
+};
+
+export const renderVerificationEmail = (
+  config: SmtpConfig, code: string, locale: string | null, ttlSeconds = 600, purpose: "registration" | "account" = "registration",
+): TextEmail => {
+  const isZh = !locale || locale.startsWith("zh");
+  const siteName = config.siteName?.trim() || "EdgeEver";
+  const lifetime = isZh
+    ? ttlSeconds % 60 === 0 ? `${ttlSeconds / 60} 分钟` : `${ttlSeconds} 秒`
+    : ttlSeconds % 60 === 0 ? `${ttlSeconds / 60} minutes` : `${ttlSeconds} seconds`;
+  const defaultSubject = purpose === "account"
+    ? isZh ? `${siteName} 邮箱绑定验证码：${code}` : `${siteName} account email verification: ${code}`
+    : isZh ? `${siteName} 注册验证码：${code}` : `${siteName} registration code: ${code}`;
+  const defaultText = purpose === "account"
+    ? isZh
+      ? `你正在绑定或验证 ${siteName} 账号邮箱。\n\n验证码：${code}\n\n${ttlSeconds} 秒内有效。请勿向他人提供验证码。如果不是你本人的操作，请忽略这封邮件。`
+      : `You are binding or verifying an ${siteName} account email.\n\nVerification code: ${code}\n\nThe code expires in ${ttlSeconds} seconds. Do not share this code. If this was not you, ignore this email.`
+    : isZh
+      ? `你正在注册 ${siteName}。\n\n验证码：${code}\n\n${lifetime}内有效。如果不是你本人的操作，请忽略这封邮件。`
+      : `Someone is registering an ${siteName} account with this email.\n\nVerification code: ${code}\n\nThe code expires in ${lifetime}. If this was not you, ignore this email.`;
+  const values = { code, expiresMinutes: String(ttlSeconds / 60), siteName };
+  const render = (template: string) => template.replace(/\{(code|expiresMinutes|siteName)\}/g, (_, name: keyof typeof values) => values[name]);
+  return {
+    subject: config.verificationEmailSubject?.trim() ? render(config.verificationEmailSubject) : defaultSubject,
+    text: config.verificationEmailText?.trim() ? render(config.verificationEmailText) : defaultText,
+  };
+};
+
+
 // Cleanup must neither hang delivery nor overturn the final DATA acknowledgement.
 const safely = (action: () => unknown) => {
   try {
@@ -63,7 +123,7 @@ class SmtpSession {
   private closed = false;
   private abort = () => this.close();
 
-  constructor(private connection: SmtpConnection, private signal: AbortSignal) {
+  constructor(private connection: SmtpConnection, private signal: AbortSignal, private setPhase: (phase: SmtpPhase) => void) {
     this.reader = connection.readable.getReader();
     this.writer = connection.writable.getWriter();
     signal.addEventListener("abort", this.abort, { once: true });
@@ -71,9 +131,11 @@ class SmtpSession {
   }
 
   async initialize(config: SmtpConfig) {
+    this.setPhase("greeting");
     expectCode(await this.readReply(), [220], "greeting");
     await this.ehlo();
     if (!config.secure) {
+      this.setPhase("tls");
       if (!this.extensions.has("STARTTLS")) {
         throw new Error("SMTP server does not advertise STARTTLS support");
       }
@@ -97,6 +159,7 @@ class SmtpSession {
       this.decoder = new TextDecoder();
       await this.ehlo();
     }
+    this.setPhase("authentication");
     const hasUsername = config.username !== null && config.username !== "";
     const hasPassword = config.password !== null && config.password !== "";
     if (hasUsername !== hasPassword) throw new Error("SMTP username and password must both be configured");
@@ -104,6 +167,7 @@ class SmtpSession {
   }
 
   private async ehlo() {
+    this.setPhase("ehlo");
     const reply = await this.command("EHLO edgeever", [250]);
     this.extensions.clear();
     for (const line of reply.split(CRLF)) {
@@ -164,6 +228,9 @@ class SmtpSession {
       }
       const line = this.buffer.slice(0, end);
       this.buffer = this.buffer.slice(end + CRLF.length);
+      if (/^(?:\* (?:OK|PREAUTH)|\+OK)\b/i.test(line)) {
+        throw new SmtpDeliveryError("greeting", "smtp_protocol_mismatch", new Error("IMAP/POP3 service returned a greeting instead of SMTP"));
+      }
       const match = /^(\d{3})([ -])/.exec(line);
       if (!match || (code && match[1] !== code)) throw new Error("Malformed SMTP reply");
       code = match[1];
@@ -410,8 +477,12 @@ const buildMessage = (config: SmtpConfig, to: string, email: TextEmail) => {
 /** Optional transport/deadline injection is for deterministic offline tests. */
 export const createSmtpMailer = (options: { connect?: SocketFactory; timeoutMs?: number } = {}) => {
   const sendTextEmail = async (config: SmtpConfig, to: string, email: TextEmail): Promise<void> => {
+    if ([993, 995, 143, 110].includes(config.port)) {
+      throw new SmtpDeliveryError("configuration", "smtp_receiving_port", new Error("IMAP/POP3 receiving port cannot send SMTP email"));
+    }
     const message = buildMessage(config, to, email);
     const controller = new AbortController();
+    let phase: SmtpPhase = "connect";
     const timeout = Math.min(DELIVERY_TIMEOUT_MS, Math.max(1, options.timeoutMs ?? DELIVERY_TIMEOUT_MS));
     const timer = setTimeout(() => controller.abort(new Error("SMTP delivery timed out")), timeout);
     let session: SmtpSession | undefined;
@@ -425,18 +496,26 @@ export const createSmtpMailer = (options: { connect?: SocketFactory; timeoutMs?:
       });
       const connection = await abortable(connecting, controller.signal);
       try {
-        session = new SmtpSession(connection, controller.signal);
+        session = new SmtpSession(connection, controller.signal, (value) => { phase = value; });
       } catch (error) {
         safely(() => connection.close());
         throw error;
       }
       await session.initialize(config);
+      phase = "sender";
       await session.command(`MAIL FROM:<${config.fromAddress}>`, [250]);
+      phase = "recipient";
       await session.command(`RCPT TO:<${to}>`, [250, 251]);
+      phase = "data";
       await session.command("DATA", [354]);
       await session.command(message, [250], "DATA acceptance");
       // 250 after the DATA terminator is the commit point. Do not send QUIT:
       // its failure or a peer that never answers cannot undo accepted mail.
+    } catch (error) {
+      if (error instanceof SmtpDeliveryError) throw error;
+      const nativeCode = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+      if (/CERT|TLS|SSL/.test(nativeCode)) phase = "tls";
+      throw new SmtpDeliveryError(phase, controller.signal.aborted ? "smtp_timeout" : `smtp_${phase}_failed`, error);
     } finally {
       clearTimeout(timer);
       session?.close();
@@ -445,23 +524,17 @@ export const createSmtpMailer = (options: { connect?: SocketFactory; timeoutMs?:
 
   return {
     sendRegistrationCodeEmail: async (config: SmtpConfig, to: string, code: string, locale: string | null, ttlSeconds = 600): Promise<void> => {
-      const isZh = !locale || locale.startsWith("zh");
-      const lifetime = isZh
-        ? ttlSeconds % 60 === 0 ? `${ttlSeconds / 60} 分钟` : `${ttlSeconds} 秒`
-        : ttlSeconds % 60 === 0 ? `${ttlSeconds / 60} minutes` : `${ttlSeconds} seconds`;
-      const subject = isZh ? `EdgeEver 注册验证码：${code}` : `EdgeEver registration code: ${code}`;
-      const text = isZh
-        ? `你正在注册 EdgeEver。\n\n验证码：${code}\n\n${lifetime}内有效。如果不是你本人的操作，请忽略这封邮件。`
-        : `Someone is registering an EdgeEver account with this email.\n\nVerification code: ${code}\n\nThe code expires in ${lifetime}. If this was not you, ignore this email.`;
-      await sendTextEmail(config, to, { subject, text });
+      await sendTextEmail(config, to, renderVerificationEmail(config, code, locale, ttlSeconds));
     },
     sendAccountEmailCodeEmail: async (config: SmtpConfig, to: string, code: string, locale: string | null, ttlSeconds: number): Promise<void> => {
-      const isZh = !locale || locale.startsWith("zh");
-      const subject = isZh ? `EdgeEver 邮箱绑定验证码：${code}` : `EdgeEver account email verification: ${code}`;
-      const text = isZh
-        ? `你正在绑定或验证 EdgeEver 账号邮箱。\n\n验证码：${code}\n\n${ttlSeconds} 秒内有效。请勿向他人提供验证码。如果不是你本人的操作，请忽略这封邮件。`
-        : `You are binding or verifying an EdgeEver account email.\n\nVerification code: ${code}\n\nThe code expires in ${ttlSeconds} seconds. Do not share this code. If this was not you, ignore this email.`;
-      await sendTextEmail(config, to, { subject, text });
+      await sendTextEmail(config, to, renderVerificationEmail(config, code, locale, ttlSeconds, "account"));
+    },
+    sendSmtpTestEmail: async (config: SmtpConfig, to: string, locale: string | null, ttlSeconds = 600): Promise<void> => {
+      const email = renderVerificationEmail(config, "123456", locale, ttlSeconds);
+      const notice = !locale || locale.startsWith("zh")
+        ? "这是一封 SMTP 测试邮件。以下验证码仅用于预览，不能用于注册或绑定邮箱。"
+        : "This is an SMTP test email. The sample code below cannot be used to register or verify an account.";
+      await sendTextEmail(config, to, { subject: `[SMTP TEST] ${email.subject}`, text: `${notice}\n\n${email.text}` });
     },
     sendFeedbackEmail: async (config: SmtpConfig, to: string, feedback: Feedback): Promise<void> => {
       const text = [
@@ -483,4 +556,4 @@ export const createSmtpMailer = (options: { connect?: SocketFactory; timeoutMs?:
   };
 };
 
-export const { sendRegistrationCodeEmail, sendAccountEmailCodeEmail, sendFeedbackEmail } = createSmtpMailer();
+export const { sendRegistrationCodeEmail, sendAccountEmailCodeEmail, sendSmtpTestEmail, sendFeedbackEmail } = createSmtpMailer();

@@ -340,7 +340,7 @@ export const InstanceAdminSettingsUpdateSchema = z
       .nullable()
       .optional(),
     smtpHost: z.string().trim().max(253).nullable().optional(),
-    smtpPort: z.number().int().min(1).max(65535).nullable().optional(),
+    smtpPort: z.number().int().min(1).max(65535).refine((value) => ![110, 143, 993, 995].includes(value), "Use an SMTP port, not an IMAP/POP3 mailbox port.").nullable().optional(),
     smtpSecure: z.boolean().optional(),
     smtpUsername: z.string().trim().max(200).nullable().optional(),
     smtpPassword: z.string().max(512).nullable().optional(),
@@ -353,10 +353,13 @@ export const InstanceAdminSettingsUpdateSchema = z
       .nullable()
       .optional(),
     smtpFromName: z.string().trim().max(80).nullable().optional(),
+    verificationEmailSubject: z.string().trim().max(200).refine((value) => !/[\r\n]/.test(value), "Email subject cannot contain line breaks.").refine((value) => !value.includes("{code}"), "Email subject cannot contain the code placeholder.").nullable().optional(),
+    verificationEmailText: z.string().trim().max(10000).refine((value) => !value || value.includes("{code}"), "Email body must include {code}.").nullable().optional(),
     feedbackEnabled: z.boolean().optional(),
     feedbackRecipientEmail: z.string().trim().toLowerCase().email().max(200).nullable().optional(),
     contactEmail: z.string().trim().toLowerCase().email().max(200).nullable().optional(),
     shareMissingMessage: z.string().trim().max(500).nullable().optional(),
+    shareLinkedMissingMessage: z.string().trim().max(500).nullable().optional(),
     editorShortcuts: z
       .record(
         z.string().regex(/^[a-z0-9-]+$/),

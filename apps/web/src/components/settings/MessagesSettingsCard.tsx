@@ -55,12 +55,26 @@ export const MessagesSettingsCard = () => {
         </Field>
         <p className="text-xs text-slate-500">{t("adminConsole.shareMissingMessageHint")}</p>
 
+        <Field label={t("adminConsole.shareLinkedMissingMessage")}>
+          <textarea
+            className="min-h-[96px] w-full rounded-lg border border-slate-200 bg-transparent px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20"
+            maxLength={500}
+            onChange={(event) => update({ shareLinkedMissingMessage: event.target.value || null })}
+            placeholder={t("adminConsole.shareLinkedMissingMessagePlaceholder")}
+            value={draft.shareLinkedMissingMessage ?? ""}
+          />
+        </Field>
+        <p className="text-xs text-slate-500">{t("adminConsole.shareLinkedMissingMessageHint")}</p>
+
         {saveError ? <p className="text-sm text-rose-600">{saveError}</p> : null}
 
         <AdminSettingsSaveFooter
           isSaving={isSaving}
           savedAt={savedAt}
-          onSave={() => save({ shareMissingMessage: draft.shareMissingMessage })}
+          onSave={() => save({
+            shareMissingMessage: draft.shareMissingMessage,
+            shareLinkedMissingMessage: draft.shareLinkedMissingMessage,
+          })}
         />
       </CardContent>
     </Card>

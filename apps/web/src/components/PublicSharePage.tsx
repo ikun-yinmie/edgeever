@@ -3,10 +3,10 @@ import { Node, mergeAttributes } from "@tiptap/core";
 import Image from "@tiptap/extension-image";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Clock3, FileText, LoaderCircle, LockKeyhole, UserRound } from "lucide-react";
+import { Clock3, FileText, LoaderCircle, LockKeyhole, Mail, UserRound } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { useParams } from "react-router";
+import { Link, Navigate, useParams } from "react-router";
 import { ApiRequestError, api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,6 +16,7 @@ import { EdgeEverCodeBlock, codeBlockLowlight } from "@/lib/code-block";
 import { withEnvironmentTitlePrefix } from "@/lib/environment-title";
 import { getSiteDisplayName, refreshSiteBranding, useSiteBranding } from "@/lib/site-branding";
 import { resolvePublicShareBody } from "@/lib/public-share-body";
+import { formatPublicLinkedShareMessage } from "@/lib/public-linked-share-message";
 import {
   parseImageWidth,
   getImageReferrerPolicy,
@@ -237,6 +238,101 @@ const PublicSharePasswordForm = ({
   );
 };
 
+const PublicShareUnavailable = ({ error }: { error: unknown }) => {
+  const { t } = useTranslation();
+  const customMessage = error instanceof ApiRequestError && error.code === "not_found"
+    ? error.message.trim()
+    : "";
+  return (
+    <main className="flex min-h-[100dvh] items-center justify-center bg-slate-50 px-5">
+      <section className="max-w-md rounded-2xl border border-slate-200 bg-card p-8 text-center shadow-sm">
+        <FileText className="mx-auto h-9 w-9 text-slate-400" />
+        <h1 className="mt-4 text-xl font-semibold text-slate-900">{t("sharing.publicUnavailable")}</h1>
+        <p className="mt-2 text-sm leading-6 text-slate-500">{customMessage || t("sharing.publicUnavailableHint")}</p>
+      </section>
+    </main>
+  );
+};
+
+export const PublicLinkedSharePage = () => {
+  const { t, i18n } = useTranslation();
+  const { token = "", memoId = "" } = useParams();
+  const branding = useSiteBranding();
+  const siteName = getSiteDisplayName(branding);
+  const linkedShareQuery = useQuery({
+    queryKey: ["public-linked-share", token, memoId],
+    queryFn: () => api.getPublicLinkedMemoShare(token, memoId),
+    enabled: Boolean(token && memoId),
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: "always",
+  });
+  const linkedShare = linkedShareQuery.data?.linkedShare;
+  const passwordRequired = isSharePasswordError(linkedShareQuery.error, "share_password_required");
+
+  useEffect(() => {
+    void refreshSiteBranding();
+  }, []);
+
+  useEffect(() => {
+    const previousTitle = document.title;
+    const robots = document.createElement("meta");
+    robots.name = "robots";
+    robots.content = "noindex,nofollow,noarchive";
+    document.head.appendChild(robots);
+    const pageTitle = t(passwordRequired ? "sharing.passwordRequiredTitle" : "sharing.linkedUnavailableTitle");
+    const isZh = (i18n.resolvedLanguage || i18n.language || "").startsWith("zh");
+    document.title = withEnvironmentTitlePrefix(isZh ? `${pageTitle}（${siteName}）` : `${pageTitle} (${siteName})`, {
+      development: import.meta.env.DEV,
+      profile: __EDGEEVER_DEVELOPMENT_PROFILE__,
+    });
+    return () => {
+      document.title = previousTitle;
+      robots.remove();
+    };
+  }, [i18n.language, i18n.resolvedLanguage, passwordRequired, siteName, t]);
+
+  if (linkedShareQuery.isLoading) {
+    return <LoadingSurface className="min-h-[100dvh]" variant="startup" label={t("sharing.publicLoading")} detail={t("sharing.publicLoading")} />;
+  }
+  if (passwordRequired) {
+    return <PublicSharePasswordForm token={token} onUnlocked={() => linkedShareQuery.refetch()} />;
+  }
+  if (linkedShareQuery.isError || !linkedShare) return <PublicShareUnavailable error={linkedShareQuery.error} />;
+  if (linkedShare.token !== null) return <Navigate to={`/share/${encodeURIComponent(linkedShare.token)}`} replace />;
+
+  const memoTitle = linkedShare.memoTitle?.trim() || t("common.untitledMemo");
+  const authorName = linkedShare.authorName?.trim() || t("sharing.linkedAuthorFallback");
+  const message = formatPublicLinkedShareMessage(
+    linkedShare.messageTemplate,
+    { memoTitle, authorName },
+    t("sharing.linkedUnavailableHint", { memoTitle, authorName }),
+  );
+  const authorEmail = linkedShare.authorEmail?.trim();
+  return (
+    <main className="flex min-h-[100dvh] items-center justify-center bg-slate-50 px-5 py-8">
+      <section className="w-full max-w-md rounded-2xl border border-slate-200 bg-card p-8 text-center shadow-sm">
+        <FileText className="mx-auto h-9 w-9 text-slate-400" />
+        <h1 className="mt-4 text-xl font-semibold text-slate-900">{t("sharing.linkedUnavailableTitle")}</h1>
+        <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-7 text-slate-600">{message}</p>
+        {authorEmail ? (
+          <div className="mt-5 rounded-xl bg-slate-50 px-4 py-3 text-sm">
+            <p className="text-xs text-slate-500">{t("sharing.linkedContactEmail")}</p>
+            <a className="mt-1 inline-flex max-w-full items-start gap-2 text-emerald-700 underline-offset-4 hover:underline" href={`mailto:${encodeURIComponent(authorEmail)}`}>
+              <Mail aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="break-all text-left">{authorEmail}</span>
+            </a>
+          </div>
+        ) : null}
+        <Link className="mt-6 inline-block text-sm font-medium text-emerald-700 underline-offset-4 hover:underline" to={`/share/${encodeURIComponent(token)}`}>
+          {t("sharing.linkedBackToSource")}
+        </Link>
+      </section>
+    </main>
+  );
+};
+
 export const PublicSharePage = () => {
   const { t, i18n } = useTranslation();
   const { token = "" } = useParams();
@@ -304,22 +400,7 @@ export const PublicSharePage = () => {
     return <PublicSharePasswordForm token={token} onUnlocked={() => shareQuery.refetch()} />;
   }
 
-  if (!share) {
-    // Prefer the owner-customized message returned by the API when present.
-    const customMessage =
-      shareQuery.error instanceof ApiRequestError && shareQuery.error.code === "not_found"
-        ? (shareQuery.error.message || "").trim()
-        : "";
-    return (
-      <main className="flex min-h-[100dvh] items-center justify-center bg-slate-50 px-5">
-        <section className="max-w-md rounded-2xl border border-slate-200 bg-card p-8 text-center shadow-sm">
-          <FileText className="mx-auto h-9 w-9 text-slate-400" />
-          <h1 className="mt-4 text-xl font-semibold text-slate-900">{t("sharing.publicUnavailable")}</h1>
-          <p className="mt-2 text-sm leading-6 text-slate-500">{customMessage || t("sharing.publicUnavailableHint")}</p>
-        </section>
-      </main>
-    );
-  }
+  if (!share) return <PublicShareUnavailable error={shareQuery.error} />;
 
   const shareEditorTheme = resolveMemoEditorTheme(share.theme ?? null);
 

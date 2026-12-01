@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { runInNewContext } from "node:vm";
 import { transformSync } from "esbuild";
-import { createSmtpMailer, sendAccountEmailCodeEmail, sendFeedbackEmail, sendRegistrationCodeEmail } from "./smtp-client.ts";
+import { createSmtpMailer, getSmtpErrorDetails, renderVerificationEmail, sendAccountEmailCodeEmail, sendFeedbackEmail, sendRegistrationCodeEmail } from "./smtp-client.ts";
 
 const CRLF = "\r\n";
 const encoder = new TextEncoder();
@@ -154,6 +154,66 @@ function decodeMessage(raw) {
     subject: headers.match(/^Subject: (.*)$/m)?.[1].replace(/=\?UTF-8\?B\?([^?]+)\?=(?: )?/g, (_, value) => Buffer.from(value, "base64").toString("utf8")),
   };
 }
+
+describe("SMTP diagnostics and editable verification messages", () => {
+  test.each([993, 995, 143, 110])("rejects receiving port %i before connecting", async (port) => {
+    let connects = 0;
+    const mailer = createSmtpMailer({ connect: async () => { connects++; throw new Error("must not connect"); } });
+    const error = await mailer.sendSmtpTestEmail({ ...config, port }, recipient, "en-US").catch((error) => error);
+    expect(connects).toBe(0);
+    expect(getSmtpErrorDetails(error)).toMatchObject({ code: "smtp_receiving_port", phase: "configuration" });
+  });
+
+  test.each(["* OK [CAPABILITY IMAP4rev1] private-mail-host ready", "+OK private-pop-host ready"])("identifies a non-SMTP greeting without echoing it: %s", async (greeting) => {
+    const transport = scriptedTransport([], { greeting: `${greeting}\r\n` });
+    const error = await mailerFor(transport).sendSmtpTestEmail(config, recipient, "en-US").catch((error) => error);
+    expect(getSmtpErrorDetails(error)).toMatchObject({ code: "smtp_protocol_mismatch", phase: "greeting" });
+    expect(JSON.stringify(getSmtpErrorDetails(error))).not.toContain("private-");
+    expect(transport.events).toEqual([]);
+    expect(transport.state.closeCount).toBe(1);
+  });
+
+  test("authentication diagnostics do not expose server text or credentials", async () => {
+    const steps = setupSteps();
+    steps.at(-1).reply = `535 secret response ${config.username} ${config.password}\r\n`;
+    const transport = scriptedTransport(steps);
+    const error = await mailerFor(transport).sendSmtpTestEmail(config, recipient, "en-US").catch((error) => error);
+    const details = getSmtpErrorDetails(error);
+    expect(details).toMatchObject({ code: "smtp_authentication_failed", phase: "authentication" });
+    expect(JSON.stringify(details)).not.toContain(config.password);
+    expect(JSON.stringify(details)).not.toContain(config.username);
+    expect(JSON.stringify(details)).not.toContain("secret response");
+  });
+
+  test("reports timeout at the stage that stalled", async () => {
+    const transport = scriptedTransport([], { greeting: null });
+    const error = await mailerFor(transport, 30).sendSmtpTestEmail(config, recipient, "en-US").catch((error) => error);
+    expect(getSmtpErrorDetails(error)).toMatchObject({ code: "smtp_timeout", phase: "greeting" });
+  });
+
+  test.each(["registration", "account"])("renders custom %s templates with exact expiry and literal replacement values", (purpose) => {
+    const email = renderVerificationEmail({ ...config, siteName: "My $& site", verificationEmailSubject: "{siteName} verification", verificationEmailText: "{siteName}: {code}, again {code}; {expiresMinutes} min" }, "654321", "en-US", 30, purpose);
+    expect(email).toEqual({ subject: "My $& site verification", text: "My $& site: 654321, again 654321; 0.5 min" });
+  });
+
+  test("empty templates retain locale-specific defaults and the site name", () => {
+    const email = renderVerificationEmail({ ...config, siteName: "My Notes", verificationEmailSubject: " ", verificationEmailText: "" }, "654321", "zh-CN", 90);
+    expect(email.subject).toContain("My Notes");
+    expect(email.text).toContain("90 秒");
+    expect(email.text).toContain("654321");
+  });
+
+  test("test email exercises authentication, delivery and saved templates with an explicit sample notice", async () => {
+    const transport = scriptedTransport([...setupSteps(), ...deliverySteps()]);
+    await mailerFor(transport).sendSmtpTestEmail({ ...config, verificationEmailSubject: "{siteName} code", verificationEmailText: "{code} expires in {expiresMinutes} minutes" }, recipient, "en-US", 90);
+    expect(transport.completed).toBe(true);
+    const message = decodeMessage(transport.writes.at(-1));
+    expect(message.subject).toBe("[SMTP TEST] EdgeEver code");
+    expect(message.text).toContain("cannot be used to register");
+    expect(message.text).toContain("123456 expires in 1.5 minutes");
+    expect(transport.events).not.toContain("QUIT");
+  });
+});
 
 describe("shared SMTP protocol and mail rendering", () => {
   test("STARTTLS -> new EHLO -> UTF-8 AUTH LOGIN -> configured sender/recipient -> base64 feedback", async () => {

@@ -39,6 +39,23 @@ for (const scope of ["public", groupScope()]) {
       expect(original.ids).toEqual(["a", "b", "missing"]);
     });
 
+    test("shows included shares as selectable but keeps truly independent shares disabled", async () => {
+      const current = [
+        candidates[0],
+        { ...candidates[1], alreadyShared: true },
+        { id: "included", title: "Included", alreadyShared: true, independent: false },
+        { id: "independent", title: "Independent", alreadyShared: true, independent: true },
+      ];
+      const selection = reconcileMobileLinkedShareSelection(
+        { scope, ids: ["a", "b", "included", "independent"] },
+        { ...context, candidates: current },
+      );
+      expect(selection.ids).toEqual(["a", "included"]);
+      const component = readFileSync(new URL("../components/MobileSharingPanel.tsx", import.meta.url), "utf8");
+      expect(component).toContain("candidate.alreadyShared && candidate.independent !== false");
+      expect(await submit(selection.ids, async () => ({ candidates: current }))).toEqual(["source", "a", "included"]);
+    });
+
     test("keeps valid checks when a successful refresh changes no selectable candidates", () => {
       const selection = selected();
       expect(reconcileMobileLinkedShareSelection(selection, { ...context, candidates: [...candidates] })).toBe(selection);
@@ -123,6 +140,12 @@ describe("mobile linked-share scope and component integration", () => {
     expect(hook).toContain("const selectedIds = reconcileMobileLinkedShareSelection(selection, context).ids");
     expect(hook).toContain("setSelection((current) => reconcileMobileLinkedShareSelection(current,");
     expect(hook).not.toContain("apps/web");
+  });
+
+  test("mobile public shares forward the selected IDs in one batch request", () => {
+    const workspace = readFileSync(new URL("../screens/WorkspaceScreen.tsx", import.meta.url), "utf8");
+    expect(workspace).toContain("shareMemoBatch: (sourceId, linkedMemoIds)");
+    expect(workspace).toContain("client.createMemoShare(sourceId, linkedMemoIds)");
   });
 });
 

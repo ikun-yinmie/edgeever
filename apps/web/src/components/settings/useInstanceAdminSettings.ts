@@ -51,6 +51,7 @@ export const useInstanceAdminSettings = () => {
 
   return {
     draft,
+    savedSettings: settingsQuery.data?.settings ?? null,
     isLoading: settingsQuery.isLoading,
     isSaving: saveMutation.isPending,
     savedAt,

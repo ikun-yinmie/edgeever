@@ -17,7 +17,7 @@ export const reconcileMobileLinkedShareSelection = (
 ): MobileLinkedShareSelection => {
   const selectable = new Set(
     enabled && status === "success"
-      ? candidates.filter((candidate) => !candidate.alreadyShared).map((candidate) => candidate.id)
+      ? candidates.filter((candidate) => !candidate.alreadyShared || candidate.independent === false).map((candidate) => candidate.id)
       : [],
   );
   const ids = selection.scope === scope ? selection.ids.filter((id) => selectable.has(id)) : [];

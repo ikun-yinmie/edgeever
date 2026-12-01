@@ -50,9 +50,10 @@ class SqliteD1Database {
 const sourceToken = "s".repeat(43);
 const targetToken = "t".repeat(43);
 
-const createDatabaseEnvironment = () => {
+const createDatabaseEnvironment = ({ applyLinkedShareMigration = true } = {}) => {
   const sqlite = new Database(":memory:");
   for (const migration of globSync("migrations/*.sql").sort()) {
+    if (!applyLinkedShareMigration && migration === "migrations/0078_linked_memo_shares.sql") continue;
     sqlite.exec(readFileSync(migration, "utf8"));
   }
   sqlite.query("INSERT INTO workspaces (id, name, is_personal) VALUES (?, ?, 1)")
@@ -424,7 +425,7 @@ describe("linked-note share candidates", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await response.json()).toEqual({ candidates: [
-      { id: "memo_target", title: "Target", alreadyShared: true },
+      { id: "memo_target", title: "Target", alreadyShared: true, independent: true },
       { id: "memo_private", title: "Private", alreadyShared: false },
     ], truncated: false });
     for (const id of ["memo_foreign", "memo_missing", "memo_deleted"]) {
@@ -522,6 +523,309 @@ describe("linked-note share candidates", () => {
     await client.revokeGroupShare("group_test", source.id);
     expect(sqlite.query("SELECT target_id FROM group_shares WHERE revoked_at IS NULL ORDER BY target_id").all())
       .toEqual([{ target_id: "memo_private" }, { target_id: "memo_target" }]);
+    sqlite.close();
+  });
+});
+
+describe("linked memo share dependencies", () => {
+  test("migrates legacy shares as independent and adds the linked-message setting", () => {
+    const { sqlite } = createDatabaseEnvironment({ applyLinkedShareMigration: false });
+    const migration = readFileSync("migrations/0078_linked_memo_shares.sql", "utf8");
+
+    sqlite.exec(migration);
+
+    expect(sqlite.query("SELECT memo_id, independent FROM memo_shares ORDER BY memo_id").all()).toEqual([
+      { memo_id: "memo_source", independent: 1 },
+      { memo_id: "memo_target", independent: 1 },
+    ]);
+    expect(sqlite.query("PRAGMA table_info(instance_settings)").all().some((column) =>
+      column.name === "share_linked_missing_message")).toBe(true);
+    sqlite.query(
+      "INSERT INTO memo_share_dependencies (source_share_id, linked_share_id) VALUES (?, ?)",
+    ).run("share_source", "share_target");
+    sqlite.query("DELETE FROM memo_shares WHERE id = 'share_source'").run();
+    expect(sqlite.query("SELECT COUNT(*) AS count FROM memo_share_dependencies").get().count).toBe(0);
+    sqlite.close();
+  });
+
+  test("validates the whole selection and atomically creates reusable automatic shares", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    const app = createShareApp(environment);
+    const before = sqlite.query("SELECT COUNT(*) AS count FROM memo_shares").get().count;
+
+    const invalid = await app.request("/api/v1/memos/memo_source/share", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ linkedMemoIds: ["memo_private", "memo_not_direct"] }),
+    }, environment);
+    expect(invalid.status).toBe(422);
+    expect(sqlite.query("SELECT COUNT(*) AS count FROM memo_shares").get().count).toBe(before);
+    expect(sqlite.query("SELECT COUNT(*) AS count FROM memo_share_dependencies").get().count).toBe(0);
+
+    sqlite.query("UPDATE memo_shares SET independent = 0 WHERE memo_id = 'memo_target'").run();
+    const first = await app.request("/api/v1/memos/memo_source/share", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ linkedMemoIds: ["memo_target", "memo_private"] }),
+    }, environment);
+    expect(first.status).toBe(200);
+    expect((await first.json()).share).toMatchObject({ token: sourceToken, independent: true });
+    expect(sqlite.query("SELECT independent FROM memo_shares WHERE memo_id = 'memo_target'").get().independent).toBe(0);
+    expect(sqlite.query("SELECT independent FROM memo_shares WHERE memo_id = 'memo_private'").get().independent).toBe(0);
+    expect(sqlite.query("SELECT COUNT(*) AS count FROM memo_share_dependencies").get().count).toBe(2);
+
+    const targetTokenBeforeRetry = sqlite.query("SELECT token FROM memo_shares WHERE memo_id = 'memo_private'").get().token;
+    await app.request("/api/v1/memos/memo_source/share", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ linkedMemoIds: ["memo_target", "memo_private"] }),
+    }, environment);
+    expect(sqlite.query("SELECT token FROM memo_shares WHERE memo_id = 'memo_private'").get().token).toBe(targetTokenBeforeRetry);
+    expect(sqlite.query("SELECT COUNT(*) AS count FROM memo_share_dependencies").get().count).toBe(2);
+
+    const promoted = await app.request("/api/v1/memos/memo_private/share", { method: "POST" }, environment);
+    expect((await promoted.json()).share.independent).toBe(true);
+    sqlite.close();
+  });
+
+  test("reports automatic candidates separately without changing group candidate semantics", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    addSharingGroup(sqlite);
+    sqlite.query("UPDATE memo_shares SET independent = 0 WHERE memo_id = 'memo_target'").run();
+    const app = createShareApp(environment);
+
+    const publicCandidates = await app.request("/api/v1/memos/memo_source/share-linked-memos", {}, environment);
+    const publicBody = await publicCandidates.json();
+    expect(publicBody.candidates.find((candidate) => candidate.id === "memo_target"))
+      .toMatchObject({ alreadyShared: true, independent: false });
+    expect(publicBody.candidates.find((candidate) => candidate.id === "memo_private")).not.toHaveProperty("independent");
+
+    const groupCandidates = await app.request(
+      "/api/v1/memos/memo_source/share-linked-memos?groupId=group_test",
+      {},
+      environment,
+    );
+    expect((await groupCandidates.json()).candidates.find((candidate) => candidate.id === "memo_target"))
+      .not.toHaveProperty("independent");
+    sqlite.close();
+  });
+
+  test("revokes only unreferenced automatic shares and returns cache invalidation IDs", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    sqlite.query("UPDATE memo_shares SET independent = 0 WHERE memo_id = 'memo_target'").run();
+    addLinkedMemo(sqlite, "memo_source_b", { links: ["memo_target"] });
+    const app = createShareApp(environment);
+    const postSelection = (id, linkedMemoIds) => app.request(`/api/v1/memos/${id}/share`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ linkedMemoIds }),
+    }, environment);
+
+    await postSelection("memo_source", ["memo_target", "memo_private"]);
+    await postSelection("memo_source_b", ["memo_target"]);
+    await app.request("/api/v1/memos/memo_private/share", { method: "POST" }, environment);
+    sqlite.query(
+      `INSERT INTO resources (id, memo_id, object_key, kind, mime_type, filename, byte_size)
+       VALUES (?, ?, ?, 'attachment', 'application/pdf', 'target.pdf', 10)`,
+    ).run("res_revoked_target", "memo_target", "target-key");
+
+    const firstRevoke = await app.request("/api/v1/memos/memo_source/share", { method: "DELETE" }, environment);
+    expect(await firstRevoke.json()).toEqual({ ok: true, revokedMemoIds: [] });
+    expect(sqlite.query("SELECT COUNT(*) AS count FROM memo_shares WHERE memo_id = 'memo_target'").get().count).toBe(1);
+    expect(sqlite.query("SELECT independent FROM memo_shares WHERE memo_id = 'memo_private'").get().independent).toBe(1);
+
+    const secondRevoke = await app.request("/api/v1/memos/memo_source_b/share", { method: "DELETE" }, environment);
+    expect(await secondRevoke.json()).toEqual({ ok: true, revokedMemoIds: ["memo_target"] });
+    expect(sqlite.query("SELECT COUNT(*) AS count FROM memo_shares WHERE memo_id = 'memo_target'").get().count).toBe(0);
+    expect(sqlite.query("SELECT COUNT(*) AS count FROM memo_shares WHERE memo_id = 'memo_private'").get().count).toBe(1);
+    const revokedResource = await app.request(
+      `/api/public/shares/${targetToken}/resources/res_revoked_target/blob`,
+      {},
+      environment,
+    );
+    expect(revokedResource.status).toBe(404);
+    expect(await (await app.request(`/api/public/shares/${targetToken}`, {}, environment)).json()).toHaveProperty("error");
+
+    const retry = await app.request("/api/v1/memos/memo_source_b/share", { method: "DELETE" }, environment);
+    expect(await retry.json()).toEqual({ ok: true, revokedMemoIds: [] });
+    sqlite.close();
+  });
+});
+
+describe("memo share request body byte limit", () => {
+  test.each(["content-length", "lengthless stream"])("rejects oversized share creation without writes (%s)", async (transport) => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    sqlite.query("DELETE FROM memo_shares WHERE memo_id = 'memo_source'").run();
+    const sharesBefore = sqlite.query("SELECT * FROM memo_shares ORDER BY id").all();
+    const body = JSON.stringify({ linkedMemoIds: ["memo_private"], padding: "笔".repeat(64 * 1024) });
+    const bytes = new TextEncoder().encode(body);
+    expect(body.length).toBeLessThan(128 * 1024);
+    expect(bytes.byteLength).toBeGreaterThan(128 * 1024);
+    let streamedBytes = 0;
+    const headers = { "Content-Type": "application/json" };
+    if (transport === "content-length") headers["Content-Length"] = String(bytes.byteLength);
+    const request = new Request("http://localhost/api/v1/memos/memo_source/share", {
+      method: "POST",
+      headers,
+      body: transport === "content-length" ? body : new ReadableStream({
+        pull(controller) {
+          if (streamedBytes === bytes.byteLength) {
+            controller.close();
+            return;
+          }
+          const chunk = bytes.subarray(streamedBytes, streamedBytes + 16 * 1024);
+          streamedBytes += chunk.byteLength;
+          controller.enqueue(chunk);
+        },
+      }),
+      duplex: "half",
+    });
+    expect(request.headers.has("Content-Length")).toBe(transport === "content-length");
+
+    const response = await createShareApp(environment).request(request, {}, environment);
+    expect(response.status).toBe(413);
+    expect(sqlite.query("SELECT * FROM memo_shares ORDER BY id").all()).toEqual(sharesBefore);
+    expect(sqlite.query("SELECT COUNT(*) AS count FROM memo_share_dependencies").get().count).toBe(0);
+    if (transport === "lengthless stream") expect(streamedBytes).toBeLessThan(bytes.byteLength);
+    sqlite.close();
+  });
+
+  test("still accepts 500 normal linked memo IDs within the byte cap", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    const ids = Array.from({ length: 500 }, (_, index) => `memo_${String(index).padStart(32, "0")}`);
+    ids.forEach((id) => addLinkedMemo(sqlite, id));
+    sqlite.query("UPDATE memo_contents SET content_json = ? WHERE memo_id = 'memo_source'").run(linkedDoc(...ids));
+    sqlite.query("DELETE FROM memo_shares WHERE memo_id = 'memo_source'").run();
+    const body = JSON.stringify({ linkedMemoIds: ids });
+    expect(new TextEncoder().encode(body).byteLength).toBeLessThan(128 * 1024);
+
+    const response = await createShareApp(environment).request("/api/v1/memos/memo_source/share", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+    }, environment);
+    expect(response.status).toBe(201);
+    expect((await response.json()).share.independent).toBe(true);
+    expect(sqlite.query("SELECT COUNT(*) AS count FROM memo_shares WHERE independent = 0").get().count).toBe(500);
+    expect(sqlite.query("SELECT COUNT(*) AS count FROM memo_share_dependencies").get().count).toBe(500);
+    sqlite.close();
+  });
+
+  test("keeps the 500-ID selection limit separate from the byte cap", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    sqlite.query("DELETE FROM memo_shares WHERE memo_id = 'memo_source'").run();
+    const sharesBefore = sqlite.query("SELECT * FROM memo_shares ORDER BY id").all();
+    const body = JSON.stringify({ linkedMemoIds: Array(501).fill("memo_private") });
+    expect(new TextEncoder().encode(body).byteLength).toBeLessThan(128 * 1024);
+
+    const response = await createShareApp(environment).request("/api/v1/memos/memo_source/share", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+    }, environment);
+    expect(response.status).toBe(422);
+    expect((await response.json()).error.code).toBe("too_many_linked_memos");
+    expect(sqlite.query("SELECT * FROM memo_shares ORDER BY id").all()).toEqual(sharesBefore);
+    expect(sqlite.query("SELECT COUNT(*) AS count FROM memo_share_dependencies").get().count).toBe(0);
+    sqlite.close();
+  });
+});
+
+describe("public linked memo share endpoint", () => {
+  test("returns only the configured public contact email, never sharer or owner account emails", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    sqlite.query(
+      "INSERT INTO users (id, username, password_hash, display_name, email) VALUES (?, ?, ?, ?, ?)",
+    ).run("user_sharer", "sharer", "hash", "Sharer Name", "sharer@example.com");
+    sqlite.query(
+      "INSERT INTO users (id, username, password_hash, display_name, email) VALUES (?, ?, ?, ?, ?)",
+    ).run("user_owner", "owner", "hash", "Owner Name", "owner@example.com");
+    sqlite.query("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'owner')")
+      .run("ws_member", "user_owner");
+    sqlite.query("UPDATE memo_shares SET created_by = ? WHERE memo_id = 'memo_source'").run("user_sharer");
+    sqlite.query("UPDATE instance_settings SET share_linked_missing_message = ? WHERE id = 'instance'")
+      .run("Ask the author for this note.");
+    const app = createShareApp(environment);
+
+    const response = await app.request(`/api/public/shares/${sourceToken}/linked/memo_private`, {}, environment);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(response.headers.get("X-Robots-Tag")).toBe("noindex, nofollow, noarchive");
+    expect(await response.json()).toEqual({ linkedShare: {
+      token: null,
+      memoTitle: "Private",
+      authorName: "Sharer Name",
+      authorEmail: null,
+      messageTemplate: "Ask the author for this note.",
+    } });
+
+    for (const [createdBy, authorName] of [["user_sharer", "Sharer Name"], [null, "Owner Name"]]) {
+      sqlite.query("UPDATE memo_shares SET created_by = ? WHERE memo_id = 'memo_source'").run(createdBy);
+      sqlite.query("UPDATE instance_settings SET contact_email = ? WHERE id = 'instance'")
+        .run("  public-contact@example.com  ");
+      const withContact = await app.request(`/api/public/shares/${sourceToken}/linked/memo_private`, {}, environment);
+      expect((await withContact.json()).linkedShare).toEqual({
+        token: null,
+        memoTitle: "Private",
+        authorName,
+        authorEmail: "public-contact@example.com",
+        messageTemplate: "Ask the author for this note.",
+      });
+
+      for (const contactEmail of [null, "", "   "]) {
+        sqlite.query("UPDATE instance_settings SET contact_email = ? WHERE id = 'instance'").run(contactEmail);
+        const withoutContact = await app.request(`/api/public/shares/${sourceToken}/linked/memo_private`, {}, environment);
+        expect((await withoutContact.json()).linkedShare).toMatchObject({ authorName, authorEmail: null });
+      }
+    }
+    sqlite.close();
+  });
+
+  test("requires source unlock, direct audience-visible links, and leaves target passwords in force", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    const app = createShareApp(environment);
+    sqlite.query("UPDATE memo_shares SET password_hash = ? WHERE memo_id = 'memo_source'")
+      .run(await hashPassword("source-password"));
+    const locked = await app.request(`/api/public/shares/${sourceToken}/linked/memo_private`, {}, environment);
+    expect(locked.status).toBe(403);
+    expect((await locked.json()).error.code).toBe("share_password_required");
+
+    sqlite.query("UPDATE memo_shares SET password_hash = NULL WHERE memo_id = 'memo_source'").run();
+
+    const hiddenLinkDoc = {
+      type: "doc",
+      content: [{
+        type: "codeBlock",
+        attrs: { language: "markdown" },
+        content: [{ type: "text", text: "hidden link", marks: [{ type: "link", attrs: { href: "#memo=memo_private" } }] }],
+      }],
+    };
+    sqlite.query("UPDATE memo_contents SET content_json = ?, content_markdown = '' WHERE memo_id = 'memo_source'")
+      .run(JSON.stringify(hiddenLinkDoc));
+    sqlite.query("UPDATE memo_shares SET display_policy_json = ? WHERE memo_id = 'memo_source'")
+      .run(JSON.stringify({ html: "rendered", markdown: "hidden" }));
+    const policyHidden = await app.request(`/api/public/shares/${sourceToken}/linked/memo_private`, {}, environment);
+    expect(policyHidden.status).toBe(404);
+
+    sqlite.query("UPDATE memo_shares SET display_policy_json = ? WHERE memo_id = 'memo_source'")
+      .run(JSON.stringify({ html: "rendered", markdown: "rendered" }));
+    sqlite.query("UPDATE memo_contents SET content_json = ?, content_markdown = '' WHERE memo_id = 'memo_source'")
+      .run(linkedDoc("memo_target", "memo_private"));
+    const notDirect = await app.request(`/api/public/shares/${sourceToken}/linked/memo_deleted`, {}, environment);
+    expect(notDirect.status).toBe(404);
+
+    addLinkedMemo(sqlite, "memo_deleted", { deleted: 1 });
+    sqlite.query("UPDATE memo_contents SET content_json = ? WHERE memo_id = 'memo_source'").run(linkedDoc("memo_deleted"));
+    const deletedTarget = await app.request(`/api/public/shares/${sourceToken}/linked/memo_deleted`, {}, environment);
+    expect(deletedTarget.status).toBe(404);
+    sqlite.query("UPDATE memo_contents SET content_json = ? WHERE memo_id = 'memo_source'")
+      .run(linkedDoc("memo_target", "memo_private"));
+
+    const sharedTarget = await app.request(`/api/public/shares/${sourceToken}/linked/memo_target`, {}, environment);
+    expect(await sharedTarget.json()).toEqual({ linkedShare: { token: targetToken } });
+    sqlite.query("UPDATE memo_shares SET password_hash = 'target-password-hash' WHERE memo_id = 'memo_target'").run();
+    const targetUnlockRequired = await app.request(`/api/public/shares/${targetToken}`, {}, environment);
+    expect(targetUnlockRequired.status).toBe(403);
     sqlite.close();
   });
 });
