@@ -382,7 +382,7 @@ describe("editor shortcut actions", () => {
     expect(restored.selection.eq(state.selection)).toBe(true);
   });
 
-  test("Tab does not spawn a task above an item's existing children", () => {
+  test("Tab wraps only the current paragraph without reparenting existing children", () => {
     const taskSchema = getSchema([StarterKit, EdgeEverTaskList, EdgeEverTaskItem.configure({ nested: true })]);
     const paragraph = text => taskSchema.nodes.paragraph.create(null, taskSchema.text(text));
     const title = paragraph("Parent");
@@ -399,11 +399,18 @@ describe("editor shortcut actions", () => {
     const end = 1 + title.nodeSize + note.nodeSize - 1;
     const state = EditorState.create({ doc, selection: TextSelection.create(doc, end) });
 
-    // Wrapping there would insert a new task at the first child position and
-    // push Child A/B down, which is the reported bug.
-    expect(wrapIndentedParagraphInList(state, () => {
-      throw new Error("must not dispatch when a nested list already exists");
-    })).toBe(false);
+    let next;
+    expect(wrapIndentedParagraphInList(state, tr => { next = state.apply(tr); })).toBe(true);
+    const parent = next.doc.firstChild.firstChild;
+    expect(parent.firstChild.eq(title)).toBe(true);
+    const directTasks = [];
+    parent.forEach(node => { if (node.type.name === "taskList") directTasks.push(...Array.from({ length: node.childCount }, (_, index) => node.child(index))); });
+    expect(directTasks).toHaveLength(3);
+    expect(directTasks[0].firstChild.eq(note)).toBe(true);
+    expect(directTasks[0].childCount).toBe(1);
+    expect(directTasks[1].eq(childA)).toBe(true);
+    expect(directTasks[2].eq(childB)).toBe(true);
+    next.doc.check();
   });
 
   test("Tab still wraps a sub-paragraph when the item has no children yet", () => {

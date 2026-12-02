@@ -1456,9 +1456,8 @@ const RichEditorPane = ({
             event.preventDefault();
             return true;
           }
-          // A task's sub-block (attachment line, note under the title) has no
-          // list to indent into. Swallow Tab so focus stays in the editor; it
-          // must never spawn a task at the first child position.
+          // Keep unhandled list contexts focused; direct child paragraphs are
+          // already converted at the caret by wrapIndentedParagraphInList.
           if (isSelectionInsideListItem(view.state)) {
             event.preventDefault();
             return true;

@@ -9,7 +9,7 @@ import {
 import i18n from "@/i18n";
 import { nextMemoTaskMark } from "@/lib/memo-tasks";
 import { setMemoTaskMark } from "@/lib/memo-task-editor";
-import { createTaskItemSubtaskPlugin, hasTaskItemSubContent, isTaskItemCollapsed } from "./task-item-collapse";
+import { hasTaskItemSubContent, isTaskItemCollapsed } from "./task-item-collapse";
 import { createTaskItemCompositionPlugin } from "./task-item-composition";
 
 const visuallyHiddenStyle = "position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0";
@@ -73,10 +73,6 @@ export const CollapsibleTaskItem = EdgeEverTaskItem.extend({
     return [
       ...(this.parent?.() ?? []),
       createTaskItemCompositionPlugin(),
-      createTaskItemSubtaskPlugin({
-        isEditable: () => this.editor.isEditable,
-        label: () => i18n.t("editorToolbar.taskAddChild"),
-      }),
     ];
   },
   addNodeView() {

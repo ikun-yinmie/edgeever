@@ -307,6 +307,7 @@ const offsetOfChildren = (item: ProseMirrorNode, index: number) => {
  * 3. Attributes such as checked: false and collapsed: false are reset on the new taskItem.
  * 4. Splitting a task's leading paragraph keeps its existing sub-content on the original item.
  * 5. Enter at the end of an expanded parent's title inserts a child task before its existing children.
+ * 6. Enter inside a direct sub-paragraph keeps the new line on the same task (including after inline attachments).
  */
 export const splitTaskItemWithoutInheritedMarks = (
   state: EditorState,
@@ -384,12 +385,19 @@ export const splitTaskItemWithoutInheritedMarks = (
 
   const taskItemType = selection.$from.node(taskItemDepth).type;
   const paragraphType = state.schema.nodes.paragraph;
-  const typesAfter = [
+  // Only a title split creates a sibling task. Body paragraphs (including
+  // inline file/PDF attachments) split in place, so Tab acts on the new line.
+  const inSubParagraph = selection.$from.depth === taskItemDepth + 1
+    && selection.$from.index(taskItemDepth) > 0
+    && selection.$from.parent.type === paragraphType
+    && selection.$from.sameParent(selection.$to);
+  const splitDepth = inSubParagraph ? 1 : 2;
+  const typesAfter = inSubParagraph ? undefined : [
     { type: taskItemType, attrs: { checked: false, collapsed: false } },
     { type: paragraphType, attrs: {} },
   ];
 
-  if (!canSplit(state.tr.doc, selection.from, 2, typesAfter)) {
+  if (!canSplit(state.tr.doc, selection.from, splitDepth, typesAfter)) {
     return false;
   }
 
@@ -400,7 +408,7 @@ export const splitTaskItemWithoutInheritedMarks = (
     tr.delete(selection.from, selection.to);
   }
 
-  tr.split(tr.selection.from, 2, typesAfter);
+  tr.split(tr.selection.from, splitDepth, typesAfter);
 
   // Clear stored marks so newly typed characters in the new task item do not inherit previous marks (like background color)
   tr.setStoredMarks([]);
@@ -408,7 +416,7 @@ export const splitTaskItemWithoutInheritedMarks = (
   // If text was split mid-string, clean any marks that were carried over to the new item
   const $newPos = tr.selection.$from;
   const newParent = $newPos.parent;
-  if (newParent.isTextblock && newParent.content.size > 0 && state.schema.marks) {
+  if (!inSubParagraph && newParent.isTextblock && newParent.content.size > 0 && state.schema.marks) {
     const parentStart = $newPos.start();
     const parentEnd = $newPos.end();
     for (const markType of Object.values(state.schema.marks)) {

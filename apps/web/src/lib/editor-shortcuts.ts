@@ -185,27 +185,10 @@ export const preserveEmptyListIndentOnBackspace = (
 };
 
 /**
- * True when a list item already owns a nested list below its first block.
- * Wrapping another sub-paragraph there would insert a new item above those
- * children and push them down a level.
- */
-const hasNestedListChild = (item: { childCount: number; child: (index: number) => { isTextblock: boolean } }) => {
-  for (let index = 1; index < item.childCount; index += 1) {
-    if (!item.child(index).isTextblock) return true;
-  }
-  return false;
-};
-
-/**
- * Turns a direct paragraph below a list item's leading paragraph into a
- * nested list. This is the structural state produced by the Typora-style
- * Backspace behavior above.
- *
- * A task item may already own a nested list (its real children). Wrapping one
- * of its sub-paragraphs (an attachment line, a note under the title) then
- * inserts a brand-new task at that spot and pushes every existing child down a
- * level. Tab there must sink the item instead, so wrapping stops as soon as an
- * existing list child would be displaced.
+ * Turns only the selected direct paragraph(s) below a list item's title into
+ * a nested list. wrapInList keeps surrounding images, attachments and existing
+ * child lists on the same parent; their presence must not redirect Tab into
+ * sinking the entire parent task.
  */
 export const wrapIndentedParagraphInList = (
   state: EditorState,
@@ -236,12 +219,6 @@ export const wrapIndentedParagraphInList = (
     || selection.$from.index(listItemDepth) === 0
     || selection.$from.blockRange(selection.$to)?.depth !== listItemDepth
   ) {
-    return false;
-  }
-
-  // An existing list child means the task already has real children: wrapping a
-  // sub-paragraph would spawn a new task and push them all down a level.
-  if (hasNestedListChild(selection.$from.node(listItemDepth))) {
     return false;
   }
 

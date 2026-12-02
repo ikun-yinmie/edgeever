@@ -1706,41 +1706,6 @@ textarea {
   line-height: 1.5;
 }
 
-/* The first subtask entry is a view decoration, never persisted empty content. */
-.ProseMirror .edgeever-task-add-child {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.55rem;
-  margin: 0.25rem 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: rgb(var(--slate-400-rgb));
-  font: inherit;
-  text-align: left;
-  cursor: text;
-}
-
-.ProseMirror .edgeever-task-add-child::before {
-  content: "";
-  box-sizing: border-box;
-  flex: 0 0 1rem;
-  width: 1rem;
-  height: 1rem;
-  margin-top: 0.2rem;
-  border: 1px solid currentColor;
-  border-radius: 3px;
-}
-
-.ProseMirror .edgeever-task-add-child:hover {
-  color: rgb(var(--slate-500-rgb));
-}
-
-.ProseMirror .edgeever-task-add-child:focus-visible {
-  outline: 2px solid var(--brand-green);
-  outline-offset: 2px;
-}
-
 .ProseMirror .edgeever-task-toggle {
   display: inline-flex;
   flex: 0 0 auto;
