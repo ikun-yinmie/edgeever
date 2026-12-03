@@ -1,20 +1,20 @@
 {
-  "version": "1.115.0",
+  "version": "1.116.0",
   "changes": {
     "en-US": [
-      "Erase only the touched part of a handwriting stroke, with a live preview and undo support.",
-      "Use Pan canvas to scroll tall handwriting without adding ink; shrinking the window keeps saved strokes proportional and reachable.",
-      "Press Enter then Tab after an image, file, or PDF in a task to create a child task at the caret without moving the parent or its attachments; remove the redundant add-child placeholder."
+      "Preview registration and account verification emails in HTML or plain text, customize templates with insertable variables, and restore defaults explicitly.",
+      "Verification and feedback emails now use a consistent styled layout while retaining a plain-text alternative.",
+      "Adjust pen and eraser sizes independently; drag sliders reliably and grab the handwriting canvas with a mouse or stylus to scroll without adding ink."
     ],
     "zh-CN": [
-      "橡皮擦仅擦除接触到的局部笔迹，支持实时预览与撤销。",
-      "新增“移动画布”，可滚动查看长画布而不误画；缩小窗口后仍能按比例查看并访问原有笔迹。",
-      "在任务内的图片、文件或 PDF 后按 Enter 再按 Tab，可在光标处创建子任务，不再移动父任务或附件；移除多余的添加子任务占位入口。"
+      "支持预览注册与绑定邮箱验证码邮件的 HTML 和纯文本效果，可插入变量、自定义模板并明确恢复默认模板。",
+      "验证码和反馈邮件采用统一的排版样式，同时保留纯文本内容。",
+      "画笔与橡皮擦可独立调整粗细，修复滑块拖动，并支持用鼠标或触控笔拖动画布而不误画。"
     ],
     "ja": [
-      "手書きの線を触れた部分だけ消去でき、リアルタイムプレビューと取り消しに対応しました。",
-      "「キャンバスを移動」を追加し、描画せずに縦長のキャンバスをスクロールできます。表示枠を縮めても既存の線の比率を保ち、スクロールして確認できます。",
-      "タスク内の画像・ファイル・PDF の後で Enter、Tab の順に押すと、親タスクや添付を移動せずカーソル位置にサブタスクを作成できます。不要な追加用プレースホルダーを削除しました。"
+      "登録・メールアドレス確認メールを HTML またはプレーンテキストでプレビューし、変数の挿入、テンプレートの編集、既定への復元ができます。",
+      "確認メールとフィードバックメールのデザインを統一し、プレーンテキスト形式も維持しました。",
+      "ペンと消しゴムの太さを個別に調整でき、スライダーのドラッグと、描画せずにマウスやペンでキャンバスを移動する操作を改善しました。"
     ]
   }
 }

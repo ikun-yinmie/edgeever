@@ -438,6 +438,47 @@ describe("handwriting NodeView", () => {
     expect(f.colorSwatches.every((swatch) => swatch.getAttribute("aria-pressed") !== "true")).toBe(true);
   });
 
+  test.each(["mouse", "pen"])("pan drags with %s without mutating the document and releases capture", (pointerType) => {
+    const f = canvasFixture({ initial: [dotStroke("original")], height: 2200 });
+    const before = f.editor.state.doc.toJSON();
+    f.surface.scrollTop = 200;
+    f.surface.scrollLeft = 0;
+    f.pan.click();
+    expect(f.surface.style.cursor).toBe("grab");
+    expect(f.pointer("pointerdown", { pointerType, x: 100, y: 200 }).defaultPrevented).toBe(true);
+    expect(f.surface.captures.size).toBe(1);
+    expect(f.surface.style.cursor).toBe("grabbing");
+    f.pointer("pointermove", { pointerType, pointerId: 2, x: 100, y: 50 });
+    expect(f.surface.scrollTop).toBe(200);
+    f.pointer("pointermove", { pointerType, x: 100, y: 100 });
+    expect(f.surface.scrollTop).toBe(250);
+    f.pointer("pointerup", { pointerType, x: 100, y: 100 });
+    expect(f.surface.captures.size).toBe(0);
+    expect(f.surface.style.cursor).toBe("grab");
+    f.pointer("pointermove", { pointerType, x: 100, y: 50 });
+    expect(f.surface.scrollTop).toBe(250);
+    expect(f.editor.state.doc.toJSON()).toEqual(before);
+    expect(f.transactions).toHaveLength(0);
+  });
+
+  test.each(["pointercancel", "lostpointercapture", "blur", "readonly", "pen", "destroy"])("pan ends on %s without leaving a captured gesture", (end) => {
+    const f = canvasFixture();
+    f.surface.scrollTop = 200;
+    f.surface.scrollLeft = 0;
+    f.pan.click();
+    f.pointer("pointerdown", { pointerType: "mouse" });
+    expect(f.surface.captures.size).toBe(1);
+    if (end === "blur") fire(f.doc.defaultView, "blur");
+    else if (end === "readonly") f.setEditable(false, false);
+    else if (end === "pen") f.pen.click();
+    else if (end === "destroy") f.view.destroy();
+    else f.pointer(end, { pointerType: "mouse" });
+    expect(f.surface.captures.size).toBe(0);
+    f.pointer("pointermove", { pointerType: "mouse", y: 200 });
+    expect(f.surface.scrollTop).toBe(200);
+    expect(f.transactions).toHaveLength(0);
+  });
+
   test("pan enables native touch scrolling without ink or captures and switches back to pen and eraser", () => {
     const original = dotStroke("original");
     const f = canvasFixture({ initial: [original] });
@@ -612,6 +653,97 @@ describe("handwriting NodeView", () => {
     expect(f.width.getAttribute("aria-label")).toBe("Size");
     drawDot(f, { x: 200 });
     expect(f.strokes()[1]).toMatchObject({ color: "#ff0000", width: 3 });
+  });
+
+  test.each(["pointerup", "pointercancel", "blur", "readonly", "destroy"])("native width dragging restores node draggability on %s", (end) => {
+    const f = canvasFixture();
+    f.view.dom.draggable = true;
+    const before = f.editor.state.doc.toJSON();
+    fire(f.width, "pointerdown", { pointerId: 4, button: 0, isPrimary: true });
+    expect(f.view.dom.draggable).toBe(false);
+    fire(f.doc.defaultView, "pointerup", { pointerId: 99 });
+    expect(f.view.dom.draggable).toBe(false);
+    if (end === "readonly") f.setEditable(false, false);
+    else if (end === "destroy") f.view.destroy();
+    else fire(f.doc.defaultView, end, { pointerId: 4 });
+    expect(f.view.dom.draggable).toBe(true);
+    expect(f.editor.state.doc.toJSON()).toEqual(before);
+    expect(f.transactions).toHaveLength(0);
+  });
+
+  test("width labels localize for both tools and allow an eraser label override", () => {
+    const f = canvasFixture();
+    for (const [language, penLabel, eraserLabel] of [["en", "Pen width", "Eraser size"], ["zh-CN", "画笔粗细", "橡皮粗细"], ["ja", "ペンの太さ", "消しゴムの太さ"]]) {
+      f.doc.documentElement.lang = language;
+      f.pen.click();
+      expect(f.width.getAttribute("aria-label")).toBe(penLabel);
+      f.eraser.click();
+      expect(f.width.getAttribute("aria-label")).toBe(eraserLabel);
+    }
+    const custom = canvasFixture({ options: { labels: { eraserWidth: "Erase diameter" } } });
+    custom.eraser.click();
+    expect(custom.width.getAttribute("aria-label")).toBe("Erase diameter");
+  });
+
+  test("width controls remember independent pen and eraser sizes and size the entire eraser sweep", () => {
+    const original = { id: "line", color: "#ef4444", width: 8,
+      points: [{ x: 100, y: 100, pressure: 0.5 }, { x: 900, y: 100, pressure: 0.5 }] };
+    const f = canvasFixture({ initial: [original] });
+    f.doc.documentElement.lang = "zh-CN";
+    f.setEditable(true, false);
+    f.width.value = "12";
+    fire(f.width, "input");
+    f.eraser.click();
+    expect(f.width.getAttribute("aria-label")).toBe("橡皮粗细");
+    expect(f.width.value).toBe("28");
+    f.width.value = "4";
+    fire(f.width, "input");
+    f.pointer("pointerdown", { x: 500, y: 100 });
+    expect(f.svg.lastChild.getAttribute("r")).toBe("2");
+    // Changing the control during a gesture must not resize a started erasure.
+    f.width.value = "96";
+    fire(f.width, "input");
+    f.pointer("pointerup", { x: 500, y: 100, pressure: 0 });
+    const narrow = f.strokes();
+    expect(narrow).toHaveLength(2);
+    const narrowGap = narrow[1].points[0].x - narrow[0].points.at(-1).x;
+    expect(narrowGap).toBeCloseTo(9, 1);
+    f.undo.click();
+    expect(f.strokes()).toEqual([original]);
+    f.pointer("pointerdown", { x: 500, y: 80 });
+    f.pointer("pointermove", { x: 500, y: 120 });
+    expect(f.svg.lastChild.getAttribute("r")).toBe("48");
+    f.pointer("pointerup", { x: 500, y: 120, pressure: 0 });
+    const wide = f.strokes();
+    expect(wide).toHaveLength(2);
+    expect(wide[1].points[0].x - wide[0].points.at(-1).x).toBeCloseTo(101, 1);
+    f.pen.click();
+    expect(f.width.getAttribute("aria-label")).toBe("画笔粗细");
+    expect(f.width.value).toBe("12");
+    drawDot(f, { x: 200, y: 250 });
+    expect(f.strokes().at(-1).width).toBe(12);
+    f.eraser.click();
+    expect(f.width.value).toBe("96");
+    f.pan.click();
+    expect(f.width.value).toBe("96");
+    expect(f.width.getAttribute("aria-label")).toBe("橡皮粗细");
+    expect(f.editor.state.doc.child(1).textContent).toBe("Untouched paragraph");
+  });
+
+  test("eraser width controls the footprint on dots, not only polyline splitting", () => {
+    const original = dotStroke("dot", 100, 100);
+    const f = canvasFixture({ initial: [original] });
+    f.eraser.click();
+    f.width.value = "2";
+    fire(f.width, "input");
+    drawDot(f, { x: 112, y: 100 });
+    expect(f.strokes()).toEqual([original]);
+    f.width.value = "40";
+    fire(f.width, "input");
+    drawDot(f, { x: 112, y: 100 });
+    expect(f.strokes()).toEqual([]);
+    f.undo.click();
+    expect(f.strokes()).toEqual([original]);
   });
 
   test("undo restores erasures and clear, then reverses drawing one action at a time", () => {

@@ -143,8 +143,158 @@ for (const [theme, viewport] of [
   });
 }
 
+test("mouse grab pans the viewport without changing ink, then drawing stays aligned", async ({ page }) => {
+  await page.goto(url);
+  const initial = [{ id: "old-ink", color: "#ef4444", width: 8, points: [{ x: 100, y: 100, pressure: 0.5 }] }];
+  await page.evaluate((strokes) => (window as any).mountCanvas({
+    height: 2200, windowHeight: 240, strokesJson: JSON.stringify(strokes),
+  }), initial);
+  const canvas = page.locator(".edgeever-handwriting-canvas");
+  const surface = canvas.locator(".edgeever-handwriting-surface");
+  const pan = canvas.getByRole("button", { name: "移动画布", exact: true });
+  await pan.click();
+  await expect(pan).toHaveAttribute("aria-pressed", "true");
+  const before = await page.evaluate(() => (window as any).canvasEditor.getJSON());
+  const box = (await surface.boundingBox())!;
+  await page.mouse.move(box.x + 100, box.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 100, box.y + 60, { steps: 8 });
+  await expect.poll(() => surface.evaluate((element) => element.scrollTop)).toBe(140);
+  await expect(surface).toHaveCSS("cursor", "grabbing");
+  await page.mouse.up();
+  await expect(surface).toHaveCSS("cursor", "grab");
+  expect(await page.evaluate(() => (window as any).canvasEditor.getJSON())).toEqual(before);
+  await canvas.getByRole("button", { name: "画笔", exact: true }).click();
+  const target = await surface.locator(":scope > svg").evaluate((element) => {
+    const point = new DOMPoint(400, 300).matrixTransform((element as SVGSVGElement).getScreenCTM()!);
+    return { x: point.x, y: point.y };
+  });
+  await page.mouse.click(target.x, target.y);
+  const strokes = await getStrokes(page);
+  expect(strokes).toHaveLength(2);
+  expect(strokes[0]).toEqual(initial[0]);
+  expect(strokes[1].points[0].x).toBeCloseTo(400, 0);
+  expect(strokes[1].points[0].y).toBeCloseTo(300, 0);
+  await expect(page.locator(".ProseMirror")).toContainText("Preserved prose");
+});
+
+test("width slider follows a held mouse drag in both directions without dragging the canvas node", async ({ page }) => {
+  await page.goto(url);
+  const slider = page.locator('.edgeever-handwriting-toolbar input[type="range"]');
+  await expect(slider).toBeVisible();
+  await page.evaluate(() => {
+    (window as any).widthEvents = { inputs: [] as number[], drags: 0 };
+    document.addEventListener("dragstart", () => (window as any).widthEvents.drags++);
+    document.querySelector('input[type="range"]')!.addEventListener("input", (event) => {
+      (window as any).widthEvents.inputs.push(Number((event.target as HTMLInputElement).value));
+    });
+  });
+  const before = await page.evaluate(() => (window as any).canvasEditor.getJSON());
+  const box = (await slider.boundingBox())!;
+  const start = box.x + 8 + (box.width - 16) * (3 - 0.5) / (48 - 0.5);
+  await page.mouse.move(start, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.7, box.y + box.height / 2, { steps: 12 });
+  await expect.poll(() => slider.inputValue().then(Number)).toBeGreaterThan(25);
+  const high = Number(await slider.inputValue());
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height / 2, { steps: 12 });
+  await expect.poll(() => slider.inputValue().then(Number)).toBeLessThan(high - 10);
+  await page.mouse.up();
+  const events = await page.evaluate(() => (window as any).widthEvents);
+  expect(events.drags).toBe(0);
+  expect(new Set(events.inputs).size).toBeGreaterThan(8);
+  expect(await page.evaluate(() => (window as any).canvasEditor.getJSON())).toEqual(before);
+  const value = Number(await slider.inputValue());
+  await slider.press("ArrowRight");
+  await expect(slider).toHaveValue(String(value + 0.5));
+});
+
+test("dragged sizes affect pen ink and the live eraser footprint independently", async ({ page }) => {
+  await page.goto(url);
+  const original = [{ id: "line", color: "#ef4444", width: 8,
+    points: [{ x: 100, y: 100, pressure: 0.5 }, { x: 900, y: 100, pressure: 0.5 }] }];
+  await page.evaluate((strokes) => (window as any).mountCanvas({ strokesJson: JSON.stringify(strokes) }), original);
+  const canvas = page.locator(".edgeever-handwriting-canvas");
+  const slider = canvas.locator('input[type="range"]');
+  const surface = canvas.locator(".edgeever-handwriting-surface");
+  const dragSize = async (fraction: number) => {
+    const state = await slider.evaluate((element) => {
+      const input = element as HTMLInputElement;
+      const rect = input.getBoundingClientRect();
+      return { x: rect.x, y: rect.y + rect.height / 2, width: rect.width,
+        fraction: (Number(input.value) - Number(input.min)) / (Number(input.max) - Number(input.min)) };
+    });
+    await page.mouse.move(state.x + 8 + (state.width - 16) * state.fraction, state.y);
+    await page.mouse.down();
+    await page.mouse.move(state.x + state.width * fraction, state.y, { steps: 12 });
+    const value = Number(await slider.inputValue());
+    await page.mouse.up();
+    return value;
+  };
+  const penSize = await dragSize(0.3);
+  expect(penSize).toBeGreaterThan(5);
+  await canvas.getByRole("button", { name: "橡皮擦", exact: true }).click();
+  await expect(slider).toHaveAccessibleName("橡皮粗细");
+  await expect(slider).toHaveValue("28");
+  expect(await dragSize(-0.2)).toBe(1);
+  const atInk = await surface.locator(":scope > svg").evaluate((element) => {
+    const point = new DOMPoint(500, 100).matrixTransform((element as SVGSVGElement).getScreenCTM()!);
+    return { x: point.x, y: point.y };
+  });
+  const gaps: number[] = [];
+  for (const size of [1, 96]) {
+    if (size === 96) expect(await dragSize(1.2)).toBe(96);
+    await page.mouse.move(atInk.x, atInk.y);
+    await page.mouse.down();
+    const cursor = surface.locator('circle[pointer-events="none"]');
+    await expect(cursor).toHaveAttribute("r", String(size / 2));
+    if (size === 96) await page.screenshot({ path: test.info().outputPath("eraser-size-preview.png") });
+    await page.mouse.up();
+    const erased = await getStrokes(page);
+    expect(erased).toHaveLength(2);
+    gaps.push(erased[1].points[0].x - erased[0].points.at(-1).x);
+    await canvas.getByRole("button", { name: "撤销", exact: true }).click();
+    expect(await getStrokes(page)).toEqual(original);
+  }
+  expect(gaps[0]).toBeCloseTo(6, 0);
+  expect(gaps[1]).toBeCloseTo(101, 0);
+  await canvas.getByRole("button", { name: "画笔", exact: true }).click();
+  await expect(slider).toHaveAccessibleName("画笔粗细");
+  await expect(slider).toHaveValue(String(penSize));
+  await page.mouse.click(atInk.x, atInk.y + 60);
+  expect((await getStrokes(page)).at(-1).width).toBe(penSize);
+  const saved = await getStrokes(page);
+  await page.evaluate(() => (window as any).roundTripCanvas());
+  expect(await getStrokes(page)).toEqual(saved);
+  await expect(page.locator(".ProseMirror")).toContainText("Preserved prose");
+});
+
 test.describe("touch canvas navigation", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("width slider follows a continuous real touch drag and restores node dragging", async ({ page }) => {
+    await page.goto(url);
+    const slider = page.locator('input[type="range"]');
+    await expect(slider).toBeVisible();
+    const box = (await slider.boundingBox())!;
+    const cdp = await page.context().newCDPSession(page);
+    const y = box.y + box.height / 2;
+    const touch = (x: number) => ({ x, y, id: 1, radiusX: 1, radiusY: 1, force: 0.5 });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [touch(box.x + 12)] });
+    for (let step = 1; step <= 12; step++) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [touch(box.x + 12 + step * 5)] });
+    }
+    await expect.poll(() => slider.inputValue().then(Number)).toBeGreaterThan(30);
+    const high = Number(await slider.inputValue());
+    for (let step = 1; step <= 10; step++) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [touch(box.x + 72 - step * 5)] });
+    }
+    await expect.poll(() => slider.inputValue().then(Number)).toBeLessThan(high - 20);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    expect(await page.locator("figure").evaluate((element) => (element as HTMLElement).draggable)).toBe(true);
+    expect(await getStrokes(page)).toEqual([]);
+    await page.screenshot({ path: test.info().outputPath("touch-width-slider.png") });
+  });
 
   test("pan reaches old ink without drawing and preserves drawing/erasing coordinates after touch scrolling", async ({ page }) => {
     await page.goto(url);

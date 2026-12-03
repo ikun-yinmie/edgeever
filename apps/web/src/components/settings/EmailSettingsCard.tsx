@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { api, type InstanceAdminSettings } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { getSmtpSettingsError, getVerificationPreviewValues, getVerificationTemplateErrors, hasUnsavedSmtpSettings, previewVerificationTemplate } from "./email-settings";
+import { getSmtpSettingsError, getVerificationTemplateErrors, hasUnsavedSmtpSettings } from "./email-settings";
+import { VerificationEmailTemplateEditor } from "./VerificationEmailTemplateEditor";
 import { AdminSettingsSaveFooter } from "./AdminSettingsSaveFooter";
 import { useInstanceAdminSettings } from "./useInstanceAdminSettings";
 import {
@@ -55,7 +56,6 @@ export const EmailSettingsCard = () => {
   const smtpUnsaved = hasUnsavedSmtpSettings(draft, savedSettings, smtpPassword);
   const smtpConfigured = Boolean(savedSettings?.smtpHost?.trim() && savedSettings.smtpFromAddress?.trim());
   const testBlocked = isSaving || isTesting || smtpUnsaved || !smtpConfigured || hasValidationError;
-  const previewValues = getVerificationPreviewValues(draft);
   const updateEmailSettings = (patch: Partial<InstanceAdminSettings>) => {
     setTestFeedback(null);
     update(patch);
@@ -230,48 +230,7 @@ export const EmailSettingsCard = () => {
           {testFeedback ? <p className={cn("break-words text-xs", testFeedback.success ? "text-emerald-700" : "text-rose-600")} role={testFeedback.success ? "status" : "alert"}>{testFeedback.message}</p> : null}
         </section>
 
-        <section className="space-y-3 border-t border-slate-100 pt-5">
-          <h3 className={SECTION_CLASSNAME}>{t("adminConsole.verificationEmailSection")}</h3>
-          <p className="text-xs text-slate-500" id="verification-email-hint">{t("adminConsole.verificationEmailHint")}</p>
-          <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600" id="verification-email-variables">{t("adminConsole.verificationEmailVariables")}</p>
-          <fieldset className="space-y-3" disabled={isSaving || isTesting}>
-            <Field label={t("adminConsole.verificationEmailSubject")}>
-              <Input
-                aria-describedby="verification-email-hint verification-email-variables verification-email-subject-error"
-                aria-invalid={Boolean(templateErrors.subject)}
-                className="h-9"
-                maxLength={200}
-                onChange={(event) => updateEmailSettings({ verificationEmailSubject: event.target.value })}
-                placeholder={t("adminConsole.verificationEmailDefaultSubject")}
-                value={subject}
-              />
-            </Field>
-            {templateErrors.subject ? <p className="text-xs text-rose-600" id="verification-email-subject-error" role="alert">{t(templateErrors.subject)}</p> : null}
-            <Field label={t("adminConsole.verificationEmailText")}>
-              <textarea
-                aria-describedby="verification-email-hint verification-email-variables verification-email-text-error"
-                aria-invalid={Boolean(templateErrors.text)}
-                className="min-h-32 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50"
-                maxLength={10000}
-                onChange={(event) => updateEmailSettings({ verificationEmailText: event.target.value })}
-                placeholder={t("adminConsole.verificationEmailDefaultText")}
-                rows={6}
-                value={text}
-              />
-            </Field>
-            {templateErrors.text ? <p className="text-xs text-rose-600" id="verification-email-text-error" role="alert">{t(templateErrors.text)}</p> : null}
-            <Button onClick={() => updateEmailSettings({ verificationEmailSubject: "", verificationEmailText: "" })} type="button" variant="outline">
-              {t("adminConsole.verificationEmailReset")}
-            </Button>
-            <p className="text-xs text-slate-500">{t("adminConsole.verificationEmailResetHint")}</p>
-          </fieldset>
-          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
-            <h4 className="text-xs font-semibold text-slate-700">{t("adminConsole.verificationEmailPreview")}</h4>
-            <p className="text-xs text-slate-500">{t("adminConsole.verificationEmailPreviewHint", previewValues)}</p>
-            <p className="whitespace-pre-wrap break-words text-sm font-medium text-slate-900">{subject.trim() ? previewVerificationTemplate(subject, previewValues) : t("adminConsole.verificationEmailDefaultSubject")}</p>
-            <p className="whitespace-pre-wrap break-words text-sm text-slate-700">{text.trim() ? previewVerificationTemplate(text, previewValues) : t("adminConsole.verificationEmailDefaultText")}</p>
-          </div>
-        </section>
+        <VerificationEmailTemplateEditor disabled={isSaving || isTesting} draft={draft} onChange={updateEmailSettings} />
 
         <section className="space-y-3 border-t border-slate-100 pt-5">
           <h3 className={SECTION_CLASSNAME}>{t("adminConsole.feedbackSection")}</h3>

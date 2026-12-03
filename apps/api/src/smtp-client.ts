@@ -1,5 +1,6 @@
 /** Shared, bounded SMTP delivery for Bun/self-hosting and Cloudflare Workers. */
 import type { SmtpConfig } from "./instance-settings-service";
+import { renderFeedbackEmail, renderVerificationEmail as renderSharedVerificationEmail } from "@edgeever/shared/email-templates";
 import type { Socket as NodeSocket } from "node:net";
 import type { connect as connectTls } from "node:tls";
 
@@ -17,7 +18,7 @@ type Feedback = {
   systemInfo?: string | null;
   sender?: { accountId: string; username: string; email: string };
 };
-type TextEmail = { subject: string; text: string; replyTo?: string | null };
+type EmailMessage = { subject: string; text: string; html?: string; replyTo?: string | null };
 const CRLF = "\r\n";
 const DELIVERY_TIMEOUT_MS = 30_000;
 const encoder = new TextEncoder();
@@ -55,31 +56,7 @@ export const getSmtpErrorDetails = (error: unknown) => {
   return { code, phase, message };
 };
 
-export const renderVerificationEmail = (
-  config: SmtpConfig, code: string, locale: string | null, ttlSeconds = 600, purpose: "registration" | "account" = "registration",
-): TextEmail => {
-  const isZh = !locale || locale.startsWith("zh");
-  const siteName = config.siteName?.trim() || "EdgeEver";
-  const lifetime = isZh
-    ? ttlSeconds % 60 === 0 ? `${ttlSeconds / 60} 分钟` : `${ttlSeconds} 秒`
-    : ttlSeconds % 60 === 0 ? `${ttlSeconds / 60} minutes` : `${ttlSeconds} seconds`;
-  const defaultSubject = purpose === "account"
-    ? isZh ? `${siteName} 邮箱绑定验证码：${code}` : `${siteName} account email verification: ${code}`
-    : isZh ? `${siteName} 注册验证码：${code}` : `${siteName} registration code: ${code}`;
-  const defaultText = purpose === "account"
-    ? isZh
-      ? `你正在绑定或验证 ${siteName} 账号邮箱。\n\n验证码：${code}\n\n${ttlSeconds} 秒内有效。请勿向他人提供验证码。如果不是你本人的操作，请忽略这封邮件。`
-      : `You are binding or verifying an ${siteName} account email.\n\nVerification code: ${code}\n\nThe code expires in ${ttlSeconds} seconds. Do not share this code. If this was not you, ignore this email.`
-    : isZh
-      ? `你正在注册 ${siteName}。\n\n验证码：${code}\n\n${lifetime}内有效。如果不是你本人的操作，请忽略这封邮件。`
-      : `Someone is registering an ${siteName} account with this email.\n\nVerification code: ${code}\n\nThe code expires in ${lifetime}. If this was not you, ignore this email.`;
-  const values = { code, expiresMinutes: String(ttlSeconds / 60), siteName };
-  const render = (template: string) => template.replace(/\{(code|expiresMinutes|siteName)\}/g, (_, name: keyof typeof values) => values[name]);
-  return {
-    subject: config.verificationEmailSubject?.trim() ? render(config.verificationEmailSubject) : defaultSubject,
-    text: config.verificationEmailText?.trim() ? render(config.verificationEmailText) : defaultText,
-  };
-};
+export { renderSharedVerificationEmail as renderVerificationEmail };
 
 
 // Cleanup must neither hang delivery nor overturn the final DATA acknowledgement.
@@ -450,7 +427,9 @@ const encodeHeaderValue = (value: string): string => {
   return words.join(`${CRLF} `);
 };
 
-const buildMessage = (config: SmtpConfig, to: string, email: TextEmail) => {
+const wrapBase64 = (value: string) => value.match(/.{1,76}/g)?.join(CRLF) ?? "";
+
+const buildMessage = (config: SmtpConfig, to: string, email: EmailMessage) => {
   const from = mailbox(config.fromAddress, "sender");
   mailbox(to, "recipient");
   const replyTo = email.replyTo == null ? undefined : mailbox(email.replyTo, "Reply-To");
@@ -458,25 +437,43 @@ const buildMessage = (config: SmtpConfig, to: string, email: TextEmail) => {
   const fromHeader = name
     ? `${/^[\x20-\x7e]*$/.test(config.fromName!) ? `"${name.replace(/(["\\])/g, "\\$1")}"` : name} <${from}>`
     : from;
+  const boundary = email.html === undefined ? undefined : `edgeever-${crypto.randomUUID()}`;
+  const contentHeaders = boundary
+    ? [`Content-Type: multipart/alternative; boundary="${boundary}"`]
+    : ["Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64"];
+  const body = boundary
+    ? [
+      `--${boundary}`,
+      "Content-Type: text/plain; charset=UTF-8",
+      "Content-Transfer-Encoding: base64",
+      "",
+      wrapBase64(encodeBase64(email.text)),
+      `--${boundary}`,
+      "Content-Type: text/html; charset=UTF-8",
+      "Content-Transfer-Encoding: base64",
+      "",
+      wrapBase64(encodeBase64(email.html!)),
+      `--${boundary}--`,
+    ].join(CRLF)
+    : wrapBase64(encodeBase64(email.text));
   return [
     `From: ${fromHeader}`,
     `To: <${to}>`,
     ...(replyTo ? [`Reply-To: <${replyTo}>`] : []),
     `Subject: ${encodeHeaderValue(email.subject)}`,
     "MIME-Version: 1.0",
-    "Content-Type: text/plain; charset=UTF-8",
-    "Content-Transfer-Encoding: base64",
+    ...contentHeaders,
     `Date: ${new Date().toUTCString()}`,
     `Message-ID: <${crypto.randomUUID()}@edgeever>`,
     "",
-    encodeBase64(email.text).match(/.{1,76}/g)?.join(CRLF) ?? "",
+    body,
     ".",
   ].join(CRLF);
 };
 
 /** Optional transport/deadline injection is for deterministic offline tests. */
 export const createSmtpMailer = (options: { connect?: SocketFactory; timeoutMs?: number } = {}) => {
-  const sendTextEmail = async (config: SmtpConfig, to: string, email: TextEmail): Promise<void> => {
+  const sendEmail = async (config: SmtpConfig, to: string, email: EmailMessage): Promise<void> => {
     if ([993, 995, 143, 110].includes(config.port)) {
       throw new SmtpDeliveryError("configuration", "smtp_receiving_port", new Error("IMAP/POP3 receiving port cannot send SMTP email"));
     }
@@ -524,34 +521,20 @@ export const createSmtpMailer = (options: { connect?: SocketFactory; timeoutMs?:
 
   return {
     sendRegistrationCodeEmail: async (config: SmtpConfig, to: string, code: string, locale: string | null, ttlSeconds = 600): Promise<void> => {
-      await sendTextEmail(config, to, renderVerificationEmail(config, code, locale, ttlSeconds));
+      await sendEmail(config, to, renderSharedVerificationEmail(config, code, locale, ttlSeconds));
     },
     sendAccountEmailCodeEmail: async (config: SmtpConfig, to: string, code: string, locale: string | null, ttlSeconds: number): Promise<void> => {
-      await sendTextEmail(config, to, renderVerificationEmail(config, code, locale, ttlSeconds, "account"));
+      await sendEmail(config, to, renderSharedVerificationEmail(config, code, locale, ttlSeconds, "account"));
     },
     sendSmtpTestEmail: async (config: SmtpConfig, to: string, locale: string | null, ttlSeconds = 600): Promise<void> => {
-      const email = renderVerificationEmail(config, "123456", locale, ttlSeconds);
       const notice = !locale || locale.startsWith("zh")
         ? "这是一封 SMTP 测试邮件。以下验证码仅用于预览，不能用于注册或绑定邮箱。"
         : "This is an SMTP test email. The sample code below cannot be used to register or verify an account.";
-      await sendTextEmail(config, to, { subject: `[SMTP TEST] ${email.subject}`, text: `${notice}\n\n${email.text}` });
+      const email = renderSharedVerificationEmail(config, "123456", locale, ttlSeconds, "registration", { notice });
+      await sendEmail(config, to, { ...email, subject: `[SMTP TEST] ${email.subject}` });
     },
     sendFeedbackEmail: async (config: SmtpConfig, to: string, feedback: Feedback): Promise<void> => {
-      const text = [
-        ...(feedback.sender ? [
-          `Account / 账号: ${feedback.sender.username}`,
-          `Account ID / 账号 ID: ${feedback.sender.accountId}`,
-          `Verified email / 已验证邮箱: ${feedback.sender.email}`,
-          "",
-        ] : []),
-        feedback.content,
-        ...(feedback.systemInfo ? ["", "--- System information / 系统信息 ---", feedback.systemInfo] : []),
-      ].join("\n");
-      await sendTextEmail(config, to, {
-        subject: "EdgeEver 用户反馈 / User feedback",
-        text,
-        replyTo: feedback.replyTo,
-      });
+      await sendEmail(config, to, renderFeedbackEmail(config, feedback));
     },
   };
 };

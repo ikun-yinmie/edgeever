@@ -22,6 +22,19 @@ export const getSmtpSettingsError = ({ smtpHost, smtpPort, smtpSecure }: Pick<In
   return null;
 };
 
+export const hasCustomVerificationTemplate = (settings: {
+  verificationEmailSubject?: string | null;
+  verificationEmailText?: string | null;
+}) => Boolean(settings.verificationEmailSubject?.trim() || settings.verificationEmailText?.trim());
+
+export const insertVerificationVariable = (
+  text: string, variable: string, start: number | null, end: number | null,
+) => {
+  const from = Math.max(0, Math.min(text.length, start ?? text.length));
+  const to = Math.max(from, Math.min(text.length, end ?? from));
+  return { value: text.slice(0, from) + variable + text.slice(to), caret: from + variable.length };
+};
+
 export const getVerificationTemplateErrors = (subject: string, text: string) => ({
   subject: subject.length > 200 || /[\r\n]/.test(subject) || subject.includes("{code}")
     ? "adminConsole.verificationEmailSubjectError" : null,

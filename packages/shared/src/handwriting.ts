@@ -39,6 +39,7 @@ export type HandwritingCanvasLabels = {
   pen: string;
   color: string;
   width: string;
+  eraserWidth: string;
   eraser: string;
   pan: string;
   undo: string;
@@ -288,12 +289,12 @@ const svgFallbackMarkup = (strokes: HandwritingStroke[], height = HANDWRITING_CA
 const labelsForLanguage = (language: string): HandwritingCanvasLabels => {
   const normalized = language.toLowerCase();
   if (normalized.startsWith("zh")) {
-    return { canvas: "手写画布", pen: "画笔", color: "颜色", width: "笔画粗细", eraser: "橡皮擦", pan: "移动画布", undo: "撤销", clear: "清空", window: "窗口画布", page: "整篇画布", pageHint: "正文已保留，切回窗口画布即可继续编辑文字。", resize: "调整画布大小", resizeHint: "拖动右下角调整大小；方向键微调，Shift 加速，Enter 重置，Esc 取消。" };
+    return { canvas: "手写画布", pen: "画笔", color: "颜色", width: "画笔粗细", eraserWidth: "橡皮粗细", eraser: "橡皮擦", pan: "移动画布", undo: "撤销", clear: "清空", window: "窗口画布", page: "整篇画布", pageHint: "正文已保留，切回窗口画布即可继续编辑文字。", resize: "调整画布大小", resizeHint: "拖动右下角调整大小；方向键微调，Shift 加速，Enter 重置，Esc 取消。" };
   }
   if (normalized.startsWith("ja")) {
-    return { canvas: "手書きキャンバス", pen: "ペン", color: "色", width: "線の太さ", eraser: "消しゴム", pan: "キャンバスを移動", undo: "元に戻す", clear: "クリア", window: "ウィンドウ表示", page: "ノート全体", pageHint: "本文は保持されています。ウィンドウ表示に戻すと編集できます。", resize: "キャンバスのサイズを変更", resizeHint: "右下をドラッグ、矢印キーで調整、Shift で加速、Enter でリセット、Esc でキャンセル。" };
+    return { canvas: "手書きキャンバス", pen: "ペン", color: "色", width: "ペンの太さ", eraserWidth: "消しゴムの太さ", eraser: "消しゴム", pan: "キャンバスを移動", undo: "元に戻す", clear: "クリア", window: "ウィンドウ表示", page: "ノート全体", pageHint: "本文は保持されています。ウィンドウ表示に戻すと編集できます。", resize: "キャンバスのサイズを変更", resizeHint: "右下をドラッグ、矢印キーで調整、Shift で加速、Enter でリセット、Esc でキャンセル。" };
   }
-  return { canvas: HANDWRITING_CANVAS_LABEL, pen: "Pen", color: "Color", width: "Width", eraser: "Eraser", pan: "Pan canvas", undo: "Undo", clear: "Clear", window: "Window canvas", page: "Full note canvas", pageHint: "Your text is preserved. Switch to window canvas to edit it.", resize: "Resize canvas", resizeHint: "Drag the corner or use arrow keys; Shift for larger steps, Enter to reset, Esc to cancel." };
+  return { canvas: HANDWRITING_CANVAS_LABEL, pen: "Pen", color: "Color", width: "Pen width", eraserWidth: "Eraser size", eraser: "Eraser", pan: "Pan canvas", undo: "Undo", clear: "Clear", window: "Window canvas", page: "Full note canvas", pageHint: "Your text is preserved. Switch to window canvas to edit it.", resize: "Resize canvas", resizeHint: "Drag the corner or use arrow keys; Shift for larger steps, Enter to reset, Esc to cancel." };
 };
 
 const createId = () => {
@@ -351,7 +352,9 @@ const segmentDistanceSquared = (
   );
 };
 
-const ERASER_RADIUS = 14;
+const DEFAULT_ERASER_WIDTH = 28;
+const MIN_ERASER_WIDTH = 1;
+const MAX_ERASER_WIDTH = 96;
 const GEOMETRY_EPSILON = 1e-9;
 
 /** Parameter interval of an ink segment inside a swept circular eraser. */
@@ -409,7 +412,7 @@ const erasedInterval = (
 
 /** Split surviving polylines, retaining the existing portable stroke format. */
 const eraseHandwritingSweep = (
-  strokes: HandwritingStroke[], start: HandwritingPoint, end: HandwritingPoint,
+  strokes: HandwritingStroke[], start: HandwritingPoint, end: HandwritingPoint, radius: number,
 ): HandwritingStroke[] => {
   const result: HandwritingStroke[] = [];
   const ids = new Set(strokes.map((stroke) => stroke.id));
@@ -417,7 +420,7 @@ const eraseHandwritingSweep = (
     const pressureWidth = (pressure: number) => round(stroke.width * (0.25 + pressure * 0.75));
     if (stroke.points.length === 1) {
       if (pointSegmentDistanceSquared(stroke.points[0]!, start, end)
-        >= (ERASER_RADIUS + pressureWidth(stroke.points[0]!.pressure) / 2) ** 2) result.push(stroke);
+        >= (radius + pressureWidth(stroke.points[0]!.pressure) / 2) ** 2) result.push(stroke);
       continue;
     }
     const fragments: HandwritingPoint[][] = [];
@@ -431,7 +434,7 @@ const eraseHandwritingSweep = (
       const from = stroke.points[index - 1]!;
       const to = stroke.points[index]!;
       const interval = erasedInterval(from, to, start, end,
-        ERASER_RADIUS + pressureWidth((from.pressure + to.pressure) / 2) / 2);
+        radius + pressureWidth((from.pressure + to.pressure) / 2) / 2);
       if (!interval) {
         if (!fragment.length) fragment.push(from);
         fragment.push(to);
@@ -507,10 +510,14 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
   let mode: "pen" | "eraser" | "pan" = "pen";
   let color = normalizeHandwritingColor(options.initialColor);
   let width = normalizeHandwritingWidth(options.initialWidth);
+  let eraserWidth = DEFAULT_ERASER_WIDTH;
+  let widthMode: "pen" | "eraser" = "pen";
   type Draft = { pointerId: number; points: HandwritingPoint[]; mode: "pen" | "eraser"; color: string; width: number };
   let active: Draft | null = null;
   let eraserPreview: { draft: Draft; source: HandwritingStroke[]; strokes: HandwritingStroke[]; processed: number; limited: boolean } | null = null;
   let destroyed = false;
+  let panning: { pointerId: number; x: number; y: number; left: number; top: number } | null = null;
+  let widthDrag: { pointerId: number; draggable: boolean } | null = null;
   let resizing: {
     pointerId: number; x: number; y: number; width: number; height: number;
     nextWidth: number; nextHeight: number; maxWidth: number;
@@ -596,7 +603,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
   widthInput.max = String(MAX_STROKE_WIDTH);
   widthInput.step = "0.5";
   widthInput.value = String(width);
-  widthInput.style.cssText = "width:88px;vertical-align:middle;touch-action:manipulation;accent-color:#16a06e;";
+  widthInput.style.cssText = "width:88px;vertical-align:middle;touch-action:none;accent-color:#16a06e;";
   colorLabel.appendChild(colorText);
   colorLabel.appendChild(colorInput);
   for (const swatch of colorSwatches) colorLabel.appendChild(swatch);
@@ -664,7 +671,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     while (eraserPreview.processed < draft.points.length && !eraserPreview.limited) {
       const index = eraserPreview.processed++;
       const next = eraseHandwritingSweep(eraserPreview.strokes,
-        draft.points[Math.max(0, index - 1)]!, draft.points[index]!);
+        draft.points[Math.max(0, index - 1)]!, draft.points[index]!, draft.width / 2);
       if (!withinStrokeLimits(next)) {
         eraserPreview.limited = true;
         eraserPreview.strokes = source;
@@ -692,7 +699,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
       const cursor = document.createElementNS(SVG_NAMESPACE, "circle");
       cursor.setAttribute("cx", String(point.x));
       cursor.setAttribute("cy", String(point.y));
-      cursor.setAttribute("r", String(ERASER_RADIUS));
+      cursor.setAttribute("r", String(active.width / 2));
       cursor.setAttribute("fill", "#ef444410");
       cursor.setAttribute("stroke", "#ef4444");
       cursor.setAttribute("stroke-width", "1");
@@ -799,6 +806,15 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     return true;
   };
 
+  const finishPan = () => {
+    const draft = panning;
+    panning = null;
+    if (draft) {
+      try { surface.releasePointerCapture(draft.pointerId); } catch { /* capture may already be lost */ }
+    }
+    surface.style.cursor = !destroyed && editor.isEditable && mode === "pan" ? "grab" : "";
+  };
+
   const updateControls = () => {
     const labels = locale();
     toolbar.setAttribute("aria-label", labels.canvas);
@@ -819,14 +835,20 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     colorText.textContent = `${labels.color} `;
     colorInput.setAttribute("aria-label", labels.color);
     colorInput.setAttribute("data-tooltip", `${labels.color} · custom`);
-    widthLabel.setAttribute("aria-label", labels.width);
-    widthLabel.dataset.label = labels.width;
-    widthText.textContent = `${labels.width} `;
-    widthInput.setAttribute("aria-label", labels.width);
+    const widthLabelText = widthMode === "eraser" ? labels.eraserWidth : labels.width;
+    widthLabel.setAttribute("aria-label", widthLabelText);
+    widthLabel.dataset.label = widthLabelText;
+    widthText.textContent = `${widthLabelText} `;
+    widthInput.setAttribute("aria-label", widthLabelText);
+    widthInput.min = String(widthMode === "eraser" ? MIN_ERASER_WIDTH : MIN_STROKE_WIDTH);
+    widthInput.max = String(widthMode === "eraser" ? MAX_ERASER_WIDTH : MAX_STROKE_WIDTH);
     const editable = editor.isEditable;
     toolbar.hidden = !editable;
     // Inline display:flex overrides the browser's [hidden] rule.
     toolbar.style.display = editable ? "flex" : "none";
+    if (!editable && panning) finishPan();
+    if (!editable) finishWidthDrag();
+    surface.style.cursor = editable && mode === "pan" ? panning ? "grabbing" : "grab" : "";
     const touchAction = !editable ? "auto" : mode === "pan" ? "pan-y" : "none";
     surface.style.touchAction = touchAction;
     svg.style.touchAction = touchAction;
@@ -872,18 +894,21 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
       swatch.setAttribute("data-tooltip", swatch.getAttribute("data-color") ?? "");
       swatch.dataset.active = String(selected);
     }
-    widthInput.value = String(width);
+    widthInput.value = String(widthMode === "eraser" ? eraserWidth : width);
     status.hidden = !editable || !(limitReached || atCapacity());
     status.textContent = status.hidden ? "" : `Canvas limit reached (${strokes.length}/${MAX_HANDWRITING_STROKES} strokes; ${pointCount(strokes)}/${MAX_HANDWRITING_POINTS_TOTAL} points; ${MAX_HANDWRITING_POINTS_PER_STROKE} points/stroke). ${labels.undo} / ${labels.eraser} / ${labels.clear}`;
   };
   const setMode = (next: "pen" | "eraser" | "pan") => {
     if (destroyed || !editor.isEditable) return;
+    finishPan();
     finishDraft();
     mode = next;
+    if (next !== "pan") widthMode = next;
     updateControls();
   };
   const setLayout = (layout: HandwritingCanvasLayout) => {
     if (destroyed || !editor.isEditable) return;
+    finishPan();
     cancelResize();
     finishDraft();
     const latest = freshNode();
@@ -927,8 +952,36 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
       updateControls();
     }
   });
+  // A draggable atom otherwise starts HTML drag-and-drop after the first
+  // slider movement, cancelling the browser's native range gesture.
+  const finishWidthDrag = () => {
+    if (!widthDrag) return;
+    const draft = widthDrag;
+    widthDrag = null;
+    dom.draggable = draft.draggable;
+  };
+  widthInput.addEventListener("pointerdown", (event) => {
+    if (destroyed || !editor.isEditable || widthDrag || event.button !== 0 || event.isPrimary === false) return;
+    event.stopPropagation();
+    widthDrag = { pointerId: event.pointerId, draggable: dom.draggable };
+    dom.draggable = false;
+    // Do not preventDefault: retain native dragging, focus, and keyboard input.
+  });
+  const endWidthDrag = (event: PointerEvent) => {
+    if (widthDrag?.pointerId === event.pointerId) finishWidthDrag();
+  };
+  const widthWindow = dom.ownerDocument.defaultView;
+  widthWindow?.addEventListener("pointerup", endWidthDrag, true);
+  widthWindow?.addEventListener("pointercancel", endWidthDrag, true);
+  widthWindow?.addEventListener("blur", finishWidthDrag);
   widthInput.addEventListener("input", () => {
-    if (!destroyed && editor.isEditable) width = normalizeHandwritingWidth(widthInput.value);
+    if (destroyed || !editor.isEditable) return;
+    if (widthMode === "eraser") {
+      const value = Number(widthInput.value);
+      eraserWidth = clamp(Number.isFinite(value) ? value : DEFAULT_ERASER_WIDTH, MIN_ERASER_WIDTH, MAX_ERASER_WIDTH);
+    } else {
+      width = normalizeHandwritingWidth(widthInput.value);
+    }
   });
   undoButton.addEventListener("click", (event) => {
     event.preventDefault();
@@ -1112,6 +1165,43 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
   resizeWindow?.addEventListener("keydown", resizeKey, true);
   resizeWindow?.addEventListener("blur", cancelResize);
 
+  // Touch keeps native scrolling/inertia; mouse and stylus need explicit grab scrolling.
+  const panDown = (event: PointerEvent) => {
+    if (destroyed || !editor.isEditable || mode !== "pan" || event.pointerType === "touch"
+      || panning || active || resizing || event.button !== 0 || event.isPrimary === false) return;
+    event.preventDefault();
+    event.stopPropagation();
+    panning = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: surface.scrollLeft, top: surface.scrollTop };
+    surface.style.cursor = "grabbing";
+    try { surface.setPointerCapture(event.pointerId); } catch { /* window listeners cover capture failures */ }
+  };
+  const panMove = (event: PointerEvent) => {
+    if (!panning || panning.pointerId !== event.pointerId) return;
+    if (destroyed || !editor.isEditable || mode !== "pan") { finishPan(); return; }
+    event.preventDefault();
+    event.stopPropagation();
+    surface.scrollLeft = panning.left + panning.x - event.clientX;
+    surface.scrollTop = panning.top + panning.y - event.clientY;
+  };
+  const panUp = (event: PointerEvent) => {
+    if (panning?.pointerId !== event.pointerId) return;
+    panMove(event);
+    finishPan();
+  };
+  const panCancel = (event: PointerEvent) => {
+    if (panning?.pointerId === event.pointerId) finishPan();
+  };
+  surface.addEventListener("pointerdown", panDown, { passive: false });
+  surface.addEventListener("pointermove", panMove, { passive: false });
+  surface.addEventListener("pointerup", panUp, { passive: false });
+  surface.addEventListener("pointercancel", panCancel);
+  surface.addEventListener("lostpointercapture", panCancel);
+  dom.addEventListener("focusout", finishPan);
+  resizeWindow?.addEventListener("pointermove", panMove, { passive: false });
+  resizeWindow?.addEventListener("pointerup", panUp, { passive: false });
+  resizeWindow?.addEventListener("pointercancel", panCancel);
+  resizeWindow?.addEventListener("blur", finishPan);
+
   const draftPointLimit = () => active?.mode === "eraser" ? MAX_HANDWRITING_POINTS_PER_STROKE
     : Math.min(MAX_HANDWRITING_POINTS_PER_STROKE, MAX_HANDWRITING_POINTS_TOTAL - pointCount(strokes));
   const finishAtLimit = () => {
@@ -1129,7 +1219,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     event.preventDefault();
     event.stopPropagation();
     limitReached = false;
-    active = { pointerId: event.pointerId, points: [point], mode, color, width };
+    active = { pointerId: event.pointerId, points: [point], mode, color, width: mode === "eraser" ? eraserWidth : width };
     try { surface.setPointerCapture(event.pointerId); } catch { /* iOS WebViews can capture only attached pointers */ }
     renderStrokes();
     updateControls();
@@ -1214,6 +1304,8 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     const nextStrokes = normalizeHandwritingStrokes(next.attrs.strokesJson, next.attrs.height);
     if (resizing && (next.attrs.id !== current.attrs.id || next.attrs.layout !== current.attrs.layout
       || next.attrs.windowWidth !== current.attrs.windowWidth || next.attrs.windowHeight !== current.attrs.windowHeight)) takeResize();
+    if (panning && (next.attrs.id !== current.attrs.id || next.attrs.layout !== current.attrs.layout
+      || next.attrs.windowWidth !== current.attrs.windowWidth || next.attrs.windowHeight !== current.attrs.windowHeight)) finishPan();
     if (next.attrs.id !== current.attrs.id) takeDraft();
     // External history or remote ink invalidates local snapshots. Never undo a
     // local action by restoring stale strokes over newly received remote ink.
@@ -1239,6 +1331,21 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
       // Teardown can run inside dispatch while the node is being removed.
       // Discard its draft before releasing capture; never dispatch here.
       destroyed = true;
+      finishWidthDrag();
+      widthWindow?.removeEventListener("pointerup", endWidthDrag, true);
+      widthWindow?.removeEventListener("pointercancel", endWidthDrag, true);
+      widthWindow?.removeEventListener("blur", finishWidthDrag);
+      finishPan();
+      surface.removeEventListener("pointerdown", panDown);
+      surface.removeEventListener("pointermove", panMove);
+      surface.removeEventListener("pointerup", panUp);
+      surface.removeEventListener("pointercancel", panCancel);
+      surface.removeEventListener("lostpointercapture", panCancel);
+      dom.removeEventListener("focusout", finishPan);
+      resizeWindow?.removeEventListener("pointermove", panMove);
+      resizeWindow?.removeEventListener("pointerup", panUp);
+      resizeWindow?.removeEventListener("pointercancel", panCancel);
+      resizeWindow?.removeEventListener("blur", finishPan);
       viewUpdates.delete(syncEditable);
       takeDraft();
       takeResize();

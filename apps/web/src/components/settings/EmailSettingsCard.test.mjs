@@ -5,9 +5,27 @@ import { ApiRequestError, createEdgeEverClient } from "@edgeever/client";
 import { enUS } from "../../../../../packages/shared/src/i18n/en-US.ts";
 import { ja } from "../../../../../packages/shared/src/i18n/ja.ts";
 import { zhCN } from "../../../../../packages/shared/src/i18n/zh-CN.ts";
+import * as emailSettings from "./email-settings.ts";
 import { getSmtpSettingsError, getVerificationPreviewValues, getVerificationTemplateErrors, hasUnsavedSmtpSettings, previewVerificationTemplate } from "./email-settings.ts";
 
-const source = readFileSync(new URL("./EmailSettingsCard.tsx", import.meta.url), "utf8");
+// The editor must distinguish inherited defaults from an explicit site override.
+describe("verification template editing", () => {
+  test("detects independent defaults without treating blank or legacy null values as custom", () => {
+    expect(typeof emailSettings.hasCustomVerificationTemplate).toBe("function");
+    const custom = emailSettings.hasCustomVerificationTemplate;
+    expect(custom({ verificationEmailSubject: null, verificationEmailText: "  " })).toBe(false);
+    expect(custom({ verificationEmailSubject: "Verify", verificationEmailText: "" })).toBe(true);
+    expect(custom({ verificationEmailSubject: "", verificationEmailText: "{code}" })).toBe(true);
+  });
+
+  test("inserts a variable at the saved selection without losing surrounding text", () => {
+    expect(typeof emailSettings.insertVerificationVariable).toBe("function");
+    expect(emailSettings.insertVerificationVariable("Hello world!", "{code}", 6, 11)).toEqual({ value: "Hello {code}!", caret: 12 });
+    expect(emailSettings.insertVerificationVariable("Text", "{siteName}", null, null)).toEqual({ value: "Text{siteName}", caret: 14 });
+  });
+});
+
+const source = ["./EmailSettingsCard.tsx", "./VerificationEmailTemplateEditor.tsx"].map((path) => readFileSync(new URL(path, import.meta.url), "utf8")).join("\n");
 const saved = {
   smtpHost: "smtp.example.com", smtpPort: 587, smtpSecure: false, smtpUsername: "sender@example.com",
   smtpFromAddress: "sender@example.com", smtpFromName: "Site", verificationEmailSubject: "", verificationEmailText: "",

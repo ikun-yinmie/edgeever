@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { runInNewContext } from "node:vm";
 import { transformSync } from "esbuild";
+import * as emailTemplateRenderers from "@edgeever/shared/email-templates";
 import { createSmtpMailer, getSmtpErrorDetails, renderVerificationEmail, sendAccountEmailCodeEmail, sendFeedbackEmail, sendRegistrationCodeEmail } from "./smtp-client.ts";
 
 const CRLF = "\r\n";
@@ -148,9 +149,35 @@ function decodeMessage(raw) {
   const split = message.indexOf("\r\n\r\n");
   const headers = message.slice(0, split).replace(/\r\n[ \t]+/g, " ");
   const body = message.slice(split + 4);
+  const boundary = headers.match(/^Content-Type: multipart\/alternative;\s*boundary="([^"]+)"$/im)?.[1];
+  const parts = boundary
+    ? body.split(`--${boundary}`).slice(1).flatMap((chunk) => {
+      if (chunk.startsWith("--")) return [];
+      const content = chunk.replace(/^\r\n/, "").replace(/\r\n$/, "");
+      const partSplit = content.indexOf("\r\n\r\n");
+      if (partSplit < 0) return [];
+      const partHeaders = content.slice(0, partSplit);
+      const encodedBody = content.slice(partSplit + 4);
+      return [{
+        headers: partHeaders,
+        contentType: partHeaders.match(/^Content-Type: ([^;]+)/im)?.[1]?.toLowerCase(),
+        transferEncoding: partHeaders.match(/^Content-Transfer-Encoding: (.*)$/im)?.[1]?.toLowerCase(),
+        encodedBody,
+        text: Buffer.from(encodedBody.replace(/\r\n/g, ""), "base64").toString("utf8"),
+      }];
+    })
+    : [{
+      headers,
+      contentType: "text/plain",
+      transferEncoding: "base64",
+      encodedBody: body,
+      text: Buffer.from(body.replace(/\r\n/g, ""), "base64").toString("utf8"),
+    }];
   return {
-    headers, body,
-    text: Buffer.from(body.replace(/\r\n/g, ""), "base64").toString("utf8"),
+    headers, body, boundary, parts,
+    text: parts.find((part) => part.contentType === "text/plain")?.text,
+    html: parts.find((part) => part.contentType === "text/html")?.text,
+    textBody: parts.find((part) => part.contentType === "text/plain")?.encodedBody,
     subject: headers.match(/^Subject: (.*)$/m)?.[1].replace(/=\?UTF-8\?B\?([^?]+)\?=(?: )?/g, (_, value) => Buffer.from(value, "base64").toString("utf8")),
   };
 }
@@ -193,7 +220,7 @@ describe("SMTP diagnostics and editable verification messages", () => {
 
   test.each(["registration", "account"])("renders custom %s templates with exact expiry and literal replacement values", (purpose) => {
     const email = renderVerificationEmail({ ...config, siteName: "My $& site", verificationEmailSubject: "{siteName} verification", verificationEmailText: "{siteName}: {code}, again {code}; {expiresMinutes} min" }, "654321", "en-US", 30, purpose);
-    expect(email).toEqual({ subject: "My $& site verification", text: "My $& site: 654321, again 654321; 0.5 min" });
+    expect(email).toMatchObject({ subject: "My $& site verification", text: "My $& site: 654321, again 654321; 0.5 min" });
   });
 
   test("empty templates retain locale-specific defaults and the site name", () => {
@@ -216,6 +243,63 @@ describe("SMTP diagnostics and editable verification messages", () => {
 });
 
 describe("shared SMTP protocol and mail rendering", () => {
+  test("renders every delivery as safe text-first multipart alternatives", async () => {
+    const templateConfig = {
+      ...config,
+      siteName: "Test Site",
+      verificationEmailSubject: "Saved {siteName} verification",
+      verificationEmailText: "Saved code {code}; expires in {expiresSeconds} seconds.",
+    };
+    const samples = [];
+    const deliver = async (send) => {
+      const transport = scriptedTransport([...setupSteps(), ...deliverySteps()]);
+      await send(mailerFor(transport));
+      expect(transport.completed).toBe(true);
+      samples.push(decodeMessage(transport.writes.at(-1)));
+    };
+    const unsafeCode = '<img src=x onerror=alert(1)>';
+    await deliver((mailer) => mailer.sendRegistrationCodeEmail(templateConfig, recipient, unsafeCode, "en-US", 75));
+    await deliver((mailer) => mailer.sendAccountEmailCodeEmail(templateConfig, recipient, "654321", "en-US", 75));
+    await deliver((mailer) => mailer.sendFeedbackEmail(config, recipient, {
+      content: "Custom feedback <img src=x onerror=alert(1)>\r\nBcc: victim@example.invalid",
+      replyTo: feedback.replyTo,
+      systemInfo: "Custom system information",
+    }));
+    await deliver((mailer) => mailer.sendSmtpTestEmail(templateConfig, recipient, "en-US", 75));
+
+    const boundaries = samples.map((message) => {
+      expect(message.headers).toMatch(/^Content-Type: multipart\/alternative; boundary="[A-Za-z0-9._-]+"$/m);
+      expect(message.parts.map((part) => part.contentType)).toEqual(["text/plain", "text/html"]);
+      expect(message.parts.map((part) => part.transferEncoding)).toEqual(["base64", "base64"]);
+      for (const part of message.parts) {
+        expect(part.headers).toMatch(/^Content-Type: text\/(?:plain|html); charset=UTF-8$/m);
+        expect(part.encodedBody.split(CRLF).every((line) => line.length <= 76)).toBe(true);
+        expect(part.encodedBody).toMatch(/^[A-Za-z0-9+/=\r\n]*$/);
+      }
+      expect(message.html).toBeTruthy();
+      expect(message.html).not.toMatch(/<img\s+src=x\s+onerror=/i);
+      expect(message.headers).not.toMatch(/^Bcc:/im);
+      return message.boundary;
+    });
+    expect(new Set(boundaries).size).toBe(samples.length);
+    expect(samples[0].text).toContain(`Saved code ${unsafeCode}; expires in 75 seconds.`);
+    expect(samples[0].html).not.toContain(unsafeCode);
+    expect(samples[0].html).toContain("&lt;img");
+    expect(samples[1].text).toContain("Saved code 654321; expires in 75 seconds.");
+    expect(samples[1].text).not.toContain(unsafeCode);
+    expect(samples[2].headers).toContain(`Reply-To: <${feedback.replyTo}>`);
+    expect(samples[2].text).toContain("Custom feedback <img src=x onerror=alert(1)>\r\nBcc: victim@example.invalid");
+    expect(samples[2].text).toContain("Custom system information");
+    expect(samples[2].html).not.toContain("<img src=x onerror=");
+    expect(samples[3].subject).toBe("[SMTP TEST] Saved Test Site verification");
+    expect(samples[3].text).toContain("This is an SMTP test email.");
+    expect(samples[3].html).toContain("This is an SMTP test email.");
+    expect(samples[3].text).toContain("Saved code 123456; expires in 75 seconds.");
+    expect(samples[3].html).toContain(">123456</span>");
+    expect(samples[3].html).toContain("; expires in 75 seconds.");
+    expect(samples.flatMap((message) => message.parts.map((part) => part.text)).join("\n")).not.toContain("000000");
+  });
+
   test("STARTTLS -> new EHLO -> UTF-8 AUTH LOGIN -> configured sender/recipient -> base64 feedback", async () => {
     const transport = scriptedTransport([...setupSteps({ firstEhlo: ehlo.replace("LOGIN PLAIN", "PLAIN") }), ...deliverySteps()], { fragment: true });
     await mailerFor(transport).sendFeedbackEmail(config, recipient, feedback);
@@ -227,7 +311,7 @@ describe("shared SMTP protocol and mail rendering", () => {
     expect(message.headers).toContain(` <${config.fromAddress}>`);
     expect(message.headers).toMatch(/^From: =\?UTF-8\?B\?/);
     expect(message.headers).not.toContain('From: "=?UTF-8?B?');
-    expect(message.headers).toContain("Content-Transfer-Encoding: base64");
+    expect(message.parts.map((part) => part.transferEncoding)).toEqual(["base64", "base64"]);
     expect(message.subject).toBe("EdgeEver 用户反馈 / User feedback");
     expect(message.text).toBe(`${feedback.content}\n\n--- System information / 系统信息 ---\n${feedback.systemInfo}`);
     expect(transport.events).not.toContain("QUIT");
@@ -257,9 +341,9 @@ describe("shared SMTP protocol and mail rendering", () => {
     await mailerFor(transport).sendAccountEmailCodeEmail(config, recipient, "654321", locale, 75);
     const message = decodeMessage(transport.writes.at(-1));
     expect(transport.completed).toBe(true);
-    expect(message.subject).toBe(locale === "zh-CN" ? "EdgeEver 邮箱绑定验证码：654321" : "EdgeEver account email verification: 654321");
+    expect(message.subject).toBe(locale === "zh-CN" ? "EdgeEver 邮箱验证" : "EdgeEver account email verification");
     expect(message.text).toContain("654321");
-    expect(message.text).toContain(locale === "zh-CN" ? "75 秒内有效" : "75 seconds");
+    expect(message.text).toContain(locale === "zh-CN" ? "75 秒" : "75 seconds");
     expect(message.text).not.toContain("10 minutes");
     expect(message.headers).not.toContain("Reply-To:");
   });
@@ -331,15 +415,15 @@ describe("shared SMTP protocol and mail rendering", () => {
     await mailerFor(transport, 2000).sendFeedbackEmail(config, recipient, { content });
     const message = decodeMessage(transport.writes.at(-1));
     expect(message.text).toBe(content);
-    expect(message.body.split(CRLF).every((line) => line.length <= 76)).toBe(true);
-    expect(message.body).toMatch(/^[A-Za-z0-9+/=\r\n]+$/);
+    expect(message.textBody.split(CRLF).every((line) => line.length <= 76)).toBe(true);
+    expect(message.textBody).toMatch(/^[A-Za-z0-9+/=\r\n]+$/);
     for (const word of message.headers.match(/=\?UTF-8\?B\?[^?]+\?=/g)) expect(word.length).toBeLessThanOrEqual(75);
   });
 
   test.each([
-    [null, "EdgeEver 注册验证码：123456", "你正在注册 EdgeEver。\n\n验证码：123456\n\n10 分钟内有效。如果不是你本人的操作，请忽略这封邮件。"],
-    ["zh-TW", "EdgeEver 注册验证码：123456", "你正在注册 EdgeEver。\n\n验证码：123456\n\n10 分钟内有效。如果不是你本人的操作，请忽略这封邮件。"],
-    ["en-US", "EdgeEver registration code: 123456", "Someone is registering an EdgeEver account with this email.\n\nVerification code: 123456\n\nThe code expires in 10 minutes. If this was not you, ignore this email."],
+    [null, "EdgeEver 注册验证码", "你正在注册 EdgeEver。\n\n验证码：123456\n\n600 秒内有效。请勿向他人提供验证码。如果不是你本人的操作，请忽略这封邮件。"],
+    ["zh-TW", "EdgeEver 注册验证码", "你正在注册 EdgeEver。\n\n验证码：123456\n\n600 秒内有效。请勿向他人提供验证码。如果不是你本人的操作，请忽略这封邮件。"],
+    ["en-US", "EdgeEver registration verification code", "Someone is registering for EdgeEver with this email address.\n\nVerification code: 123456\n\nThe code expires in 600 seconds. Never share this code. If this was not you, ignore this email."],
   ])("registration content regression for locale %s", async (locale, subject, text) => {
     const transport = scriptedTransport([...setupSteps(), ...deliverySteps()]);
     await mailerFor(transport).sendRegistrationCodeEmail(config, recipient, "123456", locale);
@@ -503,6 +587,10 @@ async function withWorkerSockets(connect, action) {
   const module = { exports: {} };
   runInNewContext(workerAdapterCode, {
     module, exports: module.exports,
+    require: (id) => {
+      if (id === "@edgeever/shared/email-templates") return emailTemplateRenderers;
+      throw new Error(`Unexpected module in SMTP worker test: ${id}`);
+    },
     cloudflare: { sockets: { connect } },
     ReadableStream, WritableStream, TextEncoder, TextDecoder,
     AbortController, AbortSignal, crypto, btoa, setTimeout, clearTimeout,
