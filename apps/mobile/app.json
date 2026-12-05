@@ -3,17 +3,14 @@
     "name": "EdgeEver",
     "slug": "edgeever",
     "scheme": "edgeever",
-    "version": "1.116.0",
+    "version": "1.117.0",
     "runtimeVersion": {
       "policy": "appVersion"
     },
     "updates": {
-      "url": "https://u.expo.dev/59d2a8c8-fe8f-4e59-874f-a5887f584a20",
+      "enabled": false,
       "checkAutomatically": "NEVER",
-      "fallbackToCacheTimeout": 0,
-      "requestHeaders": {
-        "expo-channel-name": "production"
-      }
+      "fallbackToCacheTimeout": 0
     },
     "icon": "./assets/icon.png",
     "orientation": "default",
@@ -32,7 +29,7 @@
     },
     "android": {
       "package": "org.edgeever.mobile",
-      "versionCode": 205,
+      "versionCode": 206,
       "adaptiveIcon": {
         "backgroundColor": "#16A06E",
         "backgroundImage": "./assets/icon.png",

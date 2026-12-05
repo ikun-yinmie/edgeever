@@ -106,6 +106,8 @@ import {
   runResumableUpdateDownload,
 } from "./update-resume.mjs";
 import electronUpdater from "electron-updater";
+import { createUpdateDownloadRouter } from "./update-download-routing.mjs";
+import { TrustedGitHubReleaseProvider, installRoutedMacUpdateDownloads } from "./update-release-provider.mjs";
 import { createPluginPublicNetworkRuntime } from "./plugin-public-network.mjs";
 import { createAiDirectRuntime } from "./ai-direct.mjs";
 import { shouldQuitAfterAllWindowsClosed } from "./window-lifecycle.mjs";
@@ -204,6 +206,7 @@ let updateCheckTimer = null;
 let updateWindowTimer = null;
 let updateInstallInProgress = false;
 let updatePreferences = normalizeUpdatePreferences(null);
+let updateDownloadRouting = null;
 let lastUpdateCheckAt = 0;
 let downloadedUpdateVersion = null;
 let latestCheckedVersion = null;
@@ -1813,9 +1816,16 @@ const downloadTrustedDesktopUpdate = (reason, { resume = false } = {}) => {
     updateState = "downloading";
     updateDownloadProgress = normalizeDesktopUpdateProgress(null);
     lastUpdateError = null;
+    if (process.platform === "darwin") {
+      updateDownloadPauseRequested = false;
+      updateDownloadAbort = new AbortController();
+    }
     refreshTrayMenu();
     publishDesktopUpdateStatus();
-    return trackDesktopUpdateDownload(Promise.resolve().then(() => autoUpdater.downloadUpdate()), reason);
+    return trackDesktopUpdateDownload(Promise.resolve().then(async () => {
+      await applyUpdaterProxy();
+      return autoUpdater.downloadUpdate();
+    }), reason);
   }
 
   const extension = process.platform === "win32" ? "exe" : "AppImage";
@@ -1848,6 +1858,7 @@ const downloadTrustedDesktopUpdate = (reason, { resume = false } = {}) => {
       directory: updatePartialDirectory(),
       headers: requestHeaders,
       fetchImpl: (url, init) => autoUpdater.netSession.fetch(url, init),
+      routing: linuxUpdateTestMode ? undefined : getUpdaterDownloadRouting(),
       signal: controller.signal,
       onProgress: (progress) => {
         if (updateState !== "downloading") return;
@@ -1988,6 +1999,23 @@ const AUTOMATIC_UPDATE_REASONS = new Set(["startup", "interval", "resume", "acti
  */
 const updaterFetch = (url, init) => autoUpdater.netSession.fetch(url, init);
 
+const getUpdaterDownloadRouting = () => {
+  updateDownloadRouting ??= createUpdateDownloadRouter({
+    fetchImpl: updaterFetch,
+    getPreferences: () => updatePreferences,
+    getProxySettings: () => proxySettings,
+  });
+  return updateDownloadRouting;
+};
+
+// These two small Windows files have their own pinned Ed25519 signature gate.
+// Bounded transfer routing does not confer trust; fetchTrustedWindowsUpdate
+// still verifies the exact bytes and binds them to the authenticated YAML.
+const fetchRoutedUpdateMetadata = async (url, init = {}) => new Response(
+  await getUpdaterDownloadRouting().readAsset(url, { headers: init.headers, signal: init.signal, maxBytes: 64 * 1024 }),
+  { status: 200 },
+);
+
 const checkForDesktopUpdate = (reason, { force = false, throwOnError = false } = {}) => {
   if (!app.isPackaged || process.env.EDGE_EVER_DISABLE_AUTO_UPDATE === "1" || updateState === "downloaded") {
     return Promise.resolve(null);
@@ -2029,7 +2057,7 @@ const checkForDesktopUpdate = (reason, { force = false, throwOnError = false } =
           trustedWindowsUpdate = await fetchTrustedWindowsUpdate({
             version: result.updateInfo.version,
             updateInfo: result.updateInfo,
-            fetchImpl: updaterFetch,
+            fetchImpl: fetchRoutedUpdateMetadata,
           });
           windowsDownloadedUpdateVerified = false;
           updateDownloadBlocked = null;
@@ -2090,6 +2118,18 @@ const configureAutoUpdater = () => {
       version: app.getVersion(),
       appImage: process.env.APPIMAGE || null,
     });
+  } else {
+    autoUpdater.setFeedURL({
+      provider: "custom",
+      updateProvider: TrustedGitHubReleaseProvider,
+      routing: getUpdaterDownloadRouting(),
+    });
+    if (process.platform === "darwin") {
+      installRoutedMacUpdateDownloads({
+        updater: autoUpdater, routing: getUpdaterDownloadRouting(), directory: updatePartialDirectory(),
+        getSignal: () => updateDownloadAbort?.signal,
+      });
+    }
   }
   autoUpdater.autoDownload = false;
   // Installing on quit would bypass the renderer sync gate, so every install
@@ -2174,6 +2214,7 @@ const configureAutoUpdater = () => {
     });
   });
   autoUpdater.on("error", (error) => {
+    if (updateDownloadPauseRequested || error instanceof UpdateDownloadPausedError) return;
     isQuitting = false;
     if (updateState !== "downloaded") {
       updateState = "idle";

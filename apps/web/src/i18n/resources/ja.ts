@@ -4,6 +4,11 @@ const { replyToLabel: _replyToLabel, replyToInvalid: _replyToInvalid, ...sharedF
 
 export const ja = {
   ...sharedJa,
+  arithmeticHints: {
+    label: "計算結果のヒント",
+    description: "この端末の現在のノートのみ。リッチテキストで数式の行を = で終えると、本文を変えずに結果を表示します。",
+    resultLabel: "計算結果",
+  },
   accountEmail: {
     title: "アカウントのメールアドレス",
     description: "フィードバックとアカウントの安全のために、メールアドレスを登録して確認します。",

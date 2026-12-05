@@ -1,5 +1,117 @@
 import { expect, test } from "@playwright/test";
 
+test("opens search dialog results at the matching body text using the list search navigation", async ({ page }) => {
+  test.setTimeout(180_000);
+  const marker = `dialog-location-${Date.now()}`;
+  const notebookResponse = await page.request.post("/api/v1/notebooks", { data: { name: marker } });
+  expect(notebookResponse.status()).toBe(201);
+  const { notebook } = await notebookResponse.json();
+  const memoIds: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const createMemo = async (title: string, contentMarkdown: string) => {
+    const response = await page.request.post("/api/v1/memos", {
+      data: { notebookId: notebook.id, title, contentMarkdown },
+    });
+    expect(response.status()).toBe(201);
+    const { memo } = await response.json();
+    memoIds.push(memo.id);
+    return memo.id as string;
+  };
+
+  try {
+    const memoId = await createMemo("弹窗正文定位回归", [
+      ...Array.from({ length: 40 }, (_, index) => `Before the match ${index}.`),
+      `First ${marker}.`,
+      ...Array.from({ length: 40 }, (_, index) => `Between the matches ${index}.`),
+      `Last ${marker}.`,
+    ].join("\n\n"));
+    const titleOnlyId = await createMemo(`仅标题匹配 ${marker}`, "No matching text in this note.");
+    await page.goto("/");
+    const sidebar = page.locator("#edgeever-notebook-sidebar");
+    await sidebar.getByRole("button", { name: "全部笔记", exact: true }).click();
+    await sidebar.getByRole("button", { name: "搜索笔记", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "搜索笔记", exact: true });
+    await dialog.getByRole("combobox").fill(`  ${marker}  `);
+    await dialog.getByRole("option").filter({ hasText: "弹窗正文定位回归" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByPlaceholder("无标题")).toHaveValue("弹窗正文定位回归");
+    await expect(page.locator(`[data-memo-id="${memoId}"]`)).toBeVisible();
+
+    const editor = page.locator(".ProseMirror").first();
+    const navigation = page.locator('[data-note-search-mode="content"]');
+    const counter = navigation.locator('[aria-live="polite"]');
+    const listSearch = page.getByPlaceholder("搜索笔记", { exact: true });
+    const expectActiveMatchVisible = async () => {
+      await expect.poll(() => editor.evaluate((element) => {
+        const active = element.querySelector(".edgeever-search-match-active");
+        const container = element.closest("[data-editor-theme]");
+        if (!active || !container) return false;
+        const matchRect = active.getBoundingClientRect();
+        const containerRect = container.getBoundingClientRect();
+        return matchRect.top >= containerRect.top && matchRect.bottom <= containerRect.bottom;
+      })).toBe(true);
+    };
+    await expect(navigation).toBeVisible();
+    await expect(listSearch).toHaveValue(marker);
+    await expect(editor.locator(".edgeever-search-match")).toHaveCount(2);
+    await expect(counter).toHaveText("1/2");
+    await expectActiveMatchVisible();
+    await navigation.getByRole("button", { name: "下一个搜索结果", exact: true }).click();
+    await expect(counter).toHaveText("2/2");
+    await expectActiveMatchVisible();
+    await navigation.getByRole("button", { name: "上一个搜索结果", exact: true }).click();
+    await expect(counter).toHaveText("1/2");
+    await expectActiveMatchVisible();
+    await page.screenshot({ path: test.info().outputPath("dialog-body-match-location.png") });
+
+    // The existing handoff to in-note search must behave the same for dialog results.
+    await navigation.getByRole("button", { name: `在当前笔记内搜索: ${marker}`, exact: true }).click();
+    const noteSearch = page.locator('[data-note-search-mode="note"]');
+    const noteSearchInput = noteSearch.getByPlaceholder("在当前笔记内搜索");
+    await expect(noteSearchInput).toHaveValue(marker);
+    await noteSearchInput.press("Escape");
+    await expect(navigation).toBeVisible();
+
+    // Cancelling a new dialog search must leave the active search and note alone.
+    await sidebar.getByRole("button", { name: "搜索笔记", exact: true }).click();
+    await dialog.getByRole("combobox").fill(`missing-${marker}`);
+    await expect(dialog).toContainText("没有找到匹配的笔记");
+    await dialog.getByRole("combobox").press("Escape");
+    await expect(listSearch).toHaveValue(marker);
+    await expect(counter).toHaveText("1/2");
+    await expect(page.getByPlaceholder("无标题")).toHaveValue("弹窗正文定位回归");
+
+    // A title-only match still opens, without selecting unrelated body text.
+    await sidebar.getByRole("button", { name: "搜索笔记", exact: true }).click();
+    await dialog.getByRole("combobox").fill(marker);
+    await dialog.getByRole("option").filter({ hasText: "仅标题匹配" }).click();
+    await expect(page.getByPlaceholder("无标题")).toHaveValue(`仅标题匹配 ${marker}`);
+    await expect(page.locator(`[data-memo-id="${titleOnlyId}"]`)).toBeVisible();
+    await expect(counter).toHaveText("0/0");
+    await expect(navigation.getByRole("button", { name: "下一个搜索结果", exact: true })).toBeDisabled();
+    await expect(editor.locator(".edgeever-search-match")).toHaveCount(0);
+
+    // Quick switching shares the component, but must not carry its query into the editor.
+    await page.keyboard.press("ControlOrMeta+o");
+    const switcher = page.getByRole("dialog");
+    await switcher.getByRole("combobox").fill(marker);
+    await switcher.getByRole("option").filter({ hasText: "弹窗正文定位回归" }).click();
+    await expect(switcher).toHaveCount(0);
+    await expect(page.getByPlaceholder("无标题")).toHaveValue("弹窗正文定位回归");
+    await expect(listSearch).toHaveValue("");
+    await expect(navigation).toHaveCount(0);
+    await expect(editor.locator(".edgeever-search-match")).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  } finally {
+    for (const id of memoIds) {
+      await page.request.delete(`/api/v1/memos/${id}`);
+      await page.request.delete(`/api/v1/memos/${id}?permanent=1`);
+    }
+    await page.request.delete(`/api/v1/notebooks/${notebook.id}`);
+  }
+});
+
 test("loads search results beyond the first page using the keyboard", async ({ page }) => {
   test.setTimeout(120_000);
   const marker = `Search pages ${Date.now()}`;

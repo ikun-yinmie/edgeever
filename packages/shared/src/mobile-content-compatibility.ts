@@ -53,6 +53,7 @@ export const NATIVE_EDITOR_MARK_TYPES = new Set<string>([
   "code",
   "link",
   "textStyle",
+  "labelAlignment",
   UNSUPPORTED_MARK_TYPE,
 ]);
 

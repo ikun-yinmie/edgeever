@@ -119,6 +119,7 @@ const DesktopUpdateCardContent = () => {
   const downloaded = status?.state === "downloaded";
   const autoUpdateSupported = preferences?.autoUpdateSupported !== false;
   const proxySupported = typeof bridge.getProxySettings === "function" && typeof bridge.setProxySettings === "function";
+  const downloadSourceSupported = typeof preferences?.downloadSource === "string";
   const busy = checkUpdate.isPending || downloadUpdate.isPending || downloading || installUpdate.isPending || savePreferences.isPending;
   const savingPreferences = savePreferences.isPending;
   const updateError = status?.error ?? null;
@@ -166,12 +167,13 @@ const DesktopUpdateCardContent = () => {
       windowEnabled: preferences.windowEnabled,
       windowStart: preferences.windowStart,
       windowEnd: preferences.windowEnd,
+      ...(downloadSourceSupported ? { downloadSource: preferences.downloadSource } : {}),
       ...patch,
     });
   };
 
   const proxySummary = proxy.mode === "off"
-    ? t("desktopUpdate.proxySummaryOff")
+    ? t(downloadSourceSupported ? "desktopUpdate.proxySummarySource" : "desktopUpdate.proxySummaryOff")
     : isDesktopProxyConfigured(proxy)
       ? `${proxy.protocol.toUpperCase()} · ${proxy.host}:${proxy.port}`
       : t("desktopUpdate.proxyIncomplete");
@@ -468,6 +470,29 @@ const DesktopUpdateCardContent = () => {
           </p>
         ) : (
           <>
+            {downloadSourceSupported ? (
+              <div className="grid gap-2 rounded-md border border-slate-200 px-3 py-2.5">
+                <label className="text-sm font-medium text-slate-800" htmlFor="desktop-update-download-source">
+                  {t("desktopUpdate.downloadSource")}
+                </label>
+                <select
+                  id="desktop-update-download-source"
+                  aria-describedby="desktop-update-download-source-hint"
+                  className="h-9 w-full min-w-0 rounded-md border border-slate-200 bg-card px-2 text-sm text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30"
+                  disabled={busy || !preferences}
+                  value={preferences?.downloadSource ?? "auto"}
+                  onChange={(event) => updatePreferences({ downloadSource: event.target.value as DesktopUpdateDownloadSource })}
+                >
+                  <option value="auto">{t("desktopUpdate.downloadSourceAuto")}</option>
+                  <option value="direct">{t("desktopUpdate.downloadSourceDirect")}</option>
+                  <option value="gh-proxy">GH-Proxy · gh-proxy.com</option>
+                  <option value="ghproxy">GHProxy · ghproxy.net</option>
+                </select>
+                <p id="desktop-update-download-source-hint" className="text-[11px] leading-5 text-slate-500">
+                  {t("desktopUpdate.downloadSourceHint")}
+                </p>
+              </div>
+            ) : null}
             {proxySupported ? (
               <div className="grid gap-2 rounded-md border border-slate-200 px-3 py-2.5">
                 <button
@@ -554,7 +579,7 @@ const DesktopUpdateCardContent = () => {
                         </label>
                       </div>
                     ) : null}
-                    <p className="text-[11px] leading-4 text-slate-500">{t("desktopUpdate.proxyHint")}</p>
+                    <p className="text-[11px] leading-4 text-slate-500">{t(downloadSourceSupported ? "desktopUpdate.proxySourceHint" : "desktopUpdate.proxyHint")}</p>
                     {proxyIncomplete ? (
                       <p className="text-[11px] leading-4 text-amber-600" role="status">{t("desktopUpdate.proxyIncomplete")}</p>
                     ) : null}
@@ -627,6 +652,9 @@ const DesktopUpdateCardContent = () => {
           </>
         )}
 
+        {savePreferences.isError ? (
+          <p className="text-xs text-red-600" role="alert">{t("desktopUpdate.saveFailed")}</p>
+        ) : null}
         <p className="text-xs leading-5 text-slate-500">{t("desktopUpdate.syncHint")}</p>
         {preferencesQuery.isError && !preferences ? (
           <p className="flex items-center gap-1.5 text-xs text-red-600" role="alert">

@@ -234,7 +234,11 @@ interface DesktopUpdateStatus {
   downloadBlocked?: "verification" | null;
 }
 
+type DesktopUpdateDownloadSource = "auto" | "direct" | "gh-proxy" | "ghproxy";
+
 interface DesktopUpdatePreferenceInput {
+  // Older installed bridges omit this capability.
+  downloadSource?: DesktopUpdateDownloadSource;
   autoUpdateEnabled: boolean;
   windowEnabled: boolean;
   windowStart: string;

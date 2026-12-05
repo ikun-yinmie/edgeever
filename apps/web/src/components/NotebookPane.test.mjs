@@ -18,7 +18,7 @@ test("keeps the desktop create-note control a soft pill split button without car
   const css = readFileSync(new URL("../styles/globals.css", import.meta.url), "utf8");
   const createControl = source.split("edgeever-create-memo-split ")[1]?.split("</DropdownMenu>")[0] ?? "";
 
-  expect(source).toContain("edgeever-create-memo-split flex h-10 items-center gap-2");
+  expect(source).toContain("edgeever-create-memo-split select-none flex h-10 items-center gap-2");
   expect(createControl).toContain('aria-label={t("notebookPane.newMemo")}');
   expect(createControl).toContain('aria-label={t("diagram.createType")}');
   expect(createControl).toContain('t("diagram.moreTypes")}');
@@ -35,7 +35,7 @@ test("keeps the desktop create-note control a soft pill split button without car
 });
 
 test("shows the full desktop create-note label with the shared tooltip", () => {
-  const createButton = source.split("edgeever-create-memo-split ")[1]?.split("<DropdownMenu>")[0] ?? "";
+  const createButton = source.split("edgeever-create-memo-split ")[1]?.split(/<DropdownMenu(?:\s[^>]*)?>/)[0] ?? "";
 
   expect(createButton).toContain('<TooltipProvider delayDuration={0} skipDelayDuration={0}>');
   expect(createButton).toContain("<TooltipTrigger asChild>");
@@ -54,6 +54,12 @@ test("splits search from create and exposes it in the collapsed rail", () => {
   expect(source).toContain('label={t("memoSearch.title")}');
 });
 
+test("prevents accidental text selection across the adjacent create and search controls", () => {
+  const controlRow = source.match(/<div className="([^"]*edgeever-create-memo-split[^"]*)">/)?.[1] ?? "";
+
+  expect(controlRow.split(/\s+/)).toContain("select-none");
+});
+
 test("keeps the desktop sync status bar and sidebar chrome compact without shrinking primary controls", () => {
   const syncBar = source.split("const SyncStatusBar")[1]?.split("export const NotebookPane")[0];
 
@@ -65,7 +71,7 @@ test("keeps the desktop sync status bar and sidebar chrome compact without shrin
   expect(syncBar).not.toContain("mb-3");
   expect(source).toContain('className="px-3 pt-1.5"');
   expect(source).toContain('className="hidden shrink-0 px-3 pb-2 pt-2 lg:block"');
-  expect(source).toContain("edgeever-create-memo-split flex h-10 items-center gap-2");
+  expect(source).toContain("edgeever-create-memo-split select-none flex h-10 items-center gap-2");
   expect(source).toContain("mb-1 hidden h-8 w-full items-center justify-start gap-2");
   expect(source).toContain('className="mb-1 space-y-1"');
   expect(source).not.toContain("mb-3 hidden h-8 w-full");

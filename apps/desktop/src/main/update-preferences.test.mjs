@@ -19,6 +19,16 @@ describe("desktop update preferences", () => {
     expect(parseUpdatePreferences("not json")).toEqual(DEFAULT_UPDATE_PREFERENCES);
   });
 
+  test("persists the controlled download source and migrates legacy preferences to auto", () => {
+    expect(parseUpdatePreferences('{"version":1,"autoUpdateEnabled":false}').downloadSource).toBe("auto");
+    for (const downloadSource of ["auto", "direct", "gh-proxy", "ghproxy"]) {
+      expect(parseUpdatePreferences(serializeUpdatePreferences({ downloadSource })).downloadSource).toBe(downloadSource);
+    }
+    for (const downloadSource of ["https://evil.test", "GH-PROXY", null, 1]) {
+      expect(normalizeUpdatePreferences({ downloadSource }).downloadSource).toBe("auto");
+    }
+  });
+
   test("clamps corrupt or invalid values onto the known shape", () => {
     const preferences = normalizeUpdatePreferences({
       autoUpdateEnabled: false,
@@ -27,6 +37,7 @@ describe("desktop update preferences", () => {
       windowEnd: "7:30",
     });
     expect(preferences).toEqual({
+      downloadSource: "auto",
       autoUpdateEnabled: false,
       windowEnabled: true,
       windowStart: DEFAULT_UPDATE_PREFERENCES.windowStart,
@@ -36,6 +47,7 @@ describe("desktop update preferences", () => {
 
   test("round-trips through the persisted JSON format", () => {
     const preferences = {
+      downloadSource: "gh-proxy",
       autoUpdateEnabled: false,
       windowEnabled: true,
       windowStart: "22:15",

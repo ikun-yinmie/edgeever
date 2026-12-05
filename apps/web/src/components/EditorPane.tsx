@@ -294,6 +294,9 @@ import {
   pasteClipboardAsPlainText,
 } from "@/lib/format-painter";
 import { createInlineFieldExtension } from "./editor/InlineField";
+import { ArithmeticHints } from "./editor/ArithmeticHints";
+import { ArithmeticHintsMenuItem } from "./editor/ArithmeticHintsMenuItem";
+import { useEditorArithmeticHints } from "./editor/useEditorArithmeticHints";
 import { createPluginEmbedExtension } from "./editor/PluginEmbed";
 import { useEditorDocumentActions } from "./editor/useEditorDocumentActions";
 import { useEditorSaveStatus } from "./editor/useEditorSaveStatus";
@@ -615,6 +618,11 @@ const RichEditorPane = ({
   } = useEditorResourceActions();
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window === "undefined" ? false : window.matchMedia(MOBILE_EDITOR_QUERY).matches
+  );
+  // Keep native selection handles/copy on phones, including desktop-site mode
+  // and tablets whose touch viewport is wider than the mobile layout breakpoint.
+  const [useNativeEditorContextMenu, setUseNativeEditorContextMenu] = useState(() =>
+    typeof window === "undefined" ? false : window.matchMedia(`${MOBILE_EDITOR_QUERY}, (pointer: coarse)`).matches
   );
   const [isMobileEditing, setIsMobileEditing] = useState(false);
   // Reading protection is not persisted across sessions/notes: notes always default to editing mode.
@@ -987,12 +995,20 @@ const RichEditorPane = ({
 
   useEffect(() => {
     const mediaQuery = window.matchMedia(MOBILE_EDITOR_QUERY);
-    const updateMobileViewport = () => setIsMobileViewport(mediaQuery.matches);
+    const nativeContextMenuQuery = window.matchMedia(`${MOBILE_EDITOR_QUERY}, (pointer: coarse)`);
+    const updateMobileViewport = () => {
+      setIsMobileViewport(mediaQuery.matches);
+      setUseNativeEditorContextMenu(nativeContextMenuQuery.matches);
+    };
 
     updateMobileViewport();
     mediaQuery.addEventListener("change", updateMobileViewport);
+    nativeContextMenuQuery.addEventListener("change", updateMobileViewport);
 
-    return () => mediaQuery.removeEventListener("change", updateMobileViewport);
+    return () => {
+      mediaQuery.removeEventListener("change", updateMobileViewport);
+      nativeContextMenuQuery.removeEventListener("change", updateMobileViewport);
+    };
   }, []);
 
   useEffect(() => {
@@ -1366,6 +1382,7 @@ const RichEditorPane = ({
       }),
       EdgeEverLink.configure({ openOnClick: false }),
       inlineFieldExtension,
+      ArithmeticHints,
       EdgeEverTextBackgroundColor,
       EdgeEverTextColor,
       EdgeEverTextFontSize,
@@ -1631,6 +1648,14 @@ const RichEditorPane = ({
     hydratingRef,
   });
   const useMarkdownSourceEditor = !useMobilePlainTextEditor && isMarkdownMode && !collabRealtimeBound && !memo?.snapshot;
+  const [arithmeticHintsEnabled, setArithmeticHintsEnabled] = useEditorArithmeticHints({
+    editor,
+    memoId: memo?.id ?? null,
+    hydratedMemoId: hydratedEditorMemoId,
+    documentVersion: editorDocumentState?.version ?? 0,
+    richTextVisible: !useMobilePlainTextEditor && !useMarkdownSourceEditor,
+    resultLabel: t("arithmeticHints.resultLabel"),
+  });
 
   useEffect(() => {
     const container = editorScrollContainer;
@@ -4772,15 +4797,23 @@ const RichEditorPane = ({
                   </TooltipProvider>
                 </>
               )}
-              textNoteMenuItems={!effectiveReadOnly ? (
-                  <DropdownMenuItem
-                    className="flex h-9 w-full items-center gap-2 px-3 text-left text-sm text-emerald-700 hover:bg-emerald-50 cursor-pointer outline-none"
-                    onClick={openAiAssistant}
-                  >
-                    <Sparkles className="h-4 w-4 text-emerald-600" />
-                    {t("aiAssistant.title")}
-                  </DropdownMenuItem>
-                ) : null}
+              textNoteMenuItems={(
+                <>
+                  <ArithmeticHintsMenuItem
+                    checked={arithmeticHintsEnabled}
+                    onCheckedChange={setArithmeticHintsEnabled}
+                  />
+                  {!effectiveReadOnly && (
+                    <DropdownMenuItem
+                      className="flex h-9 w-full items-center gap-2 px-3 text-left text-sm text-emerald-700 hover:bg-emerald-50 cursor-pointer outline-none"
+                      onClick={openAiAssistant}
+                    >
+                      <Sparkles className="h-4 w-4 text-emerald-600" />
+                      {t("aiAssistant.title")}
+                    </DropdownMenuItem>
+                  )}
+                </>
+              )}
               moreMenuItems={(
                 <>
                 <DropdownMenuItem
@@ -5281,8 +5314,11 @@ const RichEditorPane = ({
                 <ContextMenu>
                   <ContextMenuTrigger
                     asChild
+                    disabled={useNativeEditorContextMenu}
+                    // Radix disables the iOS callout even on a disabled trigger.
+                    style={useNativeEditorContextMenu ? { WebkitTouchCallout: "default" } : undefined}
                     onContextMenuCapture={(event) => {
-                      if (!editor || editor.isDestroyed || effectiveReadOnly) return;
+                      if (useNativeEditorContextMenu || !editor || editor.isDestroyed || effectiveReadOnly) return;
                       const position = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
                       if (!position) return;
                       const { from, to, empty } = editor.state.selection;

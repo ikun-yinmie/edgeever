@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, open, readFile, readdir, stat, truncate, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { UPDATE_REQUEST_TIMEOUT_MS } from "./update-download-routing.mjs";
 
 /**
  * electron-updater cancels a download by deleting its temp file, so a paused
@@ -21,6 +22,19 @@ export class UpdateDownloadPausedError extends Error {
 
 const PROGRESS_INTERVAL_MS = 250;
 const MAX_ATTEMPTS = 2;
+
+const abortable = async (operation, signal, timeoutMs) => {
+  let timer;
+  let abort;
+  const stopped = new Promise((_resolve, reject) => {
+    abort = () => reject(signal?.reason ?? new UpdateDownloadPausedError());
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+    timer = setTimeout(() => reject(new Error("Update transfer timed out")), timeoutMs);
+  });
+  try { return await Promise.race([operation, stopped]); }
+  finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
+};
 
 export const parseContentRange = (value) => {
   const match = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(String(value ?? "").trim());
@@ -129,7 +143,34 @@ export const runResumableUpdateDownload = async ({
   signal,
   onProgress = () => undefined,
   deliver,
+  routing,
+  routeKey,
+  requestTimeoutMs = routing?.requestTimeoutMs ?? UPDATE_REQUEST_TIMEOUT_MS,
+  transferTimeoutMs = 10 * 60 * 1000,
 }) => {
+  if (routing) {
+    if (!/^[A-Za-z0-9+/]{86}==$/.test(sha512 ?? "")) throw new Error("Routed updates require a sha512 integrity digest");
+    const routes = await routing.routesFor(url, { headers, signal });
+    let lastError;
+    for (const route of routes) {
+      const controller = new AbortController();
+      const abort = () => controller.abort(signal?.reason);
+      signal?.addEventListener("abort", abort, { once: true });
+      if (signal?.aborted) abort();
+      const timer = setTimeout(() => controller.abort(new Error("Update route timed out")), transferTimeoutMs);
+      try {
+        return await runResumableUpdateDownload({
+          url, version, fileName, sha512, expectedSize, directory, headers, deliver, onProgress,
+          signal: controller.signal, routeKey: route.key, requestTimeoutMs,
+          fetchImpl: (target, init) => routing.fetchRoute(target, route, init),
+        });
+      } catch (error) {
+        if (signal?.aborted) throw new UpdateDownloadPausedError();
+        lastError = error instanceof UpdateDownloadPausedError ? controller.signal.reason : error;
+      } finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); controller.abort(); }
+    }
+    throw lastError;
+  }
   await mkdir(directory, { recursive: true });
   await prunePartialUpdates(directory, version);
   const { dataPath, metaPath } = partialPaths(directory, version, fileName);
@@ -150,10 +191,10 @@ export const runResumableUpdateDownload = async ({
     if (signal?.aborted) throw new UpdateDownloadPausedError();
     let response;
     try {
-      response = await fetchImpl(url, {
-        headers: { ...headers, ...resumeRequestHeaders(existing, meta?.etag) },
+      response = await abortable(fetchImpl(url, {
+        headers: { ...headers, ...resumeRequestHeaders(existing, !routeKey || meta?.route === routeKey ? meta?.etag : null) },
         signal,
-      });
+      }), signal, requestTimeoutMs);
     } catch (error) {
       if (signal?.aborted) throw new UpdateDownloadPausedError();
       throw error;
@@ -163,7 +204,7 @@ export const runResumableUpdateDownload = async ({
     let total = expectedSize;
     if (response.status === 206) {
       const range = parseContentRange(response.headers.get("content-range"));
-      if (!range || range.start !== existing) {
+      if (!range || range.start !== existing || (expectedSize && range.total !== expectedSize)) {
         // The part file and the server disagree about the offset; start over.
         await resetPartial(dataPath, metaPath);
         meta = null;
@@ -193,14 +234,22 @@ export const runResumableUpdateDownload = async ({
       throw new Error(`Update download failed with HTTP ${response.status}`);
     }
 
+    const length = Number(response.headers.get("content-length"));
+    if (expectedSize != null && length > expectedSize - existing) {
+      await response.body?.cancel().catch(() => undefined);
+      await resetPartial(dataPath, metaPath);
+      throw new Error("Update response exceeds expected size");
+    }
+
     const etag = response.headers.get("etag");
-    meta = { sha512, total: total ?? null, ...(etag ? { etag } : {}) };
+    meta = { sha512, total: total ?? null, ...(etag ? { etag } : {}), ...(routeKey ? { route: routeKey } : {}) };
     await writeJson(metaPath, meta);
 
     const file = await open(dataPath, "a");
     let transferred = existing;
     let lastReport = 0;
     let paused = false;
+    let discardPartial = false;
     try {
       const report = (force) => {
         const now = Date.now();
@@ -212,8 +261,15 @@ export const runResumableUpdateDownload = async ({
         onProgress({ percent, transferred, total: total ?? null });
       };
       report(true);
+      const reader = response.body?.getReader();
       try {
-        for await (const chunk of response.body ?? []) {
+        while (reader) {
+          const { value: chunk, done } = await abortable(reader.read(), signal, requestTimeoutMs);
+          if (done) break;
+          if (expectedSize != null && chunk.byteLength > expectedSize - transferred) {
+            discardPartial = true;
+            throw new Error("Update response exceeds expected size");
+          }
           if (signal?.aborted) {
             paused = true;
             break;
@@ -225,12 +281,16 @@ export const runResumableUpdateDownload = async ({
       } catch (error) {
         // Electron's aborted body rejects instead of ending; either way the
         // bytes already written are kept for the resume.
-        if (!signal?.aborted) throw error;
+        if (discardPartial || !signal?.aborted) throw error;
         paused = true;
+      } finally {
+        await reader?.cancel().catch(() => undefined);
+        reader?.releaseLock();
       }
       report(true);
     } finally {
       await file.close().catch(() => undefined);
+      if (discardPartial) await resetPartial(dataPath, metaPath);
     }
 
     if (paused) throw new UpdateDownloadPausedError();
@@ -244,6 +304,13 @@ export const runResumableUpdateDownload = async ({
     }
     if (!(await verifyPartial(dataPath, sha512, total))) {
       await resetPartial(dataPath, metaPath);
+      // A previous source may have poisoned the prefix. Give this source one
+      // clean attempt, still bounded by MAX_ATTEMPTS; never retry corrupt full downloads.
+      if (existing > 0 && attempt + 1 < MAX_ATTEMPTS) {
+        meta = null;
+        existing = 0;
+        continue;
+      }
       throw new Error("Downloaded update failed its sha512 check");
     }
     return finish({ dataPath, metaPath, fileName, sha512, deliver, total, transferred });

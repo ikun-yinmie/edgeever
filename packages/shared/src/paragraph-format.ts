@@ -5,7 +5,13 @@ const LINE_HEIGHTS = ["1", "1.15", "1.5", "1.75", "2", "2.5", "3"] as const;
 export const LINE_SPACING_MIN = -12;
 export const LINE_SPACING_MAX = 32;
 
+export type ParagraphAlignment = "left" | "center" | "right" | null;
+
+export const normalizeParagraphAlignment = (value: unknown): ParagraphAlignment =>
+  value === "left" || value === "center" || value === "right" ? value : null;
+
 export type ParagraphFormatAttrs = {
+  textAlign: ParagraphAlignment;
   lineHeight: string | null;
   lineSpacing: number | null;
   indentLeft: number;
@@ -23,6 +29,31 @@ export const normalizeLineSpacing = (value: unknown): number | null => {
   if ((typeof value !== "number" && typeof value !== "string") || value === "") return null;
   const number = Number(value);
   return Number.isFinite(number) ? Math.max(LINE_SPACING_MIN, Math.min(LINE_SPACING_MAX, Math.round(number))) : null;
+};
+
+/** Align the selection, or the whole note for a caret; null restores theme alignment. */
+export const updateParagraphAlignment = (
+  state: EditorState,
+  dispatch: ((transaction: Transaction) => void) | undefined,
+  alignment: ParagraphAlignment,
+  range: { from: number; to: number } = state.selection.empty
+    ? { from: 0, to: state.doc.content.size }
+    : state.selection,
+): boolean => {
+  if (alignment !== null && normalizeParagraphAlignment(alignment) === null) return false;
+  const transaction = state.tr;
+  state.doc.nodesBetween(range.from, range.to, (node, position) => {
+    if (node.type.name !== "paragraph" && node.type.name !== "heading") return;
+    if (node.attrs.textAlign !== alignment) {
+      transaction.setNodeMarkup(position, undefined, { ...node.attrs, textAlign: alignment });
+    }
+  });
+  if (!transaction.docChanged) return false;
+  // Attribute-only steps keep positions, but setNodeMarkup may collapse a NodeSelection.
+  transaction.setSelection(state.selection.getBookmark().resolve(transaction.doc));
+  if (state.storedMarks !== null) transaction.setStoredMarks(state.storedMarks);
+  dispatch?.(transaction);
+  return true;
 };
 
 export const updateParagraphLineSpacing = (
@@ -71,6 +102,18 @@ export const ParagraphFormat = Extension.create({
   name: "paragraphFormat",
   addGlobalAttributes() {
     return [{
+      types: ["paragraph", "heading"],
+      attributes: {
+        textAlign: {
+          default: null,
+          parseHTML: (element: HTMLElement) => normalizeParagraphAlignment(element.style.textAlign),
+          renderHTML: (attributes: Record<string, unknown>) => {
+            const alignment = normalizeParagraphAlignment(attributes.textAlign);
+            return alignment === null ? {} : { style: `text-align: ${alignment} !important` };
+          },
+        },
+      },
+    }, {
       types: ["paragraph", "heading", "blockquote", "listItem", "taskItem"],
       attributes: {
         headingNumbering: {

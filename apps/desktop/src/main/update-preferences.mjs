@@ -5,6 +5,7 @@ export const UPDATE_PREFERENCES_FILE = "update-preferences.json";
 export const UPDATE_PREFERENCES_VERSION = 1;
 
 export const DEFAULT_UPDATE_PREFERENCES = Object.freeze({
+  downloadSource: "auto",
   autoUpdateEnabled: true,
   windowEnabled: false,
   windowStart: "00:00",
@@ -29,6 +30,8 @@ export const updateWindowTimeMinutes = (value) => {
 export const normalizeUpdatePreferences = (value) => {
   const input = value && typeof value === "object" ? value : {};
   return {
+    downloadSource: ["auto", "direct", "gh-proxy", "ghproxy"].includes(input.downloadSource)
+      ? input.downloadSource : DEFAULT_UPDATE_PREFERENCES.downloadSource,
     autoUpdateEnabled:
       typeof input.autoUpdateEnabled === "boolean"
         ? input.autoUpdateEnabled

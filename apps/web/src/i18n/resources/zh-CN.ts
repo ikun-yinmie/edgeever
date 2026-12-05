@@ -4,6 +4,11 @@ const { replyToLabel: _replyToLabel, replyToInvalid: _replyToInvalid, ...sharedF
 
 export const zhCN = {
   ...sharedZhCN,
+  arithmeticHints: {
+    label: "计算结果提示",
+    description: "仅本机当前笔记生效。富文本中，独立一行算式以 = 结尾即可提示结果，不改写正文。",
+    resultLabel: "计算结果",
+  },
   accountEmail: {
     title: "账号邮箱",
     description: "绑定并验证账号邮箱，用于反馈和账号安全。",

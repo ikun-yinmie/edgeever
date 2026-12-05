@@ -1,20 +1,26 @@
 {
-  "version": "1.116.0",
+  "version": "1.117.0",
   "changes": {
     "en-US": [
-      "Preview registration and account verification emails in HTML or plain text, customize templates with insertable variables, and restore defaults explicitly.",
-      "Verification and feedback emails now use a consistent styled layout while retaining a plain-text alternative.",
-      "Adjust pen and eraser sizes independently; drag sliders reliably and grab the handwriting canvas with a mouse or stylus to scroll without adding ink."
+      "Enable arithmetic hints per note to preview basic calculations beside expressions without changing the saved note content.",
+      "Align paragraphs left, center or right, and line up label/value text using a custom separator while preserving formatting when notes are saved.",
+      "Copy selected text as a compact plain-text line, keep native touch selection menus, and retain search highlights when opening a result.",
+      "See an eraser cursor on handwriting canvases, draw with less repeated rendering, and use the new-note controls without accidental text selection.",
+      "Choose the desktop update download source with verified-asset fallback; Android now checks this fork's APK releases independently of disabled OTA updates."
     ],
     "zh-CN": [
-      "支持预览注册与绑定邮箱验证码邮件的 HTML 和纯文本效果，可插入变量、自定义模板并明确恢复默认模板。",
-      "验证码和反馈邮件采用统一的排版样式，同时保留纯文本内容。",
-      "画笔与橡皮擦可独立调整粗细，修复滑块拖动，并支持用鼠标或触控笔拖动画布而不误画。"
+      "支持按笔记开启算式提示，在表达式旁预览基本运算结果，不改写已保存的笔记正文。",
+      "支持段落左对齐、居中、右对齐，以及按自定义分隔符对齐标签和值，保存笔记时保留格式。",
+      "选区可复制为紧凑的单行纯文本；保留触屏原生选区菜单，并在打开搜索结果后继续显示正文命中。",
+      "手写画布新增橡皮擦光标，减少绘制中的重复渲染；改进新建笔记控件，避免快速点击误选文字。",
+      "桌面端支持选择更新下载源并保留资产校验与回退；Android 关闭 OTA 后仍可独立检查本分支的 APK 更新。"
     ],
     "ja": [
-      "登録・メールアドレス確認メールを HTML またはプレーンテキストでプレビューし、変数の挿入、テンプレートの編集、既定への復元ができます。",
-      "確認メールとフィードバックメールのデザインを統一し、プレーンテキスト形式も維持しました。",
-      "ペンと消しゴムの太さを個別に調整でき、スライダーのドラッグと、描画せずにマウスやペンでキャンバスを移動する操作を改善しました。"
+      "ノートごとに計算ヒントを有効にし、保存済みの本文を変更せずに、式の横で基本的な計算結果を確認できます。",
+      "段落を左揃え・中央揃え・右揃えにし、任意の区切り文字でラベルと値を整列できます。保存時も書式を保持します。",
+      "選択範囲を余分な空白のない一行のプレーンテキストとしてコピーでき、タッチ操作の標準選択メニューと検索結果を開いた後の強調表示を維持します。",
+      "手書きキャンバスに消しゴムカーソルを追加し、描画時の再描画を削減しました。新規ノート操作の連打による意図しない文字選択も改善しました。",
+      "デスクトップ更新のダウンロード元を選択でき、ファイル検証とフォールバックを維持します。Android は OTA が無効でも、このフォークの APK 更新を確認します。"
     ]
   }
 }

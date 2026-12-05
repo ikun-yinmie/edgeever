@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type Dispatch, type MutableRefObject,
 import type { QueryClient } from "@tanstack/react-query";
 import type { MemoDetail, MemoTemplate, Notebook, Resource } from "@edgeever/shared";
 import { isBrowserOffline } from "@/lib/network-status";
+import { subscribeArithmeticHintsRemapping } from "@/lib/arithmetic-hints-preferences";
 import { canPullFromServer, canPushToServer } from "@/lib/sync-preferences";
 import { emptySyncQueueSummary, observeRetryableSyncErrors, type SyncQueueSummary } from "@/lib/sync-queue";
 import { MEMO_ID_REMAPPED_EVENT, notifyMemoIdRemapped, notifyMemoSyncAcknowledged, notifyNotebookIdRemapped } from "@/lib/sync-events";
@@ -35,6 +36,7 @@ export const useWorkspaceQueuedSync = ({
   const [isSyncingQueuedChanges, setIsSyncingQueuedChanges] = useState(false);
 
   useEffect(() => observeRetryableSyncErrors(localDataScope, setRetryableErrorCount), [localDataScope]);
+  useEffect(() => subscribeArithmeticHintsRemapping(localDataScope), [localDataScope]);
 
   const applyMemoIdMappings = useCallback((memoIdMappings: ReadonlyMap<string, string>) => {
     if (memoIdMappings.size === 0) return;

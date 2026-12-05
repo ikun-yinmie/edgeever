@@ -2,17 +2,17 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Editor } from "@tiptap/react";
 import { closeHistory } from "@tiptap/pm/history";
 import type { Transaction } from "@tiptap/pm/state";
-import { AlignJustify, ChevronDown, IndentDecrease, IndentIncrease, ListOrdered } from "lucide-react";
+import { AlignCenter, AlignJustify, AlignLeft, AlignRight, ChevronDown, IndentDecrease, IndentIncrease, ListOrdered } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ContextMenuItem, ContextMenuLabel, ContextMenuSeparator } from "@/components/ui/context-menu";
 import { cn } from "@/lib/utils";
-import { LINE_HEIGHTS, LINE_SPACING_MIN, LINE_SPACING_MAX, normalizeLineSpacing, updateParagraphLineSpacing, type ParagraphFormatAttrs } from "@edgeever/shared";
+import { LINE_HEIGHTS, LINE_SPACING_MIN, LINE_SPACING_MAX, normalizeLineSpacing, updateParagraphLineSpacing, updateParagraphAlignment, updateLabelAlignment, clearLabelAlignment, type ParagraphFormatAttrs } from "@edgeever/shared";
 
 type Props = { editor: Editor | null; readOnly: boolean };
 
 const run = (editor: Editor | null, readOnly: boolean, command: (editor: Editor) => void) => {
-  if (!editor || editor.isDestroyed || readOnly) return;
+  if (!editor || editor.isDestroyed || !editor.isEditable || readOnly) return;
   editor.chain().focus();
   command(editor);
 };
@@ -26,6 +26,9 @@ export const EditorParagraphFormatItems = ({ editor, readOnly, context = false }
   const [selectionOnly] = useState(() => Boolean(editor && !editor.state.selection.empty));
   const selectionBookmark = useRef(editor?.state.selection.getBookmark());
   const dragTime = useRef<number | null>(null);
+  const [separator, setSeparator] = useState(":");
+  const [labelResult, setLabelResult] = useState<string | null>(null);
+  const disabled = readOnly || !editor || editor.isDestroyed || !editor.isEditable;
   const finishSpacingDrag = () => {
     if (dragTime.current === null) return;
     dragTime.current = null;
@@ -66,12 +69,19 @@ export const EditorParagraphFormatItems = ({ editor, readOnly, context = false }
       editor.view.dispatch(transaction);
     }, attrs, range);
   };
+  const applyLayout = (command: (active: Editor, range: { from: number; to: number }, dispatch: (transaction: Transaction) => void) => boolean) => {
+    if (!editor || editor.isDestroyed || !editor.isEditable || readOnly) return false;
+    const range = selectionOnly && selectionBookmark.current
+      ? selectionBookmark.current.resolve(editor.state.doc)
+      : { from: 0, to: editor.state.doc.content.size };
+    return command(editor, range, (transaction) => editor.view.dispatch(closeHistory(transaction)));
+  };
   const Item = context ? ContextMenuItem : DropdownMenuItem;
   const Label = context ? ContextMenuLabel : (() => null);
   const Separator = context ? ContextMenuSeparator : DropdownMenuSeparator;
   const apply = (attrs: Record<string, unknown>) => run(editor, readOnly, (active) => updateBlocks(active, attrs));
   const item = (label: string, onSelect: () => void, icon?: ReactNode) => (
-    <Item key={label} className="flex cursor-pointer items-center gap-2" onSelect={onSelect}>
+    <Item key={label} className="flex cursor-pointer items-center gap-2" disabled={disabled} onSelect={onSelect}>
       {icon}
       <span>{label}</span>
     </Item>
@@ -79,6 +89,46 @@ export const EditorParagraphFormatItems = ({ editor, readOnly, context = false }
 
   return (
     <>
+      <p className="px-2 py-1 text-xs text-slate-500">{t(selectionOnly ? "editorToolbar.lineSpacingSelection" : "editorToolbar.alignmentDocument")}</p>
+      {item(t("editorToolbar.alignLeft"), () => applyLayout((active, range, dispatch) => updateParagraphAlignment(active.state, dispatch, "left", range)), <AlignLeft className="h-4 w-4" />)}
+      {item(t("editorToolbar.alignCenter"), () => applyLayout((active, range, dispatch) => updateParagraphAlignment(active.state, dispatch, "center", range)), <AlignCenter className="h-4 w-4" />)}
+      {item(t("editorToolbar.alignRight"), () => applyLayout((active, range, dispatch) => updateParagraphAlignment(active.state, dispatch, "right", range)), <AlignRight className="h-4 w-4" />)}
+      {item(t("editorToolbar.alignReset"), () => applyLayout((active, range, dispatch) => updateParagraphAlignment(active.state, dispatch, null, range)))}
+      <Separator />
+      <div
+        className="w-64 max-w-full space-y-2 px-2 py-2"
+        onPointerDown={(event) => event.stopPropagation()}
+        onKeyDown={(event) => { if (event.key !== "Escape" && event.key !== "Tab") event.stopPropagation(); }}
+      >
+        <p className="text-xs font-medium">{t("editorToolbar.labelAlignment")}</p>
+        <label className="flex items-center gap-2 text-xs">
+          <span className="shrink-0">{t("editorToolbar.labelSeparator")}</span>
+          <input
+            type="text" value={separator} maxLength={8} disabled={disabled}
+            className="min-w-0 flex-1 rounded border border-slate-200 bg-transparent px-2 py-1 text-sm outline-none focus:border-emerald-500"
+            onChange={(event) => { setSeparator(event.target.value); setLabelResult(null); }}
+          />
+        </label>
+        <p className="text-[11px] text-slate-500">{t("editorToolbar.labelAlignmentHint")}</p>
+        <button
+          type="button" disabled={disabled || !separator.trim()}
+          className="w-full rounded bg-emerald-600 px-2 py-1.5 text-xs text-white hover:bg-emerald-700 disabled:opacity-40"
+          onClick={() => {
+            const changed = applyLayout((active, range, dispatch) => updateLabelAlignment(active.state, dispatch, { separator }, range));
+            setLabelResult(t(changed ? "editorToolbar.labelAlignmentApplied" : "editorToolbar.labelAlignmentUnchanged"));
+          }}
+        >{t("editorToolbar.labelAlignmentApply")}</button>
+        <button
+          type="button" disabled={disabled}
+          className="w-full rounded border border-slate-200 px-2 py-1.5 text-xs hover:bg-slate-50 disabled:opacity-40"
+          onClick={() => {
+            const changed = applyLayout((active, range, dispatch) => clearLabelAlignment(active.state, dispatch, range));
+            setLabelResult(t(changed ? "editorToolbar.labelAlignmentCleared" : "editorToolbar.labelAlignmentUnchanged"));
+          }}
+        >{t("editorToolbar.labelAlignmentClear")}</button>
+        {labelResult && <p role="status" className="text-[11px] text-slate-500">{labelResult}</p>}
+      </div>
+      <Separator />
       <Label>{t("editorToolbar.lineSpacing")}</Label>
       <div
         className="w-64 space-y-2 px-2 py-2"
@@ -147,7 +197,7 @@ export const EditorParagraphFormatMenu = ({ editor, readOnly }: Props) => {
   const { t } = useTranslation();
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild disabled={readOnly || !editor}>
+      <DropdownMenuTrigger asChild disabled={readOnly || !editor || editor.isDestroyed || !editor.isEditable}>
         <button type="button" className={cn("flex h-8 shrink-0 items-center gap-1 rounded-md border border-transparent px-2 text-xs text-slate-700 hover:border-slate-200 hover:bg-slate-50 disabled:pointer-events-none disabled:opacity-40")} aria-label={t("editorToolbar.paragraphFormat")} onMouseDown={(event) => event.preventDefault()}>
           <AlignJustify className="h-4 w-4" />
           <span className="hidden sm:inline">{t("editorToolbar.paragraphFormat")}</span>

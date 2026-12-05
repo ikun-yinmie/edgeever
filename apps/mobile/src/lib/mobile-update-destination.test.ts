@@ -1,90 +1,16 @@
 import { expect, test } from "bun:test";
-import { ANDROID_INSTALL_UPDATE_SOURCES, GOOGLE_PLAY_WEB_URL } from "./mobile-release";
+import type { MobileInstallUpdateSource } from "./mobile-release";
 import { openMobileInstallUpdateSource } from "./mobile-update-destination";
 
-const googlePlay = ANDROID_INSTALL_UPDATE_SOURCES.find((source) => source.id === "google-play");
-const github = ANDROID_INSTALL_UPDATE_SOURCES.find((source) => source.id === "github");
+const github: MobileInstallUpdateSource = {
+  id: "github",
+  labelEn: "Download APK from GitHub",
+  labelJa: "GitHub から APK をダウンロード",
+  labelZh: "从 GitHub 下载 APK",
+  url: "https://github.com/ikun-yinmie/edgeever/releases/download/v1.7.0/edgeever-android-v1.6.50-arm64-v8a.apk",
+};
 
-if (!googlePlay || !github) {
-  throw new Error("Android update sources are incomplete");
-}
-
-test("opens the app listing directly in Google Play without invoking a generic URL handler", async () => {
-  const openedApplicationIds: string[] = [];
-  const openedUrls: string[] = [];
-
-  const result = await openMobileInstallUpdateSource(googlePlay, {
-    linking: {
-      openURL: async (url) => {
-        openedUrls.push(url);
-      },
-    },
-    openGooglePlayDetails: (applicationId) => {
-      openedApplicationIds.push(applicationId);
-      return "opened";
-    },
-  });
-
-  expect(openedApplicationIds).toEqual(["org.edgeever.mobile"]);
-  expect(openedUrls).toEqual([]);
-  expect(result).toEqual({ status: "opened" });
-});
-
-test("reports that Google Play is not installed without opening a browser automatically", async () => {
-  const openedUrls: string[] = [];
-
-  const result = await openMobileInstallUpdateSource(googlePlay, {
-    linking: {
-      openURL: async (url) => {
-        openedUrls.push(url);
-      },
-    },
-    openGooglePlayDetails: () => "not-installed",
-  });
-
-  expect(result).toEqual({
-    reason: "not-installed",
-    status: "google-play-unavailable",
-  });
-  expect(openedUrls).toEqual([]);
-});
-
-test("preserves the disabled Google Play reason", async () => {
-  const result = await openMobileInstallUpdateSource(googlePlay, {
-    linking: { openURL: async () => undefined },
-    openGooglePlayDetails: () => "disabled",
-  });
-
-  expect(result).toEqual({
-    fallbackUrl: GOOGLE_PLAY_WEB_URL,
-    reason: "disabled",
-    status: "google-play-unavailable",
-  });
-});
-
-test("reports Google Play as unavailable when the native launch fails unexpectedly", async () => {
-  const openedUrls: string[] = [];
-
-  const result = await openMobileInstallUpdateSource(googlePlay, {
-    linking: {
-      openURL: async (url) => {
-        openedUrls.push(url);
-      },
-    },
-    openGooglePlayDetails: () => {
-      throw new Error("native module unavailable");
-    },
-  });
-
-  expect(result).toEqual({
-    fallbackUrl: GOOGLE_PLAY_WEB_URL,
-    reason: "unavailable",
-    status: "google-play-unavailable",
-  });
-  expect(openedUrls).toEqual([]);
-});
-
-test("opens GitHub through the regular URL handler", async () => {
+test("opens the exact discovered APK in the external URL handler with its binding preserved", async () => {
   const openedUrls: string[] = [];
   const linking = {
     async openURL(url: string) {
@@ -92,14 +18,41 @@ test("opens GitHub through the regular URL handler", async () => {
       openedUrls.push(url);
     },
   };
-
-  const result = await openMobileInstallUpdateSource(github, {
-    linking,
-    openGooglePlayDetails: () => {
-      throw new Error("Google Play should not be called");
-    },
-  });
-
+  expect(await openMobileInstallUpdateSource(github, { linking })).toEqual({ status: "opened" });
   expect(openedUrls).toEqual([github.url]);
-  expect(result).toEqual({ status: "opened" });
+});
+
+test.each([
+  "market://details?id=org.edgeever.mobile",
+  "https://play.google.com/store/apps/details?id=org.edgeever.mobile",
+  "https://github.com/ikun-yinmie/edgeever/releases/latest",
+  "https://github.com/tianma-if/edgeever/releases/download/v1.7.0/edgeever-android-v1.6.50-arm64-v8a.apk",
+  github.url + "?redirect=1",
+  github.url.replace("v1.7.0/", "v1.7.0-beta/"),
+  github.url.replace("v1.6.50-arm64", "v01.6.50-arm64"),
+  github.url.replace("github.com/", "github.com.evil.invalid/"),
+])("refuses untrusted or nondiscovered destinations before opening: %s", async (url: string) => {
+  const opened: string[] = [];
+  await expect(openMobileInstallUpdateSource({ ...github, url }, {
+    linking: { openURL: async (value) => { opened.push(value); } },
+  })).rejects.toThrow("Invalid Android update destination");
+  expect(opened).toEqual([]);
+});
+
+test("refuses an injected upstream store source even if its URL looks canonical", async () => {
+  await expect(openMobileInstallUpdateSource({ ...github, id: "google-play" } as unknown as MobileInstallUpdateSource, {
+    linking: { openURL: async () => { throw new Error("Must not open"); } },
+  })).rejects.toThrow("Invalid Android update destination");
+});
+
+test("propagates external browser failures instead of claiming the destination opened", async () => {
+  await expect(openMobileInstallUpdateSource(github, {
+    linking: { openURL: async () => { throw new Error("browser unavailable"); } },
+  })).rejects.toThrow("browser unavailable");
+});
+
+test.each(["\n", "\r", "\u2028"])("does not open a canonical-looking URL with a trailing line terminator %j", async (suffix: string) => {
+  await expect(openMobileInstallUpdateSource({ ...github, url: github.url + suffix }, {
+    linking: { openURL: async () => { throw new Error("Must not open"); } },
+  })).rejects.toThrow("Invalid Android update destination");
 });

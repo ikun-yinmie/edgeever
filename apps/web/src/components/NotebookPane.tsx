@@ -983,7 +983,7 @@ export const NotebookPane = ({
       )}
 
       <div className="hidden shrink-0 px-3 pb-2 pt-2 lg:block">
-        <div className="edgeever-create-memo-split flex h-10 items-center gap-2">
+        <div className="edgeever-create-memo-split select-none flex h-10 items-center gap-2">
           <div className="flex h-full min-w-0 flex-[3] items-center rounded-full border border-emerald-300/80 bg-emerald-100 text-emerald-700">
             <TooltipProvider delayDuration={0} skipDelayDuration={0}>
               <Tooltip>
@@ -1002,7 +1002,8 @@ export const NotebookPane = ({
                 <TooltipContent side="bottom">{t("notebookPane.newMemo")}</TooltipContent>
               </Tooltip>
             </TooltipProvider>
-            <DropdownMenu>
+            {/* Keep rapid presses on the trigger instead of a modal pointer-disabled body selecting nearby text. */}
+            <DropdownMenu modal={false}>
               <TooltipProvider delayDuration={0} skipDelayDuration={0}>
                 <Tooltip>
                   <TooltipTrigger asChild>

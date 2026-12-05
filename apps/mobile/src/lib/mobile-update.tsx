@@ -3,20 +3,55 @@ import Constants from "expo-constants";
 import { AppState, Linking, Platform, type AppStateStatus } from "react-native";
 import * as Updates from "expo-updates";
 import { Alert } from "../components/LocalizedText";
-import { openGooglePlayDetails } from "../../modules/edgeever-app-store";
 import { useMobileLocale } from "./mobile-locale";
-import {
-  ANDROID_INSTALL_UPDATE_SOURCES,
-  findNewerMobileRelease,
-  type MobileInstallUpdateSource,
-  type MobileRelease,
-} from "./mobile-release";
+import { getAndroidInstallUpdateSources, type MobileInstallUpdateSource, type MobileRelease } from "./mobile-release";
 import { openMobileInstallUpdateSource } from "./mobile-update-destination";
+import { createMobileUpdateController, type MobileUpdateFeedback, type MobileUpdateKind, type MobileUpdateStatus } from "./mobile-update-flow";
+export type { MobileUpdateKind } from "./mobile-update-flow";
 
 const FOREGROUND_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
-type MobileUpdateStatus = "idle" | "checking" | "available" | "downloading" | "ready";
-export type MobileUpdateKind = "install" | "ota";
+const UPDATE_COPY = {
+  "en-US": {
+    availableTitle: "Update available",
+    availableMessage: "EdgeEver {version} is available from this fork. The APK opens in your browser; this app does not verify downloaded bytes. Android checks package signatures separately.",
+    currentTitle: "Up to date",
+    currentMessage: "No newer compatible app version was found.",
+    errorTitle: "Could not check for updates",
+    errorMessage: "The update check failed. Your version could not be confirmed. Check your connection and try again.",
+    unsupportedTitle: "Updates unavailable",
+    unsupportedMessage: "Update checks are available in installed release builds, not Expo Go or development builds.",
+    linkErrorTitle: "Could not open link",
+    linkErrorMessage: "Check your browser settings and try again.",
+    later: "Later",
+  },
+  "zh-CN": {
+    availableTitle: "发现新版本",
+    availableMessage: "此分支的 EdgeEver {version} 已发布。将在浏览器中下载 APK；本应用不会校验下载文件的字节内容。Android 的安装包签名校验是独立检查。",
+    currentTitle: "已是最新版本",
+    currentMessage: "未发现更新的兼容应用版本。",
+    errorTitle: "无法检查更新",
+    errorMessage: "检查更新失败，尚无法确认当前版本是否为最新。请检查网络连接后重试。",
+    unsupportedTitle: "暂无法检查更新",
+    unsupportedMessage: "检查更新仅适用于已安装的正式版，Expo Go 和开发版暂不支持。",
+    linkErrorTitle: "无法打开链接",
+    linkErrorMessage: "请检查浏览器设置后重试。",
+    later: "稍后",
+  },
+  ja: {
+    availableTitle: "アップデートがあります",
+    availableMessage: "このフォークの EdgeEver {version} を利用できます。ブラウザーで APK をダウンロードします。このアプリはダウンロード内容を検証しません。Android によるパッケージ署名の確認は別の検証です。",
+    currentTitle: "最新のバージョンです",
+    currentMessage: "互換性のある新しいアプリのバージョンは見つかりませんでした。",
+    errorTitle: "アップデートを確認できませんでした",
+    errorMessage: "確認に失敗したため、最新のバージョンかどうか判断できません。接続を確認して再試行してください。",
+    unsupportedTitle: "アップデートを確認できません",
+    unsupportedMessage: "インストール済みのリリースビルドで利用できます。Expo Go や開発ビルドでは利用できません。",
+    linkErrorTitle: "リンクを開けませんでした",
+    linkErrorMessage: "ブラウザーの設定を確認して再試行してください。",
+    later: "後で",
+  },
+} as const;
 
 type MobileUpdateContextValue = {
   checkForUpdate: () => Promise<void>;
@@ -44,159 +79,67 @@ export const MobileUpdateProvider = ({ children }: { children: ReactNode }) => {
   const [installRelease, setInstallRelease] = useState<MobileRelease | null>(null);
   const [status, setStatus] = useState<MobileUpdateStatus>("idle");
   const [updateKind, setUpdateKind] = useState<MobileUpdateKind | null>(null);
-  const activeCheckRef = useRef<Promise<void> | null>(null);
   const lastAutomaticCheckRef = useRef(0);
-  const isSupported = !__DEV__ && Updates.isEnabled;
   const english = resolvedLocale !== "zh-CN";
+  const copy = UPDATE_COPY[resolvedLocale];
   const installedVersion = Updates.runtimeVersion ?? Constants.expoConfig?.version ?? null;
+  const isExpoGo = Constants.executionEnvironment === "storeClient";
 
   const showLinkError = useCallback(() => {
-    Alert.alert(
-      english ? "Could not open link" : "无法打开链接",
-      english ? "Check your browser settings and try again." : "请检查浏览器设置后重试。"
-    );
-  }, [english]);
+    Alert.alert(copy.linkErrorTitle, copy.linkErrorMessage);
+  }, [copy]);
 
-  const openManualUpdateSource = useCallback((source: MobileInstallUpdateSource) => {
-    void openMobileInstallUpdateSource(source, {
-      linking: Linking,
-      openGooglePlayDetails,
-    }).then((result) => {
-      if (result.status !== "google-play-unavailable") {
-        return;
-      }
-      if (result.reason === "not-installed") {
-        Alert.alert(
-          english ? "Google Play is not installed" : "未安装 Google Play",
-          english
-            ? "Google Play Store is not installed on this device, so this update channel is unavailable."
-            : "这台设备未安装 Google Play 商店，无法通过该渠道更新。"
-        );
-        return;
-      }
-      const { fallbackUrl, reason } = result;
-      const copy = reason === "disabled"
-        ? {
-          message: english
-            ? "Google Play Store is disabled. Enable it in system settings, or open the web listing instead."
-            : "Google Play 商店已被停用，请先在系统设置中启用，或改用网页版。",
-          title: english ? "Google Play is disabled" : "Google Play 已停用",
-        }
-        : {
-          message: english
-            ? "Google Play Store could not handle this update link. Try again later, or open the web listing instead."
-            : "Google Play 商店无法处理这个更新链接，请稍后重试，或改用网页版。",
-          title: english ? "Could not open Google Play" : "无法打开 Google Play",
-        };
-      Alert.alert(copy.title, copy.message, [
-        {
-          text: english ? "Cancel" : "取消",
-          style: "cancel",
-        },
-        {
-          text: english ? "Open web listing" : "打开网页版",
-          onPress: () => {
-            void Linking.openURL(fallbackUrl).catch(showLinkError);
-          },
-        },
-      ]);
-    }).catch(() => {
+  const openManualUpdateSource = useCallback(async (source: MobileInstallUpdateSource) => {
+    try {
+      await openMobileInstallUpdateSource(source, { linking: Linking });
+    } catch {
       showLinkError();
-    });
-  }, [english, showLinkError]);
+    }
+  }, [showLinkError]);
 
   const openInstallUpdateOptions = useCallback((release: MobileRelease) => {
-    const googlePlay = ANDROID_INSTALL_UPDATE_SOURCES.find((source) => source.id === "google-play");
-    const github = ANDROID_INSTALL_UPDATE_SOURCES.find((source) => source.id === "github");
-    if (!googlePlay || !github) {
-      return;
+    const [github] = getAndroidInstallUpdateSources(release);
+    if (!github) return;
+    Alert.alert(copy.availableTitle, copy.availableMessage.replace("{version}", release.version), [
+      { text: copy.later, style: "cancel" },
+      {
+        icon: "github",
+        text: resolvedLocale === "zh-CN" ? github.labelZh : resolvedLocale === "ja" ? github.labelJa : github.labelEn,
+        onPress: () => { void openManualUpdateSource(github); },
+      },
+    ]);
+  }, [copy, openManualUpdateSource, resolvedLocale]);
+
+  const showCheckFeedback = useCallback((kind: MobileUpdateFeedback, release?: MobileRelease) => {
+    if (kind === "available") {
+      if (release) openInstallUpdateOptions(release);
+      else Alert.alert(copy.availableTitle);
+    } else if (kind === "current") {
+      Alert.alert(copy.currentTitle, copy.currentMessage);
+    } else if (kind === "error") {
+      Alert.alert(copy.errorTitle, copy.errorMessage);
+    } else {
+      Alert.alert(copy.unsupportedTitle, copy.unsupportedMessage);
     }
-    Alert.alert(
-      english ? "Update available" : "发现新版本",
-      english
-        ? `EdgeEver ${release.version} is available. Choose where to update.`
-        : `EdgeEver ${release.version} 已发布，请选择更新渠道。`,
-      [
-        {
-          text: english ? "Later" : "稍后",
-          style: "cancel",
-        },
-        {
-          icon: "github",
-          text: english ? github.labelEn : github.labelZh,
-          onPress: () => openManualUpdateSource(github),
-        },
-        {
-          icon: "google-play",
-          text: english ? googlePlay.labelEn : googlePlay.labelZh,
-          onPress: () => openManualUpdateSource(googlePlay),
-        },
-      ]
-    );
-  }, [english, openManualUpdateSource]);
+  }, [copy, openInstallUpdateOptions]);
 
-  const runCheck = useCallback((userInitiated: boolean) => {
-    if (activeCheckRef.current) {
-      return activeCheckRef.current;
-    }
-
-    if (!isSupported) {
-      if (userInitiated) {
-        Alert.alert(
-          english ? "Updates unavailable" : "暂无法检查更新",
-          english
-            ? "Update checks are available in installed release builds, not Expo Go or development builds."
-            : "检查更新仅适用于已安装的正式版，Expo Go 和开发版暂不支持。"
-        );
-      }
-      return Promise.resolve();
-    }
-
-    const check = (async () => {
-      try {
-        setStatus("checking");
-
-        if (Platform.OS === "android") {
-          try {
-            if (!installedVersion) {
-              throw new Error("Installed app version is unavailable");
-            }
-            const release = await findNewerMobileRelease(installedVersion);
-            if (release) {
-              setInstallRelease(release);
-              setUpdateKind("install");
-              setStatus("available");
-              return;
-            }
-          } catch {
-            // Fall back to Expo's in-app update check when the release API is unavailable.
-          }
-        }
-
-        const result = await Updates.checkForUpdateAsync();
-
-        if (!result.isAvailable) {
-          setInstallRelease(null);
-          setUpdateKind(null);
-          setStatus("idle");
-          return;
-        }
-
-        setUpdateKind("ota");
-        setStatus("available");
-      } catch {
-        setInstallRelease(null);
-        setUpdateKind(null);
-        setStatus("idle");
-      }
-    })();
-
-    activeCheckRef.current = check;
-    void check.finally(() => {
-      activeCheckRef.current = null;
-    });
-    return check;
-  }, [english, installedVersion, isSupported]);
+  const checkFeedbackRef = useRef(showCheckFeedback);
+  checkFeedbackRef.current = showCheckFeedback;
+  const controller = useMemo(() => createMobileUpdateController({
+    platform: Platform.OS,
+    isDevelopment: __DEV__,
+    isExpoGo,
+    otaEnabled: Updates.isEnabled,
+    installedVersion,
+    checkOta: () => Updates.checkForUpdateAsync(),
+    onStateChange: (next) => {
+      setInstallRelease(next.installRelease);
+      setUpdateKind(next.updateKind);
+      setStatus(next.status);
+    },
+    onFeedback: (kind, release) => checkFeedbackRef.current(kind, release),
+  }), [installedVersion, isExpoGo]);
+  const { isSupported, checkForUpdate: runCheck } = controller;
 
   useEffect(() => {
     const attemptAutomaticCheck = () => {
@@ -228,7 +171,7 @@ export const MobileUpdateProvider = ({ children }: { children: ReactNode }) => {
       return;
     }
 
-    if (updateKind !== "ota" || !isSupported) {
+    if (Platform.OS === "android" || updateKind !== "ota" || !isSupported) {
       return;
     }
 

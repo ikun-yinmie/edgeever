@@ -1,7 +1,7 @@
 import { parseIndentedBlocks, renderNestedMarkdownContent, wrappingInputRule, type AnyExtension } from "@tiptap/core";
 import Image from "@tiptap/extension-image";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
-import { TableKit } from "@tiptap/extension-table";
+import type { TableKit } from "@tiptap/extension-table";
 import { Markdown } from "@tiptap/markdown";
 import StarterKit from "@tiptap/starter-kit";
 import { BlockTypeSelection } from "./block-type-selection";
@@ -14,9 +14,17 @@ import { MergeDivider } from "./merge-divider";
 import { PdfAttachment } from "./pdf-attachment";
 import { PluginEmbed } from "./plugin-embed";
 import { createEdgeEverCodeBlock } from "./code-block-meta";
-import { EdgeEverTextStyle } from "./text-style";
 import { HandwritingCanvas, type HandwritingCanvasOptions } from "./handwriting";
 import { ParagraphFormat } from "./paragraph-format";
+import { LabelAlignment } from "./label-alignment";
+import {
+  EdgeEverAlignedListItem,
+  EdgeEverAlignedTableKit,
+  EdgeEverAlignmentTextStyle,
+  EdgeEverHeading,
+  EdgeEverParagraph,
+  parseAlignedParagraphMarkdown,
+} from "./paragraph-alignment-markdown";
 
 export type CreateEdgeEverDocumentExtensionsOptions = {
   mathematics: AnyExtension[];
@@ -117,12 +125,20 @@ export const EdgeEverTaskItem = TaskItem.extend({
   parseMarkdown(token, helpers) {
     const parsed = TaskItem.config.parseMarkdown!.call(this, token, helpers);
     if (Array.isArray(parsed)) return parsed;
+    // Marked's mixed/loose-list path can create task tokens without going
+    // through EdgeEverTaskList's tokenizer. Strip its known source prefix only
+    // for an annotated paragraph; legacy unannotated parsing stays unchanged.
+    const sourcePrefix = TASK_STATUS_SOURCE_PREFIX.exec(token.text ?? "");
+    const alignedParagraph = parseAlignedParagraphMarkdown(sourcePrefix && helpers.tokenizeInline
+      ? { ...token, tokens: helpers.tokenizeInline(token.text!.slice(sourcePrefix[0].length)) }
+      : token, helpers);
     return {
       ...parsed,
+      ...(alignedParagraph ? { content: [alignedParagraph, ...(parsed.content ?? []).slice(1)] } : {}),
       attrs: {
         ...parsed.attrs,
         rejected: token.rejected === true,
-        statusSource: normalizeTaskStatusSource(token.statusSource),
+        statusSource: normalizeTaskStatusSource(token.statusSource ?? (alignedParagraph ? sourcePrefix?.[1] : null)),
       },
     };
   },
@@ -188,19 +204,26 @@ const withOptional = (value: AnyExtension | false | undefined, fallback: AnyExte
 export const createEdgeEverDocumentExtensions = (
   options: CreateEdgeEverDocumentExtensionsOptions,
 ): AnyExtension[] => {
-  // The stock StarterKit codeBlock would win the markdown registry race against
-  // the EdgeEver codec (first registration serves the fence token), so disable
-  // it in the kit and append the EdgeEver codeBlock instead.
-  const starterKitConfig = { codeBlock: false, ...options.starterKit } as NonNullable<
-    CreateEdgeEverDocumentExtensionsOptions["starterKit"]
-  >;
+  // First registration wins each Markdown token. Disable the stock nodes we
+  // replace, then forward their caller options to the shared codec extensions.
+  const starterKitConfig = {
+    codeBlock: false,
+    ...options.starterKit,
+    paragraph: false,
+    heading: false,
+    listItem: false,
+  } as NonNullable<CreateEdgeEverDocumentExtensionsOptions["starterKit"]>;
   return [
     StarterKit.configure(starterKitConfig),
-    EdgeEverTextStyle,
+    ...(options.starterKit?.paragraph === false ? [] : [EdgeEverParagraph.configure(options.starterKit?.paragraph)]),
+    ...(options.starterKit?.heading === false ? [] : [EdgeEverHeading.configure(options.starterKit?.heading)]),
+    ...(options.starterKit?.listItem === false ? [] : [EdgeEverAlignedListItem.configure(options.starterKit?.listItem)]),
+    EdgeEverAlignmentTextStyle,
     ParagraphFormat,
+    LabelAlignment,
     ...withOptional(options.taskList, EdgeEverTaskList),
     ...withOptional(options.taskItem, EdgeEverTaskItem.configure({ nested: true })),
-    options.table === undefined ? TableKit : TableKit.configure(options.table),
+    options.table === undefined ? EdgeEverAlignedTableKit : EdgeEverAlignedTableKit.configure(options.table),
     ...withOptional(options.image, Image),
     ...withOptional(options.gallery, ImageGallery),
     ...withOptional(options.pdf, PdfAttachment),

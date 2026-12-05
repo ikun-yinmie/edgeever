@@ -3007,7 +3007,9 @@ const WorkspaceAppForUser = ({
     setMemberNotesView(null);
     // Opening a note from the quick switcher or the search dialog must keep
     // the open tabs; the picked note joins the strip via the auto-open effect.
-    setSearch("");
+    // Search results use the same body highlights and match navigation as list search.
+    // The quick switcher only changes notes and must not start a content search.
+    setSearch(quickSwitcherMode === "search" ? quickSwitcherQuery.trim() : "");
     setMemoFilterMode("all");
     setRightView("editor");
     clearMemoSelection();
@@ -3015,7 +3017,15 @@ const WorkspaceAppForUser = ({
     setCreatedMemoEditId(null);
     setSelectedMemoId(memo.id);
     setActivePane("editor");
-  }, [clearMemoSelection, clearPendingCreatedMemo, navigateWorkspaceHome, setSelectedMemoId, setSelectedNotebookId]);
+  }, [
+    clearMemoSelection,
+    clearPendingCreatedMemo,
+    navigateWorkspaceHome,
+    quickSwitcherMode,
+    quickSwitcherQuery,
+    setSelectedMemoId,
+    setSelectedNotebookId,
+  ]);
 
   const handleOpenPluginNote = useCallback((memoId: string, notebookId: string, options?: { search?: string }) => {
     setRequestedPluginPanel(null);

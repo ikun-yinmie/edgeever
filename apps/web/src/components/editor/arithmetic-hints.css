@@ -1,0 +1,33 @@
+.ee-arithmetic-hint {
+  --ee-arithmetic-hint-accent: hsl(var(--primary, 158 76% 36%));
+
+  display: inline-block;
+  max-width: min(100%, 12rem);
+  margin-inline-start: 0.4em;
+  padding: 0.05em 0.5em;
+  overflow-wrap: anywhere;
+  vertical-align: baseline;
+  border: 1px solid color-mix(in srgb, var(--ee-arithmetic-hint-accent) 34%, transparent);
+  border-radius: 0.45em;
+  color: var(--ee-arithmetic-hint-accent);
+  background: color-mix(in srgb, var(--ee-arithmetic-hint-accent) 11%, transparent);
+  font-size: 0.84em;
+  line-height: 1.45;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.dark .ee-arithmetic-hint {
+  border-color: color-mix(in srgb, #5ee0a8 38%, transparent);
+  color: #8bf0be;
+  background: color-mix(in srgb, #16a06e 22%, transparent);
+}
+
+@media (max-width: 40rem) {
+  .ee-arithmetic-hint {
+    max-width: calc(100vw - 2rem);
+    margin-inline-start: 0.25em;
+    padding-inline: 0.38em;
+    font-size: 0.78em;
+  }
+}

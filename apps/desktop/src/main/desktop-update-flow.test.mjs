@@ -3,9 +3,15 @@ import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { EventEmitter } from "node:events";
+import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { describe, expect, test } from "bun:test";
 import { normalizeDesktopUpdateProgress } from "./update-progress.mjs";
 import { UpdateDownloadPausedError } from "./update-resume.mjs";
+import { createUpdateDownloadRouter } from "./update-download-routing.mjs";
+import { TrustedGitHubReleaseProvider, installRoutedMacUpdateDownloads } from "./update-release-provider.mjs";
+import { fetchTrustedWindowsUpdate as fetchRealWindowsUpdate, WINDOWS_UPDATE_KEY_ID } from "./windows-update-trust.mjs";
+const { createClient } = createRequire(import.meta.url)("electron-updater/out/providerFactory.js");
 
 const mainSource = readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
 const preloadSource = readFileSync(new URL("../preload/index.cjs", import.meta.url), "utf8");
@@ -31,7 +37,7 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
-const createUpdateHarness = ({ platform = "linux", env = {}, response = 1, verificationFails = false, automaticEnabled = true } = {}) => {
+const createUpdateHarness = ({ platform = "linux", env = {}, response = 1, verificationFails = false, automaticEnabled = true, sessionFetch, realProvider = false, downloadSource = "auto", trustedWindowsFetch } = {}) => {
   const confirmation = deferred();
   const dialogOpened = deferred();
   const download = deferred();
@@ -44,12 +50,18 @@ const createUpdateHarness = ({ platform = "linux", env = {}, response = 1, verif
   let destroyed = false;
   let latestVersion = "2.0.0";
   let lastDownloadOptions = null;
+  let configuredProvider;
+  let feedOptions;
   const assetName = platform === "win32"
     ? "EdgeEver-2.0.0-windows-x64.exe"
     : "EdgeEver-2.0.0-linux-x64.AppImage";
   const autoUpdater = new EventEmitter();
-  autoUpdater.netSession = { setProxy: async () => {}, fetch: async () => {} };
-  autoUpdater.setFeedURL = () => {};
+  autoUpdater.httpExecutor = { download: async () => download.promise };
+  autoUpdater.netSession = { setProxy: async () => {}, fetch: sessionFetch ?? (async () => {}) };
+  autoUpdater.setFeedURL = (options) => {
+    feedOptions = options;
+    if (realProvider) configuredProvider = createClient(options, autoUpdater, { platform, executor: {} });
+  };
   autoUpdater.downloadUpdate = () => { downloads += 1; return download.promise; };
   autoUpdater.getOrCreateDownloadHelper = async () => ({
     cacheDirForPendingUpdate: "/tmp/edgeever-test/pending",
@@ -57,13 +69,13 @@ const createUpdateHarness = ({ platform = "linux", env = {}, response = 1, verif
   });
   autoUpdater.checkForUpdates = async () => {
     checks += 1;
-    const info = {
+    const info = realProvider && configuredProvider ? await configuredProvider.getLatestVersion() : {
       version: latestVersion,
       files: [{ url: assetName, sha512: "c2hhNTEyLXRlc3Q=", size: 2 }],
     };
     autoUpdater.updateInfoAndProvider = {
       info,
-      provider: {
+      provider: configuredProvider ?? {
         resolveFiles: () => [{ url: new URL(`http://127.0.0.1/${assetName}`), info: info.files[0] }],
         isUseMultipleRangeRequest: true,
         getBlockMapFiles: () => [new URL("http://127.0.0.1/old.blockmap"), new URL("http://127.0.0.1/new.blockmap")],
@@ -92,10 +104,16 @@ const createUpdateHarness = ({ platform = "linux", env = {}, response = 1, verif
     unlink: async () => {},
     AbortController,
     UpdateDownloadPausedError,
+    createUpdateDownloadRouter,
+    TrustedGitHubReleaseProvider,
+    installRoutedMacUpdateDownloads,
+    updateDownloadRouting: null,
+    Response,
     prunePartialUpdates: async () => {},
-    runResumableUpdateDownload: async ({ onProgress, signal }) => {
+    runResumableUpdateDownload: async (options) => {
+      const { onProgress, signal } = options;
       downloads += 1;
-      lastDownloadOptions = { onProgress, signal };
+      lastDownloadOptions = options;
       onProgress?.({ percent: 0, transferred: 0, total: null });
       if (signal.aborted) throw new UpdateDownloadPausedError();
       const aborted = new Promise((_resolve, reject) => {
@@ -122,7 +140,7 @@ const createUpdateHarness = ({ platform = "linux", env = {}, response = 1, verif
     updateCheckFocusThrottleMs: 0,
     updateCheckIntervalMs: 60_000,
     updateWindowTickMs: 60_000,
-    updatePreferences: { autoUpdateEnabled: automaticEnabled, windowEnabled: false },
+    updatePreferences: { autoUpdateEnabled: automaticEnabled, windowEnabled: false, downloadSource },
     updateCheckTimer: null,
     updateWindowTimer: null,
     promptedUpdateVersion: null,
@@ -134,10 +152,10 @@ const createUpdateHarness = ({ platform = "linux", env = {}, response = 1, verif
     desktopReleaseLinks: () => ({}),
     writeDiagnostic: async (name, detail) => { diagnostics.push({ name, detail }); },
     classifyUpdateError: (error) => ({ kind: "network", message: error.message }),
-    fetchTrustedWindowsUpdate: async ({ version }) => {
+    fetchTrustedWindowsUpdate: trustedWindowsFetch ?? (async ({ version }) => {
       if (verificationFails) throw new Error("Invalid signature");
       return { version, keyId: "test-key" };
-    },
+    }),
     verifyDownloadedWindowsUpdate: async () => {},
     installDownloadedUpdate: async () => {},
     promptForDownloadedUpdate: async () => {},
@@ -163,6 +181,7 @@ const createUpdateHarness = ({ platform = "linux", env = {}, response = 1, verif
   return {
     ...api, state, autoUpdater, dialogs, statuses, diagnostics, handlers, confirmation, download,
     lastDownloadOptions: () => lastDownloadOptions,
+    feedOptions: () => feedOptions,
     dialogOpened: dialogOpened.promise,
     counts: () => ({ checks, downloads }),
     destroyWindow: () => { destroyed = true; },
@@ -172,6 +191,100 @@ const createUpdateHarness = ({ platform = "linux", env = {}, response = 1, verif
 };
 
 describe("desktop update flow", () => {
+  test("installs the macOS executor route and preserves pause state across upstream cancellation errors", async () => {
+    const harness = createUpdateHarness({ platform: "darwin", response: 0 });
+    const originalDownload = harness.autoUpdater.httpExecutor.download;
+    await harness.ready();
+    expect(harness.autoUpdater.httpExecutor.download).not.toBe(originalDownload);
+    expect(harness.autoUpdater.disableDifferentialDownload).toBe(true);
+    await harness.handlers.get("desktop:download-update")();
+    expect(harness.state.updateDownloadAbort).toBeInstanceOf(AbortController);
+    expect(await harness.handlers.get("desktop:pause-update-download")()).toEqual({ paused: true });
+    harness.autoUpdater.emit("error", new UpdateDownloadPausedError());
+    expect(harness.state.updateState).toBe("paused");
+    expect(harness.state.downloadedUpdateVersion).toBe("2.0.0");
+    harness.download.resolve([]);
+    await harness.state.updateDownloadInFlight;
+  });
+
+  test("routes the full Windows check including real pinned-key signature verification through the selected public transport", async () => {
+    const manifest = {
+      schemaVersion: 1, keyId: WINDOWS_UPDATE_KEY_ID, version: "1.49.0", platform: "win32", arch: "x64", releaseDate: "2026-08-30T00:00:00.000Z",
+      file: { name: "EdgeEver-1.49.0-windows-x64.exe", size: 7, sha512: "cLM86ckEfjD5F+fqE+Qvd2cAjD9PnJuvSeQ5D8YlVJ6WJe7jm5RUUHTooYJM8/I4RjsRvAPZc0jg/CmZyh//fw==", sha256: "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5" },
+    };
+    const signature = { schemaVersion: 1, keyId: WINDOWS_UPDATE_KEY_ID, signature: "iqV+uzoO4WbA8Y/xX5YfvpjxSZIsNa4Q3QXEE5qdE+BHjSM2SO/uPnB0kHchMl3QHpmfs6rKDSh4zM1YYrqsCA==" };
+    const yaml = `version: 1.49.0\nfiles:\n  - url: ${manifest.file.name}\n    sha512: ${manifest.file.sha512}\n    size: 7\n`;
+    const base = "https://github.com/ikun-yinmie/edgeever/releases/download/v1.49.0/";
+    const calls = [];
+    const harness = createUpdateHarness({ platform: "win32", realProvider: true, downloadSource: "ghproxy", trustedWindowsFetch: fetchRealWindowsUpdate,
+      sessionFetch: async (url, init) => {
+        calls.push({ url, init });
+        if (url.startsWith("https://api.github.com/")) return Response.json({ tag_name: "v1.49.0", draft: false, prerelease: false, assets: [
+          { name: "latest.yml", size: Buffer.byteLength(yaml), digest: `sha256:${createHash("sha256").update(yaml).digest("hex")}`, browser_download_url: base + "latest.yml" },
+          { name: manifest.file.name, size: 7, browser_download_url: base + manifest.file.name },
+        ] });
+        if (url.endsWith(".yml")) return new Response(yaml);
+        if (url.endsWith(".sig")) return new Response(`${JSON.stringify(signature)}\n`);
+        return new Response(`${JSON.stringify(manifest, null, 2)}\n`);
+      },
+    });
+    await harness.ready();
+    expect(harness.state.trustedWindowsUpdate).toEqual(manifest);
+    expect(harness.state.updateDownloadBlocked).toBeNull();
+    expect(calls.map(({ url }) => url)).toEqual([
+      "https://api.github.com/repos/ikun-yinmie/edgeever/releases/latest",
+      `https://ghproxy.net/${base}latest.yml`,
+      `https://ghproxy.net/${base}latest-windows.json`,
+      `https://ghproxy.net/${base}latest-windows.json.sig`,
+    ]);
+    expect(calls.every(({ init }) => init.credentials === "omit")).toBe(true);
+    expect(harness.counts().downloads).toBe(0);
+  });
+
+  test("wires real canonical discovery, authenticated mirrored YAML and confirmed downloads through one updater session", async () => {
+    const calls = [];
+    const name = "EdgeEver-2.0.0-linux-x64.AppImage";
+    const url = `https://github.com/ikun-yinmie/edgeever/releases/download/v2.0.0/${name}`;
+    const sha512 = createHash("sha512").update("binary").digest("base64");
+    const yaml = `version: 2.0.0\nfiles:\n  - url: ${name}\n    sha512: ${sha512}\n    size: 6\n`;
+    const harness = createUpdateHarness({ realProvider: true, response: 0, sessionFetch: async (target, init) => {
+      calls.push({ target, init });
+      if (target === "https://api.github.com/repos/ikun-yinmie/edgeever/releases/latest") return Response.json({ tag_name: "v2.0.0", draft: false, prerelease: false, assets: [
+        { name: "latest-linux.yml", size: Buffer.byteLength(yaml), digest: `sha256:${createHash("sha256").update(yaml).digest("hex")}`, browser_download_url: url.replace(name, "latest-linux.yml") },
+        { name, size: 6, browser_download_url: url },
+      ] });
+      if (new Headers(init.headers).has("range")) {
+        expect(target.endsWith(name)).toBe(true);
+        await Bun.sleep(target.startsWith("https://ghproxy.net/") ? 20 : 1);
+        return new Response("binary", { status: 206, headers: { "content-range": "bytes 0-5/6" } });
+      }
+      return new Response(yaml);
+    } });
+    await harness.ready();
+    expect(harness.feedOptions()?.provider).toBe("custom");
+    expect(harness.feedOptions()?.updateProvider).toBe(TrustedGitHubReleaseProvider);
+    expect(harness.state.updateState).toBe("available");
+    expect(harness.counts().downloads).toBe(0);
+    expect(calls[0].target).toBe("https://api.github.com/repos/ikun-yinmie/edgeever/releases/latest");
+    expect(calls.at(-1).target).toBe(`https://gh-proxy.com/${url.replace(name, "latest-linux.yml")}`);
+    await harness.handlers.get("desktop:download-update")();
+    await Promise.resolve();
+    expect(harness.dialogs).toHaveLength(1);
+    expect(harness.lastDownloadOptions()?.routing).toBe(harness.feedOptions().routing);
+    expect(harness.lastDownloadOptions()?.url).toBe(url);
+    harness.download.resolve([]);
+    await harness.state.updateDownloadInFlight;
+  });
+
+  test("preserves the Linux native test mode loopback generic provider without mirror routing", async () => {
+    const harness = createUpdateHarness({ env: { GITHUB_ACTIONS: "true", EDGE_EVER_DESKTOP_UPDATE_TEST: "1", EDGE_EVER_DESKTOP_UPDATE_TEST_FEED_URL: "http://127.0.0.1:12345/" } });
+    await harness.ready();
+    expect(harness.feedOptions()).toEqual({ provider: "generic", url: "http://127.0.0.1:12345/" });
+    expect(harness.lastDownloadOptions()?.routing).toBeUndefined();
+    harness.download.resolve([]);
+    await harness.state.updateDownloadInFlight;
+  });
+
   test("binds partial update cleanup in the main process module", () => {
     const statement = mainSource.match(/import\s*\{[^}]*\}\s*from\s*["']\.\/update-resume\.mjs["'];/)?.[0];
     expect(statement).toBeDefined();
@@ -443,11 +556,10 @@ describe("desktop download pause and resume", () => {
     const harness = createUpdateHarness({ platform: "darwin", response: 0 });
     await harness.ready();
     expect(await harness.handlers.get("desktop:pause-update-download")()).toEqual({ paused: false });
-    // macOS keeps electron-updater's own installer promise; a pause request
-    // must not pretend it can continue from a cache file.
+    // macOS now has a routed resumable executor; once started it can pause.
     harness.autoUpdater.downloadUpdate = () => harness.download.promise;
     await harness.handlers.get("desktop:download-update")();
-    expect(await harness.handlers.get("desktop:pause-update-download")()).toEqual({ paused: false });
+    expect(await harness.handlers.get("desktop:pause-update-download")()).toEqual({ paused: true });
     harness.download.resolve([]);
     await harness.state.updateDownloadInFlight;
   });

@@ -511,6 +511,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
   let color = normalizeHandwritingColor(options.initialColor);
   let width = normalizeHandwritingWidth(options.initialWidth);
   let eraserWidth = DEFAULT_ERASER_WIDTH;
+  let cursorPoint: HandwritingPoint | null = null;
   let widthMode: "pen" | "eraser" = "pen";
   type Draft = { pointerId: number; points: HandwritingPoint[]; mode: "pen" | "eraser"; color: string; width: number };
   let active: Draft | null = null;
@@ -537,7 +538,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
   toolbar.style.cssText = "display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;";
   const surface = document.createElement("div");
   surface.className = "edgeever-handwriting-surface";
-  surface.style.cssText = "box-sizing:border-box;width:100%;min-height:180px;aspect-ratio:2/1;overflow-x:hidden;overflow-y:auto;border:1px solid #8884;border-radius:8px;background:transparent;touch-action:none;user-select:none;-webkit-user-select:none;";
+  surface.style.cssText = "position:relative;box-sizing:border-box;width:100%;min-height:180px;aspect-ratio:2/1;overflow-x:hidden;overflow-y:auto;border:1px solid #8884;border-radius:8px;background:transparent;touch-action:none;user-select:none;-webkit-user-select:none;";
   const svg = document.createElementNS(SVG_NAMESPACE, "svg");
   svg.setAttribute("viewBox", `0 0 ${HANDWRITING_CANVAS_WIDTH} ${HANDWRITING_CANVAS_HEIGHT}`);
   svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
@@ -546,6 +547,57 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
   // tall ink instead of shrinking it into a centered, narrow drawing strip.
   svg.style.cssText = "display:block;width:100%;height:auto;overflow:hidden;touch-action:none;";
   surface.appendChild(svg);
+  // A separate, non-interactive overlay never becomes ink or exported content.
+  const cursorLayer = document.createElement("div");
+  cursorLayer.style.cssText = "position:absolute;left:0;top:0;width:100%;pointer-events:none;";
+  const cursorSvg = document.createElementNS(SVG_NAMESPACE, "svg");
+  cursorSvg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+  cursorSvg.setAttribute("aria-hidden", "true");
+  cursorSvg.style.cssText = "display:block;width:100%;height:auto;overflow:hidden;pointer-events:none;";
+  const eraserCursor = document.createElementNS(SVG_NAMESPACE, "g");
+  eraserCursor.setAttribute("data-handwriting-eraser-cursor", "true");
+  eraserCursor.setAttribute("pointer-events", "none");
+  eraserCursor.setAttribute("display", "none");
+  eraserCursor.setAttribute("stroke", "#475569");
+  eraserCursor.setAttribute("stroke-width", "1.25");
+  eraserCursor.setAttribute("stroke-linejoin", "round");
+  for (const [points, fill] of [
+    ["-11,2 1,-10 11,-2 -1,10", "#fda4af"],
+    ["-11,2 -6,-3 4,5 -1,10", "#f8fafc"],
+    ["-1,10 11,-2 11,2 1,12", "#fb7185"],
+  ]) {
+    const face = document.createElementNS(SVG_NAMESPACE, "polygon");
+    face.setAttribute("points", points!);
+    face.setAttribute("fill", fill!);
+    eraserCursor.appendChild(face);
+  }
+  cursorSvg.appendChild(eraserCursor);
+  cursorLayer.appendChild(cursorSvg);
+  surface.appendChild(cursorLayer);
+  const updateCursor = () => {
+    const visible = !destroyed && editor.isEditable && mode === "eraser" && cursorPoint !== null;
+    eraserCursor.setAttribute("display", visible ? "inline" : "none");
+    if (visible) {
+      const size = active?.mode === "eraser" ? active.width : eraserWidth;
+      // Keep tiny erasers recognizable without changing their actual cut size.
+      const scale = svg.getBoundingClientRect().width / HANDWRITING_CANVAS_WIDTH;
+      const iconWidth = Math.max(size, scale > 0 ? 18 / scale : 24);
+      eraserCursor.setAttribute("data-eraser-width", String(size));
+      eraserCursor.setAttribute("transform", `translate(${cursorPoint!.x} ${cursorPoint!.y}) scale(${iconWidth / 24})`);
+    }
+    surface.style.cursor = visible ? "none" : !destroyed && editor.isEditable && mode === "pan" ? panning ? "grabbing" : "grab" : "";
+  };
+
+  const hideCursor = () => {
+    cursorPoint = null;
+    updateCursor();
+  };
+  surface.addEventListener("pointerleave", hideCursor);
+  surface.addEventListener("pointercancel", hideCursor);
+  surface.addEventListener("scroll", hideCursor, { passive: true });
+  // Logical hover coordinates become stale when this or an ancestor scrolls.
+  dom.ownerDocument.defaultView?.addEventListener("scroll", hideCursor, true);
+  dom.ownerDocument.defaultView?.addEventListener("blur", hideCursor);
 
   const button = (icon = false) => {
     const element = document.createElement("button");
@@ -681,33 +733,53 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     }
     return eraserPreview;
   };
+  let renderedSource: HandwritingStroke[] | null = null;
+  let penPreview: { draft: Draft; processed: number; shapes: SVGElement[] } | null = null;
   const renderStrokes = () => {
-    const visible = active?.mode === "eraser" ? [...erasedDraft(active, strokes).strokes] : [...strokes];
-    if (active?.mode === "pen" && active.points.length) {
-      visible.push({ id: "__draft__", points: active.points, color: active.color, width: active.width });
+    const visible = active?.mode === "eraser" ? erasedDraft(active, strokes).strokes : strokes;
+    if (visible !== renderedSource) {
+      const fragment = document.createDocumentFragment();
+      for (const stroke of visible) {
+        for (const { tag, attrs } of strokeShapes(stroke)) {
+          const shape = document.createElementNS(SVG_NAMESPACE, tag);
+          for (const [key, value] of Object.entries(attrs)) shape.setAttribute(key, String(value));
+          fragment.appendChild(shape);
+        }
+      }
+      svg.replaceChildren(fragment);
+      renderedSource = visible;
+      penPreview = null;
     }
-    const fragment = document.createDocumentFragment();
-    for (const stroke of visible) {
-      for (const { tag, attrs } of strokeShapes(stroke)) {
-        const shape = document.createElementNS(SVG_NAMESPACE, tag);
-        for (const [key, value] of Object.entries(attrs)) shape.setAttribute(key, String(value));
-        fragment.appendChild(shape);
+    const draft = active?.mode === "pen" ? active : null;
+    if (penPreview && penPreview.draft !== draft) {
+      for (const shape of penPreview.shapes) svg.removeChild(shape);
+      penPreview = null;
+    }
+    if (draft) {
+      penPreview ??= { draft, processed: 0, shapes: [] };
+      // Saved ink stays mounted. Process only new samples and extend the last
+      // equal-pressure path, instead of rebuilding every stroke on each move.
+      while (penPreview.processed < draft.points.length) {
+        const index = penPreview.processed++;
+        const point = draft.points[index]!;
+        if (index === 1) svg.removeChild(penPreview.shapes.pop()!);
+        const { tag, attrs } = strokeShapes({
+          id: "__draft__", color: draft.color, width: draft.width,
+          points: index === 0 ? [point] : [draft.points[index - 1]!, point],
+        })[0]!;
+        const last = penPreview.shapes[penPreview.shapes.length - 1];
+        if (tag === "path" && last?.getAttribute("stroke-width") === String(attrs["stroke-width"])) {
+          last.setAttribute("d", `${last.getAttribute("d")} L${point.x} ${point.y}`);
+        } else {
+          const shape = document.createElementNS(SVG_NAMESPACE, tag);
+          for (const [key, value] of Object.entries(attrs)) shape.setAttribute(key, String(value));
+          svg.appendChild(shape);
+          penPreview.shapes.push(shape);
+        }
       }
     }
-    if (active?.mode === "eraser" && active.points.length) {
-      const point = active.points[active.points.length - 1]!;
-      const cursor = document.createElementNS(SVG_NAMESPACE, "circle");
-      cursor.setAttribute("cx", String(point.x));
-      cursor.setAttribute("cy", String(point.y));
-      cursor.setAttribute("r", String(active.width / 2));
-      cursor.setAttribute("fill", "#ef444410");
-      cursor.setAttribute("stroke", "#ef4444");
-      cursor.setAttribute("stroke-width", "1");
-      cursor.setAttribute("pointer-events", "none");
-      fragment.appendChild(cursor);
-    }
-    svg.replaceChildren(fragment);
     svg.setAttribute("aria-label", locale().canvas);
+    updateCursor();
   };
 
   const freshNode = (): { pos: number; node: ProseMirrorNode } | null => {
@@ -757,6 +829,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     }
     displayHeight = height;
     svg.setAttribute("viewBox", `0 0 ${HANDWRITING_CANVAS_WIDTH} ${displayHeight}`);
+    cursorSvg.setAttribute("viewBox", `0 0 ${HANDWRITING_CANVAS_WIDTH} ${displayHeight}`);
     const rect = dom.getBoundingClientRect();
     resizeSize.textContent = `${Math.round(rect.width)} × ${Math.round(surface.getBoundingClientRect().height)}`;
   };
@@ -897,12 +970,14 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     widthInput.value = String(widthMode === "eraser" ? eraserWidth : width);
     status.hidden = !editable || !(limitReached || atCapacity());
     status.textContent = status.hidden ? "" : `Canvas limit reached (${strokes.length}/${MAX_HANDWRITING_STROKES} strokes; ${pointCount(strokes)}/${MAX_HANDWRITING_POINTS_TOTAL} points; ${MAX_HANDWRITING_POINTS_PER_STROKE} points/stroke). ${labels.undo} / ${labels.eraser} / ${labels.clear}`;
+    updateCursor();
   };
   const setMode = (next: "pen" | "eraser" | "pan") => {
     if (destroyed || !editor.isEditable) return;
     finishPan();
     finishDraft();
     mode = next;
+    hideCursor();
     if (next !== "pan") widthMode = next;
     updateControls();
   };
@@ -982,6 +1057,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     } else {
       width = normalizeHandwritingWidth(widthInput.value);
     }
+    updateCursor();
   });
   undoButton.addEventListener("click", (event) => {
     event.preventDefault();
@@ -1004,8 +1080,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     commitStrokes([]);
   });
 
-  const eventPoint = (event: PointerEvent): HandwritingPoint | null => {
-    const rect = svg.getBoundingClientRect();
+  const eventPoint = (event: PointerEvent, rect = svg.getBoundingClientRect()): HandwritingPoint | null => {
     if (rect.width <= 0 || rect.height <= 0) return null;
     const rawPressure = event.pointerType === "mouse" && event.pressure === 0 ? 0.5 : event.pressure;
     const scale = Math.min(rect.width / HANDWRITING_CANVAS_WIDTH, rect.height / displayHeight);
@@ -1220,6 +1295,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     event.stopPropagation();
     limitReached = false;
     active = { pointerId: event.pointerId, points: [point], mode, color, width: mode === "eraser" ? eraserWidth : width };
+    cursorPoint = mode === "eraser" ? point : null;
     try { surface.setPointerCapture(event.pointerId); } catch { /* iOS WebViews can capture only attached pointers */ }
     renderStrokes();
     updateControls();
@@ -1237,14 +1313,22 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     if (active.points.length >= draftPointLimit()) finishAtLimit();
   };
   const pointerMove = (event: PointerEvent) => {
-    if (destroyed || !active || active.pointerId !== event.pointerId) return;
+    if (destroyed || active && active.pointerId !== event.pointerId) return;
+    if (!active && (!editor.isEditable || mode !== "eraser")) return;
+    // All coalesced samples share the same drawable viewport for this event.
+    const rect = svg.getBoundingClientRect();
+    if (editor.isEditable && mode === "eraser") {
+      cursorPoint = eventPoint(event, rect);
+      updateCursor();
+    }
+    if (!active) return;
     if (!editor.isEditable) { takeDraft(); renderStrokes(); return; }
     event.preventDefault();
     event.stopPropagation();
     const samples = event.getCoalescedEvents?.();
     for (const sample of samples?.length ? samples : [event]) {
       if (!active) break;
-      const point = eventPoint(sample);
+      const point = eventPoint(sample, rect);
       if (point) appendPoint(point);
     }
     renderStrokes();
@@ -1261,6 +1345,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     }
     event.preventDefault();
     event.stopPropagation();
+    if (event.pointerType === "touch") hideCursor();
     finishDraft();
   };
   const pointerCancel = (event: PointerEvent) => {
@@ -1276,7 +1361,9 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
   const window = dom.ownerDocument.defaultView;
   window?.addEventListener("blur", finishDraft);
   const resizeLayout = () => {
-    if (!destroyed) updateLayout(editor.isEditable && pageCanvasPosition(editor.state.doc) === freshNode()?.pos);
+    if (destroyed) return;
+    hideCursor();
+    updateLayout(editor.isEditable && pageCanvasPosition(editor.state.doc) === freshNode()?.pos);
   };
   window?.addEventListener("resize", resizeLayout);
   window?.visualViewport?.addEventListener("resize", resizeLayout);
@@ -1331,6 +1418,12 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
       // Teardown can run inside dispatch while the node is being removed.
       // Discard its draft before releasing capture; never dispatch here.
       destroyed = true;
+      hideCursor();
+      surface.removeEventListener("pointerleave", hideCursor);
+      surface.removeEventListener("pointercancel", hideCursor);
+      surface.removeEventListener("scroll", hideCursor);
+      dom.ownerDocument.defaultView?.removeEventListener("scroll", hideCursor, true);
+      dom.ownerDocument.defaultView?.removeEventListener("blur", hideCursor);
       finishWidthDrag();
       widthWindow?.removeEventListener("pointerup", endWidthDrag, true);
       widthWindow?.removeEventListener("pointercancel", endWidthDrag, true);

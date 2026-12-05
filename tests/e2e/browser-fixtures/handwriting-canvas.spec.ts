@@ -143,6 +143,184 @@ for (const [theme, viewport] of [
   });
 }
 
+test("eraser graphic follows real pointer hover and drag, then hides outside eraser mode", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.goto(url);
+  const canvas = page.locator(".edgeever-handwriting-canvas");
+  const surface = canvas.locator(".edgeever-handwriting-surface");
+  const svg = surface.locator(":scope > svg:first-child");
+  const cursor = surface.locator("g[data-handwriting-eraser-cursor]");
+  const eraser = canvas.getByRole("button", { name: "橡皮擦", exact: true });
+  const screenPoint = (x: number, y: number) => svg.evaluate((element, point) => {
+    const screen = new DOMPoint(point.x, point.y).matrixTransform((element as SVGSVGElement).getScreenCTM()!);
+    return { x: screen.x, y: screen.y };
+  }, { x, y });
+  const expectCursorAt = async (point: { x: number; y: number }) => {
+    await expect(cursor).toBeVisible();
+    await expect.poll(() => cursor.evaluate((element, point) => {
+      const origin = new DOMPoint(0, 0).matrixTransform((element as SVGGElement).getScreenCTM()!);
+      return Math.hypot(origin.x - point.x, origin.y - point.y);
+    }, point)).toBeLessThan(1);
+  };
+
+  await eraser.click();
+  await expect(eraser).toHaveAttribute("aria-pressed", "true");
+  const hover = await screenPoint(300, 100);
+  await page.mouse.move(hover.x, hover.y);
+  await expectCursorAt(hover);
+  await expect(cursor).toHaveAttribute("data-eraser-width", "28");
+  await expect(cursor).toHaveAttribute("transform", /translate\([^)]+\).*scale\([^)]+\)/);
+  expect(await cursor.locator("polygon, rect").count()).toBeGreaterThan(0);
+  await expect(surface.locator('circle[pointer-events="none"]')).toHaveCount(0);
+  expect(await getStrokes(page)).toEqual([]);
+
+  const moved = await screenPoint(450, 130);
+  await page.mouse.move(moved.x, moved.y, { steps: 4 });
+  await expectCursorAt(moved);
+  await page.mouse.down();
+  const dragged = await screenPoint(650, 180);
+  await page.mouse.move(dragged.x, dragged.y, { steps: 6 });
+  await expectCursorAt(dragged);
+  await page.mouse.up();
+  await expectCursorAt(dragged);
+  expect(await getStrokes(page)).toEqual([]);
+  await page.screenshot({ path: test.info().outputPath("eraser-cursor-light-desktop.png") });
+
+  const surfaceBox = (await surface.boundingBox())!;
+  await page.mouse.move(surfaceBox.x + surfaceBox.width / 2, surfaceBox.y - 8);
+  await expect(cursor).toBeHidden();
+  await page.mouse.move(hover.x, hover.y);
+  await expectCursorAt(hover);
+  for (const name of ["画笔", "移动画布"]) {
+    await canvas.getByRole("button", { name, exact: true }).click();
+    await page.mouse.move(hover.x, hover.y);
+    await expect(cursor).toBeHidden();
+    await eraser.click();
+    await page.mouse.move(hover.x, hover.y);
+    await expectCursorAt(hover);
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => document.documentElement.classList.add("dark"));
+  const narrowHover = await screenPoint(500, 140);
+  await page.mouse.move(narrowHover.x, narrowHover.y);
+  await expectCursorAt(narrowHover);
+  await page.screenshot({ path: test.info().outputPath("eraser-cursor-dark-narrow.png") });
+});
+
+test("stationary eraser hover hides on wheel scroll and viewport resize until the pointer moves", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.goto(url);
+  const initial = [{ id: "saved", color: "#ef4444", width: 4,
+    points: [{ x: 500, y: 1300, pressure: 0.5 }] }];
+  await page.evaluate((strokes) => (window as any).mountCanvas({
+    height: 2048, windowHeight: 326, strokesJson: JSON.stringify(strokes),
+  }), initial);
+  const canvas = page.locator(".edgeever-handwriting-canvas");
+  const surface = canvas.locator(".edgeever-handwriting-surface");
+  const svg = surface.locator(":scope > svg:first-child");
+  const cursor = surface.locator("[data-handwriting-eraser-cursor]");
+  await canvas.getByRole("button", { name: "橡皮擦", exact: true }).click();
+  const hover = await svg.evaluate((element) => {
+    const point = new DOMPoint(300, 200).matrixTransform((element as SVGSVGElement).getScreenCTM()!);
+    return { x: point.x, y: point.y };
+  });
+  const expectAligned = async (point: { x: number; y: number }) => {
+    await expect(cursor).toBeVisible();
+    await expect.poll(() => cursor.evaluate((element, expected) => {
+      const origin = new DOMPoint(0, 0).matrixTransform((element as SVGGElement).getScreenCTM()!);
+      return Math.hypot(origin.x - expected.x, origin.y - expected.y);
+    }, point)).toBeLessThan(1);
+  };
+  await page.mouse.move(hover.x, hover.y);
+  await expectAligned(hover);
+  await page.mouse.wheel(0, 120);
+  await expect.poll(() => surface.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await expect(cursor).toBeHidden();
+  await expect(surface).not.toHaveCSS("cursor", "none");
+  const next = { x: hover.x + 1, y: hover.y };
+  await page.mouse.move(next.x, next.y);
+  await expectAligned(next);
+  const width = await svg.evaluate((element) => element.getBoundingClientRect().width);
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect.poll(() => svg.evaluate((element) => element.getBoundingClientRect().width)).toBeLessThan(width);
+  await expect(cursor).toBeHidden();
+  await expect(surface).not.toHaveCSS("cursor", "none");
+  const resized = { x: next.x + 1, y: next.y };
+  await page.mouse.move(resized.x, resized.y);
+  await expectAligned(resized);
+  expect(await getStrokes(page)).toEqual(initial);
+});
+
+test("pen drawing retains saved ink DOM and reuses the active draft between real moves", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(url);
+  const initial = Array.from({ length: 120 }, (_, index) => ({
+    id: `saved-${index}`, color: "#ef4444", width: 4,
+    points: Array.from({ length: 24 }, (_, point) => ({
+      x: 30 + point * 35, y: 20 + index % 20 * 4, pressure: 0.5,
+    })),
+  }));
+  await page.evaluate((strokes) => (window as any).mountCanvas({ strokesJson: JSON.stringify(strokes) }), initial);
+  const svg = page.locator(".edgeever-handwriting-surface > svg:first-child");
+  await expect(svg.locator("path")).toHaveCount(initial.length);
+  await svg.evaluate((element) => {
+    (window as any).savedInkDom = Array.from(element.querySelectorAll("path, circle"))
+      .map((node) => ({ node, markup: node.outerHTML }));
+  });
+  const expectSavedInkRetained = async () => {
+    expect(await svg.evaluate((element) => (window as any).savedInkDom.every(
+      ({ node, markup }: { node: Element; markup: string }) =>
+        node.isConnected && element.contains(node) && node.outerHTML === markup,
+    )), "Drawing must not detach or rewrite any saved stroke element").toBe(true);
+  };
+  const screenPoint = (x: number, y: number) => svg.evaluate((element, point) => {
+    const screen = new DOMPoint(point.x, point.y).matrixTransform((element as SVGSVGElement).getScreenCTM()!);
+    return { x: screen.x, y: screen.y };
+  }, { x, y });
+  const start = await screenPoint(100, 180);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await expectSavedInkRetained();
+  const firstMove = await screenPoint(200, 220);
+  await page.mouse.move(firstMove.x, firstMove.y, { steps: 4 });
+  await expect(svg.locator(":scope > path")).toHaveCount(initial.length + 1);
+  const draft = svg.locator(":scope > path").last();
+  await expect(draft).toHaveCount(1);
+  await expect(draft).toBeVisible();
+  await draft.evaluate((element) => {
+    (window as any).activeDraftDom = element;
+    (window as any).activeDraftPath = element.matches("path") ? element : element.querySelector("path");
+  });
+  const draftPathData = () => page.evaluate(() => (window as any).activeDraftPath?.getAttribute("d") as string | null);
+  await expect.poll(draftPathData).toMatch(/^M/);
+  for (const point of [{ x: 400, y: 120 }, { x: 600, y: 220 }, { x: 800, y: 160 }]) {
+    const before = await draftPathData();
+    const next = await screenPoint(point.x, point.y);
+    await page.mouse.move(next.x, next.y, { steps: 6 });
+    await expect.poll(draftPathData).not.toBe(before);
+    expect(await draft.evaluate((element) => element === (window as any).activeDraftDom),
+      "The active draft DOM element must be reused between pointer moves").toBe(true);
+    expect(await svg.evaluate((element) => {
+      const path = (window as any).activeDraftPath as SVGPathElement;
+      return path.isConnected && element.contains(path);
+    }), "Equal-pressure moves must extend the existing draft path, not replace it").toBe(true);
+    await expectSavedInkRetained();
+    expect(await getStrokes(page)).toEqual(initial);
+  }
+  await page.mouse.up();
+  const saved = await getStrokes(page);
+  expect(saved).toHaveLength(initial.length + 1);
+  expect(saved.slice(0, -1)).toEqual(initial);
+  expect(saved.at(-1).points[0].x).toBeCloseTo(100, 0);
+  expect(saved.at(-1).points.at(-1).x).toBeCloseTo(800, 0);
+  expect(saved.at(-1).points.at(-1).y).toBeCloseTo(160, 0);
+  await expect(page.locator(".ProseMirror")).toContainText("Preserved prose");
+  expect(errors).toEqual([]);
+});
+
 test("mouse grab pans the viewport without changing ink, then drawing stays aligned", async ({ page }) => {
   await page.goto(url);
   const initial = [{ id: "old-ink", color: "#ef4444", width: 8, points: [{ x: 100, y: 100, pressure: 0.5 }] }];
@@ -246,8 +424,9 @@ test("dragged sizes affect pen ink and the live eraser footprint independently",
     if (size === 96) expect(await dragSize(1.2)).toBe(96);
     await page.mouse.move(atInk.x, atInk.y);
     await page.mouse.down();
-    const cursor = surface.locator('circle[pointer-events="none"]');
-    await expect(cursor).toHaveAttribute("r", String(size / 2));
+    const cursor = surface.locator("g[data-handwriting-eraser-cursor]");
+    await expect(cursor).toBeVisible();
+    await expect(cursor).toHaveAttribute("data-eraser-width", String(size));
     if (size === 96) await page.screenshot({ path: test.info().outputPath("eraser-size-preview.png") });
     await page.mouse.up();
     const erased = await getStrokes(page);

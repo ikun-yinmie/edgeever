@@ -33,6 +33,7 @@ export * from "./schemas";
 export * from "./sharing";
 export * from "./text-style";
 export * from "./paragraph-format";
+export * from "./label-alignment";
 export * from "./video-embed";
 export * from "./handwriting";
 export * from "./font-size-scale";

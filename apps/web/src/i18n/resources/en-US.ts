@@ -4,6 +4,11 @@ const { replyToLabel: _replyToLabel, replyToInvalid: _replyToInvalid, ...sharedF
 
 export const enUS = {
   ...sharedEnUS,
+  arithmeticHints: {
+    label: "Calculation hints",
+    description: "This note, on this device only. In rich text, end an arithmetic line with = to see its result; the note stays unchanged.",
+    resultLabel: "Calculation result",
+  },
   accountEmail: {
     title: "Account email",
     description: "Bind and verify an account email for feedback and account security.",
