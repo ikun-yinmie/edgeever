@@ -2582,6 +2582,8 @@ export const enUS = {
   },
   memoTabs: {
     label: "Open notes",
+    reload: "Reload note",
+    reloadFailed: "The note could not be reloaded. Please try again later.",
     close: "Close tab",
     closeCurrent: "Close current note",
     closeOthers: "Close other notes",

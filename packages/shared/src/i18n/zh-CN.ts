@@ -2580,6 +2580,8 @@ export const zhCN = {
   },
   memoTabs: {
     label: "打开的笔记",
+    reload: "重新加载笔记",
+    reloadFailed: "笔记重新加载失败，请稍后重试。",
     close: "关闭标签",
     closeCurrent: "关闭当前笔记",
     closeOthers: "关闭其他笔记",

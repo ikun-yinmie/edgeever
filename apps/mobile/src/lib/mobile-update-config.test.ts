@@ -19,6 +19,6 @@ test("matches the root release version while preserving Android identity and EAS
   expect(expo.android.permissions ?? []).not.toContain("android.permission.REQUEST_INSTALL_PACKAGES");
 });
 
-test("increments Android build code for the rebuilt native OTA policy", () => {
-  expect(expo.android.versionCode).toBe(206);
+test("increments Android build code for this rebuilt native release", () => {
+  expect(expo.android.versionCode).toBe(207);
 });

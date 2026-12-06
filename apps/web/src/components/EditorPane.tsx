@@ -2857,12 +2857,9 @@ const RichEditorPane = ({
       publishEditorDocument(currentEditor, memo.id);
     }
 
-    // While the user still has unsaved keystrokes, ignore memo prop churn entirely
-    // unless the incoming snapshot is strictly fresher (e.g. another device).
+    // Keep the optimistic save base paired with the live document while dirty.
+    // Adopting only a remote revision/hash would let a stale body bypass conflicts.
     if (sameMemo && hasUnsavedChangesRef.current && !memo.isDeleted) {
-      if (previousMemo && shouldAcceptRemoteMemoDetail(previousMemo, memo)) {
-        memoRef.current = memo;
-      }
       return;
     }
 
@@ -3736,6 +3733,7 @@ const RichEditorPane = ({
     while (saveMutationPendingRef.current && Date.now() < deadline) {
       await new Promise((resolve) => window.setTimeout(resolve, 50));
     }
+    if (saveMutationPendingRef.current) throw new Error("The note is still being saved.");
     if (!hasUnsavedChangesRef.current) return;
     await mutateSaveAsync();
   }), [mutateSaveAsync]);
@@ -5399,19 +5397,19 @@ const RichEditorPane = ({
               </div>
             )}
           </div>
-          {!isMobileViewport && !useMobilePlainTextEditor && !useMarkdownSourceEditor && phonePreviewOpen && (
-            <EditorPhonePreview
-              editor={editor}
-              documentKey={memo?.id}
-              documentState={editorDocumentState}
-              title={getEditableMemoTitle(memo?.title)}
-              scrollContainer={editorScrollContainer}
-              onScrollerChange={setPhonePreviewScroller}
-              editorTheme={resolvedEditorTheme}
-            />
-          )}
         </div>
       </div>
+      {!isMobileViewport && !useMobilePlainTextEditor && !useMarkdownSourceEditor && phonePreviewOpen && (
+        <EditorPhonePreview
+          editor={editor}
+          documentKey={memo?.id}
+          documentState={editorDocumentState}
+          title={getEditableMemoTitle(memo?.title)}
+          scrollContainer={editorScrollContainer}
+          onScrollerChange={setPhonePreviewScroller}
+          editorTheme={resolvedEditorTheme}
+        />
+      )}
       {!useMobilePlainTextEditor && !useMarkdownSourceEditor && (
         <ScrollToEdgeButtons
           scrollContainer={editorScrollContainer}

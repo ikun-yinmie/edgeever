@@ -60,6 +60,55 @@ test("code block titles keep fast typing, caret edits and saved content intact",
   });
 });
 
+test("code title input enlarges only while focused without moving adjacent controls", async ({ page }) => {
+  test.setTimeout(90_000);
+  await withCodePreviewMemo(page, "```javascript\nconst value = 1;\n```", async () => {
+    const block = page.locator(".edgeever-code-block").first();
+    const title = block.locator(".edgeever-code-title-input");
+    const measureHeader = () => block.locator(".edgeever-code-header").evaluate((header) => {
+      const titleInput = header.querySelector<HTMLInputElement>(".edgeever-code-title-input")!;
+      const language = header.querySelector<HTMLElement>(".edgeever-code-lang")!;
+      const actions = header.querySelector<HTMLElement>(".edgeever-code-header-actions")!;
+      const bounds = (element: HTMLElement) => {
+        const rect = element.getBoundingClientRect();
+        return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+      };
+      return {
+        header: bounds(header as HTMLElement),
+        titleFontSize: Number.parseFloat(getComputedStyle(titleInput).fontSize),
+        titleHeight: titleInput.getBoundingClientRect().height,
+        language: bounds(language),
+        actions: bounds(actions),
+      };
+    });
+
+    const compact = await measureHeader();
+    await title.click();
+    await expect(title).toBeFocused();
+    const focused = await measureHeader();
+    expect(focused.header).toEqual(compact.header);
+    expect(focused.titleFontSize).toBeGreaterThan(compact.titleFontSize);
+    expect(focused.titleHeight).toBeGreaterThan(compact.titleHeight);
+    expect(focused.language).toEqual(compact.language);
+    expect(focused.actions).toEqual(compact.actions);
+
+    await title.press("Home");
+    await page.keyboard.insertText("prefix-");
+    await expect(title).toHaveValue("prefix-");
+    expect(await title.evaluate((input) => (input as HTMLInputElement).selectionStart)).toBe(7);
+    await expect(title).toBeFocused();
+
+    await title.press("Tab");
+    await expect(title).not.toBeFocused();
+    const blurred = await measureHeader();
+    expect(blurred.header).toEqual(compact.header);
+    expect(blurred.titleFontSize).toBe(compact.titleFontSize);
+    expect(blurred.titleHeight).toBe(compact.titleHeight);
+    expect(blurred.language).toEqual(compact.language);
+    expect(blurred.actions).toEqual(compact.actions);
+  });
+});
+
 test("code block titles preserve IME composition and do not blur when choosing candidates", async ({ page }) => {
   await withCodePreviewMemo(page, "```javascript\nconst value = 1;\n```", async () => {
     const title = page.locator(".edgeever-code-title-input");

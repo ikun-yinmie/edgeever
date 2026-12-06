@@ -98,6 +98,7 @@ import {
   writeInstanceAppShortcutDefaults,
 } from "@/lib/shortcut-settings";
 import { updateMemoSummaryInLists, type MemoListQueryData } from "@/lib/memo-list-cache";
+import { flushEditorBeforeUpdateInstall } from "@/lib/update-install-flush";
 import { MEMO_ID_REMAPPED_EVENT, NOTEBOOK_ID_REMAPPED_EVENT } from "@/lib/sync-events";
 import { notebookIdMappingsFromEvent, remapNotebookId } from "@/lib/notebook-id-remap";
 import {
@@ -1682,6 +1683,27 @@ const WorkspaceAppForUser = ({
     setSelectedMemoId(result.memo.id);
     return result.memo;
   }, [localDataScope, memoAccess, memoView, notebooks, queryClient, repository, selectedNotebookId, t]);
+  const reloadMemoTab = useCallback(async (memoId: string) => {
+    try {
+      // Reload the saved repository copy, never discard a live editor draft.
+      // Use the rendered detail id, which can differ from selection on startup.
+      if (memoId === detailMemoId) await flushEditorBeforeUpdateInstall();
+      const queryKey = memoDetailQueryKey(memoId, memoView);
+      await queryClient.cancelQueries({ queryKey, exact: true });
+      const { memo: reloadedMemo } = await queryClient.fetchQuery({
+        queryKey: memoDetailQueryKey(memoId, memoView),
+        queryFn: () => repository.getMemo(memoId, memoView === "trash"),
+        staleTime: 0,
+      });
+      updateMemoSummaryInLists(queryClient, memoToSummary(reloadedMemo));
+      setMemoTabTitles((current) => ({ ...current, [memoId]: reloadedMemo.title ?? "" }));
+    } catch {
+      setAppNoticeDialog({
+        title: t("memoTabs.reload"),
+        description: t("memoTabs.reloadFailed"),
+      });
+    }
+  }, [detailMemoId, memoView, queryClient, repository, t]);
   const prefetchMemoDetail = useCallback((memoId: string) => {
     void queryClient.prefetchQuery({
       queryKey: memoDetailQueryKey(memoId, memoView),
@@ -4212,6 +4234,7 @@ const WorkspaceAppForUser = ({
                 onClose={closeMemoTab}
                 onCloseOthers={closeOtherMemoTabsAndSelect}
                 onCloseAll={closeAllMemoTabs}
+                onReload={reloadMemoTab}
                 onOpenInNewWindow={openMemoInNewWindow}
                 onReorder={reorderOpenMemoTabs}
               />

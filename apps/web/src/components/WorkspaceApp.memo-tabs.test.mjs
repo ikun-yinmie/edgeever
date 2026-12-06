@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
 const source = readFileSync(new URL("./WorkspaceApp.tsx", import.meta.url), "utf8");
+const editorSource = readFileSync(new URL("./EditorPane.tsx", import.meta.url), "utf8");
 
 describe("workspace memo tabs", () => {
   test("opens a tab for the selected note and stays quiet after closing the last one", () => {
@@ -82,6 +83,36 @@ describe("workspace memo tabs", () => {
     expect(source).toContain("onCloseOthers={closeOtherMemoTabsAndSelect}");
     expect(source).toContain("onCloseAll={closeAllMemoTabs}");
     expect(source).toContain("onReorder={reorderOpenMemoTabs}");
+  });
+
+  test("reloads a tab through its memo-detail repository query only", () => {
+    const reloadBlock = source.slice(
+      source.indexOf("const reloadMemoTab = useCallback("),
+      source.indexOf("const prefetchMemoDetail = useCallback(")
+    );
+    expect(reloadBlock).toContain("queryClient.fetchQuery");
+    expect(reloadBlock).toContain("queryKey: memoDetailQueryKey(memoId, memoView)");
+    expect(reloadBlock).toContain("staleTime: 0");
+    expect(reloadBlock).toContain("repository.getMemo(memoId, memoView === \"trash\")");
+    expect(reloadBlock).not.toContain("window.confirm");
+    expect(reloadBlock).toContain("memoId === detailMemoId");
+    expect(reloadBlock).toContain("await flushEditorBeforeUpdateInstall()");
+    expect(reloadBlock.indexOf("await flushEditorBeforeUpdateInstall()")).toBeLessThan(reloadBlock.indexOf("queryClient.fetchQuery"));
+    expect(reloadBlock).toContain('description: t("memoTabs.reloadFailed")');
+
+    expect(reloadBlock).not.toContain("window.location.reload");
+    expect(reloadBlock).not.toContain("setSelectedMemoId");
+    expect(editorSource).toContain("if (sameMemo && hasUnsavedChangesRef.current && !memo.isDeleted)");
+    expect(source).toContain("onReload={reloadMemoTab}");
+  });
+
+  test("dirty remote refreshes never advance the optimistic save base without the document", () => {
+    const dirtyStart = editorSource.indexOf("if (sameMemo && hasUnsavedChangesRef.current && !memo.isDeleted)");
+    const dirtyEnd = editorSource.indexOf("// After local autosave clears dirty", dirtyStart);
+    const dirtyGuard = editorSource.slice(dirtyStart, dirtyEnd);
+    expect(dirtyStart).toBeGreaterThan(0);
+    expect(dirtyGuard).toContain("return;");
+    expect(dirtyGuard).not.toContain("memoRef.current = memo");
   });
 
   test("returns to the recent notes page after closing all tabs", () => {

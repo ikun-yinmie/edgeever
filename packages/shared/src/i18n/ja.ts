@@ -2582,6 +2582,8 @@ export const ja = {
   },
   memoTabs: {
     label: "開いているノート",
+    reload: "ノートを再読み込み",
+    reloadFailed: "ノートを再読み込みできませんでした。しばらくしてから再試行してください。",
     close: "タブを閉じる",
     closeCurrent: "現在のノートを閉じる",
     closeOthers: "他のノートを閉じる",

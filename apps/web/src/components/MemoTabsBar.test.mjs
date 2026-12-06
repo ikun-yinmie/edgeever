@@ -2,6 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
 const source = readFileSync(new URL("./MemoTabsBar.tsx", import.meta.url), "utf8");
+const translations = [
+  readFileSync(new URL("../../../../packages/shared/src/i18n/zh-CN.ts", import.meta.url), "utf8"),
+  readFileSync(new URL("../../../../packages/shared/src/i18n/en-US.ts", import.meta.url), "utf8"),
+  readFileSync(new URL("../../../../packages/shared/src/i18n/ja.ts", import.meta.url), "utf8"),
+];
 
 describe("memo tabs bar", () => {
   test("renders an accessible tablist with tab semantics", () => {
@@ -32,6 +37,17 @@ describe("memo tabs bar", () => {
     expect(source).toContain('t("memoTabs.closeOthers")');
     expect(source).toContain('t("memoTabs.closeAll")');
     expect(source).toContain('t("memoTabs.openInNewWindow")');
+  });
+
+  test("reloads only the note whose tab context menu is open", () => {
+    expect(source).toContain("onReload: (memoId: string) => void | Promise<void>;");
+    expect(source).toContain("onSelect={() => void onReload(tab.id)}");
+    expect(source).toContain('t("memoTabs.reload")');
+    for (const translation of translations) {
+      expect(translation).toContain("reload:");
+      expect(translation).not.toContain("reloadUnsavedConfirm:");
+      expect(translation).toContain("reloadFailed:");
+    }
   });
 
   test("reveals the note's mirrored Markdown file only when it exists", () => {

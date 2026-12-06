@@ -1,26 +1,20 @@
 {
-  "version": "1.117.0",
+  "version": "1.118.0",
   "changes": {
     "en-US": [
-      "Enable arithmetic hints per note to preview basic calculations beside expressions without changing the saved note content.",
-      "Align paragraphs left, center or right, and line up label/value text using a custom separator while preserving formatting when notes are saved.",
-      "Copy selected text as a compact plain-text line, keep native touch selection menus, and retain search highlights when opening a result.",
-      "See an eraser cursor on handwriting canvases, draw with less repeated rendering, and use the new-note controls without accidental text selection.",
-      "Choose the desktop update download source with verified-asset fallback; Android now checks this fork's APK releases independently of disabled OTA updates."
+      "Reload the saved copy of a note from its tab context menu; active edits are saved first without refreshing the workspace.",
+      "Keep the desktop phone preview within the available height and remove the empty scroll tail when returning to the editor.",
+      "Enlarge the code-block title field while focused without shifting adjacent controls."
     ],
     "zh-CN": [
-      "支持按笔记开启算式提示，在表达式旁预览基本运算结果，不改写已保存的笔记正文。",
-      "支持段落左对齐、居中、右对齐，以及按自定义分隔符对齐标签和值，保存笔记时保留格式。",
-      "选区可复制为紧凑的单行纯文本；保留触屏原生选区菜单，并在打开搜索结果后继续显示正文命中。",
-      "手写画布新增橡皮擦光标，减少绘制中的重复渲染；改进新建笔记控件，避免快速点击误选文字。",
-      "桌面端支持选择更新下载源并保留资产校验与回退；Android 关闭 OTA 后仍可独立检查本分支的 APK 更新。"
+      "支持从笔记标签右键菜单重新读取已保存的笔记，先保存当前编辑，无需刷新整个工作区。",
+      "桌面手机预览适配可用高度，修复返回编辑器后底部多余的空白滚动区域。",
+      "代码块标题输入框聚焦时放大，旁边的语言和操作按钮位置保持不变。"
     ],
     "ja": [
-      "ノートごとに計算ヒントを有効にし、保存済みの本文を変更せずに、式の横で基本的な計算結果を確認できます。",
-      "段落を左揃え・中央揃え・右揃えにし、任意の区切り文字でラベルと値を整列できます。保存時も書式を保持します。",
-      "選択範囲を余分な空白のない一行のプレーンテキストとしてコピーでき、タッチ操作の標準選択メニューと検索結果を開いた後の強調表示を維持します。",
-      "手書きキャンバスに消しゴムカーソルを追加し、描画時の再描画を削減しました。新規ノート操作の連打による意図しない文字選択も改善しました。",
-      "デスクトップ更新のダウンロード元を選択でき、ファイル検証とフォールバックを維持します。Android は OTA が無効でも、このフォークの APK 更新を確認します。"
+      "ノートタブのメニューから保存済みノートを再取得できます。現在の編集を先に保存し、ワークスペース全体の更新は不要です。",
+      "デスクトップのスマートフォンプレビューを表示領域の高さに合わせ、エディターに戻った際の不要な空白スクロール領域を修正しました。",
+      "コードブロックのタイトル欄をフォーカス中だけ拡大し、隣接する操作ボタンの位置を維持します。"
     ]
   }
 }

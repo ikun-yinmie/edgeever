@@ -9,7 +9,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { AppWindow, Check, ChevronDown, CircleX, FileText, FolderOpen, Search, SquareX, X } from "lucide-react";
+import { AppWindow, Check, ChevronDown, CircleX, FileText, FolderOpen, RefreshCw, Search, SquareX, X } from "lucide-react";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -50,6 +50,7 @@ export const MemoTabsBar = ({
   onClose,
   onCloseOthers,
   onCloseAll,
+  onReload,
   onOpenInNewWindow,
   onReorder,
 }: {
@@ -59,6 +60,7 @@ export const MemoTabsBar = ({
   onClose: (memoId: string) => void;
   onCloseOthers: (memoId: string) => void;
   onCloseAll: () => void;
+  onReload: (memoId: string) => void | Promise<void>;
   onOpenInNewWindow: (memoId: string) => void;
   onReorder: (sourceMemoId: string, targetMemoId: string) => void;
 }) => {
@@ -324,6 +326,14 @@ export const MemoTabsBar = ({
               </div>
             </ContextMenuTrigger>
             <ContextMenuContent className="w-56">
+              <ContextMenuItem
+                className="flex h-9 cursor-pointer items-center gap-2 px-3 text-sm text-slate-700 dark:text-slate-200"
+                onSelect={() => void onReload(tab.id)}
+              >
+                <RefreshCw className="h-4 w-4" />
+                {t("memoTabs.reload")}
+              </ContextMenuItem>
+              <ContextMenuSeparator className="my-1 h-px bg-slate-100 dark:bg-slate-800" />
               <ContextMenuItem
                 className="flex h-9 cursor-pointer items-center gap-2 px-3 text-sm text-slate-700 dark:text-slate-200"
                 onSelect={() => onClose(tab.id)}
