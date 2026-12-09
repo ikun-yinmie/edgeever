@@ -300,6 +300,72 @@ const offsetOfChildren = (item: ProseMirrorNode, index: number) => {
   return offset;
 };
 
+/** Add an empty todo below the list item containing the current selection. */
+export const addChildTaskItemAtSelection = (
+  state: EditorState,
+  dispatch: ((transaction: Transaction) => void) | undefined,
+): boolean => {
+  const { selection, schema } = state;
+  if (!selection.empty || selection.$from.parent.type.spec.code) return false;
+
+  let itemDepth = -1;
+  for (let depth = selection.$from.depth; depth > 0; depth -= 1) {
+    const name = selection.$from.node(depth).type.name;
+    if (name === "listItem" || name === "taskItem") {
+      itemDepth = depth;
+      break;
+    }
+  }
+
+  const taskListType = schema.nodes.taskList;
+  const taskItemType = schema.nodes.taskItem;
+  const paragraphType = schema.nodes.paragraph;
+  if (itemDepth < 1 || !taskListType || !taskItemType || !paragraphType) return false;
+
+  const item = selection.$from.node(itemDepth);
+  if (item.childCount === 0 || item.firstChild?.type !== paragraphType) return false;
+  if (!dispatch) return true;
+
+  const itemPos = selection.$from.before(itemDepth);
+  let nestedListIndex = -1;
+  for (let index = 1; index < item.childCount; index += 1) {
+    if (item.child(index).type === taskListType) {
+      nestedListIndex = index;
+      break;
+    }
+  }
+
+  const newTask = taskItemType.create({ checked: false, collapsed: false }, paragraphType.create());
+  let tr = state.tr;
+  if (item.type.name === "taskItem" && item.attrs.collapsed === true) {
+    tr = tr.setNodeMarkup(itemPos, undefined, { ...item.attrs, collapsed: false });
+  }
+
+  let cursor: number;
+  if (nestedListIndex >= 0) {
+    const nestedList = item.child(nestedListIndex);
+    const listPos = itemPos + 1 + offsetOfChildren(item, nestedListIndex);
+    const childPos = listPos + 1;
+    tr = tr.insert(childPos, newTask);
+    cursor = childPos + 2;
+    if (nestedList.attrs.numbered === true) {
+      tr.setNodeAttribute(listPos, "numbered", true);
+    }
+  } else {
+    const parentList = itemDepth > 1 ? selection.$from.node(itemDepth - 1) : null;
+    const listAttrs = parentList?.type === taskListType && parentList.attrs.numbered === true ? { numbered: true } : undefined;
+    const nestedList = taskListType.create(listAttrs, newTask);
+    const listPos = itemPos + 1 + item.firstChild.nodeSize;
+    tr = tr.insert(listPos, nestedList);
+    cursor = listPos + 3;
+  }
+
+  tr.setSelection(TextSelection.create(tr.doc, cursor));
+  tr.setStoredMarks([]);
+  dispatch(tr.scrollIntoView());
+  return true;
+};
+
 /**
  * Splits the current taskItem into a new sibling taskItem while ensuring that:
  * 1. The new taskItem does NOT inherit inline marks (such as textStyle backgroundColor, color, fontSize, bold, italic).

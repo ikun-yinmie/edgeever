@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { IDBKeyRange, indexedDB } from "fake-indexeddb";
+import { Database } from "bun:sqlite";
+import { tmpdir } from "node:os";
+import { listMemos } from "../../../api/src/memo-list-service.ts";
+import { createSelfHostedStorageAdapter } from "../../../api/src/self-hosted-storage-adapter.ts";
 
 globalThis.indexedDB = indexedDB;
 globalThis.IDBKeyRange = IDBKeyRange;
@@ -83,6 +87,197 @@ const seedNotebook = (scope, id) => putLocalNotebook(scope, {
   lastMemoUpdatedAt: null,
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: "2026-01-01T00:00:00.000Z",
+});
+
+const seedMemoSortRows = async (scope) => {
+  await seedNotebook(scope, "inbox");
+  const template = await createLocalMemo(scope, { notebookId: "inbox" });
+  await localDb.memos.delete([scope, template.id]);
+  const rows = [
+    ["memo_4", "Alpha", false, "03", "02"],
+    ["memo_p1", "ALPHA", true, "01", "01"],
+    ["memo_6", "", false, "05", "05"],
+    ["memo_2", "alpha", false, "01", "03"],
+    ["memo_p3", "Zulu", true, "03", "02"],
+    ["memo_1", "Zulu", false, "04", "01"],
+    ["memo_7", null, false, "05", "05"],
+    ["memo_5", "bravo", false, "02", "04"],
+    ["memo_p2", "Alpha", true, "01", "01"],
+    ["memo_3", "ALPHA", false, "02", "02"],
+  ].map(([id, title, isPinned, createdDay, updatedDay]) => ({
+    ...template, scope, id, title, isPinned, excerpt: `Excerpt ${id}`,
+    createdAt: `2026-08-${createdDay}T00:00:00.000Z`,
+    updatedAt: `2026-08-${updatedDay}T01:00:00.000Z`,
+  }));
+  await localDb.memos.bulkPut(rows);
+  return rows;
+};
+
+const createMemoSortApiDatabase = (rows) => {
+  const sqlite = new Database(":memory:");
+  sqlite.exec(`
+    CREATE TABLE memos (
+      id TEXT PRIMARY KEY, workspace_id TEXT, notebook_id TEXT, title TEXT, excerpt TEXT,
+      tags_json TEXT, theme TEXT, status TEXT, is_pinned INTEGER, is_archived INTEGER,
+      is_deleted INTEGER, created_at TEXT, updated_at TEXT, deleted_at TEXT
+    );
+    CREATE TABLE memo_contents (memo_id TEXT PRIMARY KEY, revision INTEGER, content_text TEXT, content_markdown TEXT);
+  `);
+  for (const memo of rows) {
+    sqlite.query("INSERT INTO memos VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      memo.id, "sort-workspace", memo.notebookId, memo.title, memo.excerpt, JSON.stringify(memo.tags),
+      memo.theme ?? null, memo.status ?? null, Number(memo.isPinned), Number(memo.isArchived),
+      Number(memo.isDeleted), memo.createdAt, memo.updatedAt, memo.deletedAt,
+    );
+    sqlite.query("INSERT INTO memo_contents VALUES (?, ?, ?, ?)").run(
+      memo.id, memo.revision, memo.contentText, memo.contentMarkdown,
+    );
+  }
+  return { sqlite, database: createSelfHostedStorageAdapter(sqlite, tmpdir()).db };
+};
+
+const memoSortModes = ["updated-desc", "updated-asc", "created-desc", "created-asc", "title-asc", "title-desc"];
+
+describe("local memo sorting", () => {
+  test.each(memoSortModes.flatMap((sort) => [[sort, false], [sort, true]]))(
+    "%s compares timestamp text using API binary order (trash=%p)",
+    async (sort, trash) => {
+      const scope = createLocalDataScope("https://notes.example.org", "sort-user");
+      const [template] = await seedMemoSortRows(scope);
+      const rows = [
+        "2026-08-01T00:00:00+00:00", "2026-08-01T00:00:00.000Z",
+        "2026-08-01T00:00:00Z", "2026-08-01T00:00:00-00:00",
+      ].map((timestamp, index) => ({
+        ...template, id: `memo_${index}`, createdAt: timestamp, updatedAt: timestamp,
+        isDeleted: trash, deletedAt: trash ? timestamp : null,
+      }));
+      await localDb.memos.clear();
+      await localDb.memos.bulkPut(rows);
+      const { sqlite, database } = createMemoSortApiDatabase(rows);
+      try {
+        const remote = await listMemos(database, { workspaceId: "sort-workspace", sort, includeTrash: trash });
+        const local = await listLocalMemos(scope, { sort, trash });
+        expect(local.memos.map((memo) => memo.id)).toEqual(remote.memos.map((memo) => memo.id));
+      } finally {
+        sqlite.close();
+      }
+    },
+  );
+
+  test.each(memoSortModes.flatMap((sort) => [[sort, false], [sort, true]]))(
+    "%s preserves API order and totals across every cached page (trash=%p)",
+    async (sort, trash) => {
+      const scope = createLocalDataScope("https://notes.example.org", "sort-user");
+      const rows = (await seedMemoSortRows(scope)).map((memo, index) => ({
+        ...memo, isDeleted: trash, deletedAt: trash ? `2026-09-0${index % 3 + 1}T00:00:00.000Z` : null,
+      }));
+      await localDb.memos.bulkPut(rows);
+      const { sqlite, database } = createMemoSortApiDatabase(rows);
+      const ids = [];
+      let cursor;
+      try {
+        for (let offset = 0; offset < rows.length; offset += 2) {
+          const remote = await listMemos(database, { workspaceId: "sort-workspace", sort, includeTrash: trash, limit: 2, cursor });
+          const local = await listLocalMemos(scope, { sort, trash, limit: 2, offset });
+          expect(local.memos.map((memo) => memo.id)).toEqual(remote.memos.map((memo) => memo.id));
+          expect(local.totalCount).toBe(rows.length);
+          expect(local.totalCount).toBe(remote.totalCount);
+          expect(Boolean(local.nextCursor)).toBe(Boolean(remote.nextCursor));
+          ids.push(...local.memos.map((memo) => memo.id));
+          cursor = remote.nextCursor;
+        }
+        expect(new Set(ids).size).toBe(rows.length);
+      } finally {
+        sqlite.close();
+      }
+    },
+  );
+
+  test.each(memoSortModes.flatMap(
+    (sort) => [[sort, false], [sort, true]],
+  ))(
+    "%s matches API binary descending id ties, independent of locale (trash=%p)",
+    async (sort, trash) => {
+      const scope = createLocalDataScope("https://notes.example.org", "sort-user");
+      const [template] = await seedMemoSortRows(scope);
+      const rows = ["memo_A", "memo_a", "memo-9", "memo_9", "memo_😀", "memo_\uE000"].map((id) => ({
+        ...template, id, isDeleted: trash, deletedAt: trash ? template.updatedAt : null,
+      }));
+      await localDb.memos.clear();
+      await localDb.memos.bulkPut(rows);
+      const { sqlite, database } = createMemoSortApiDatabase(rows);
+      try {
+        const remote = await listMemos(database, { workspaceId: "sort-workspace", sort, includeTrash: trash });
+        const local = await listLocalMemos(scope, { sort, trash });
+        expect(local.memos.map((memo) => memo.id)).toEqual(remote.memos.map((memo) => memo.id));
+      } finally {
+        sqlite.close();
+      }
+    },
+  );
+
+  test.each(["title-asc", "title-desc"])("%s matches API binary collation, ASCII-only case folding, and untrimmed titles", async (sort) => {
+    const scope = createLocalDataScope("https://notes.example.org", "sort-user");
+    const [template] = await seedMemoSortRows(scope);
+    const rows = ["ÉCLAIR", "éclair", " ALPHA ", "alpha", "中", "\uE000", "😀", "", null].map((title, index) => ({
+      ...template, id: `memo_${index}`, title, excerpt: `Not a sort key ${index}`,
+    }));
+    await localDb.memos.clear();
+    await localDb.memos.bulkPut(rows);
+    const { sqlite, database } = createMemoSortApiDatabase(rows);
+    try {
+      const remote = await listMemos(database, { workspaceId: "sort-workspace", sort });
+      const local = await listLocalMemos(scope, { sort });
+      expect(local.memos.map((memo) => memo.id)).toEqual(remote.memos.map((memo) => memo.id));
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("title-desc reverses only title order, not pins or update/id ties", async () => {
+    const scope = createLocalDataScope("https://notes.example.org", "sort-user");
+    await seedMemoSortRows(scope);
+    const result = await listLocalMemos(scope, { sort: "title-desc" });
+    expect(result.memos.map((memo) => memo.id)).toEqual([
+      "memo_p3", "memo_p2", "memo_p1", "memo_7", "memo_6", "memo_1", "memo_5", "memo_2", "memo_4", "memo_3",
+    ]);
+  });
+
+  test("title-asc keeps pins first with case-insensitive titles and stable update/id ties", async () => {
+    const scope = createLocalDataScope("https://notes.example.org", "sort-user");
+    await seedMemoSortRows(scope);
+    const result = await listLocalMemos(scope, { sort: "title-asc" });
+    expect(result.memos.map((memo) => memo.id)).toEqual([
+      "memo_p2", "memo_p1", "memo_p3", "memo_2", "memo_4", "memo_3", "memo_5", "memo_1", "memo_7", "memo_6",
+    ]);
+  });
+
+  test("created-asc uses creation time without reversing pins or id ties", async () => {
+    const scope = createLocalDataScope("https://notes.example.org", "sort-user");
+    await seedMemoSortRows(scope);
+    const result = await listLocalMemos(scope, { sort: "created-asc" });
+    expect(result.memos.map((memo) => memo.id)).toEqual([
+      "memo_p2", "memo_p1", "memo_p3", "memo_2", "memo_5", "memo_3", "memo_4", "memo_1", "memo_7", "memo_6",
+    ]);
+  });
+
+  test("created-desc keeps pins ahead of newer unpinned notes", async () => {
+    const scope = createLocalDataScope("https://notes.example.org", "sort-user");
+    await seedMemoSortRows(scope);
+    const result = await listLocalMemos(scope, { sort: "created-desc" });
+    expect(result.memos.map((memo) => memo.id)).toEqual([
+      "memo_p3", "memo_p2", "memo_p1", "memo_7", "memo_6", "memo_1", "memo_4", "memo_5", "memo_3", "memo_2",
+    ]);
+  });
+
+  test("updated-asc keeps pins first and descending ids for equal update times", async () => {
+    const scope = createLocalDataScope("https://notes.example.org", "sort-user");
+    await seedMemoSortRows(scope);
+    const result = await listLocalMemos(scope, { sort: "updated-asc" });
+    expect(result.memos.map((memo) => memo.id)).toEqual([
+      "memo_p2", "memo_p1", "memo_p3", "memo_1", "memo_4", "memo_3", "memo_2", "memo_5", "memo_7", "memo_6",
+    ]);
+  });
 });
 
 describe("local mirror", () => {

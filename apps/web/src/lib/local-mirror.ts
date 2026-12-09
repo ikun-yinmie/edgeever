@@ -1,5 +1,6 @@
 import {
   createExcerpt,
+  DEFAULT_MEMO_TITLE,
   docToMarkdown,
   docToText,
   hasSyncCursorRewound,
@@ -40,6 +41,8 @@ export type LocalMemoListParams = {
   filter?: MemoFilterMode;
   limit?: number;
   offset?: number;
+  /** Opaque keyset cursor returned by the API when the local mirror is cold. */
+  cursor?: string | null;
 };
 
 export type LocalMemoListResponse = {
@@ -367,6 +370,26 @@ export const listLocalNotebooks = async (scope: string): Promise<{ notebooks: No
   };
 };
 
+// SQLite's default BINARY collation compares UTF-8/code points, not locale or
+// UTF-16 order. In particular, supplementary characters follow BMP characters.
+const compareMemoSortText = (left: string, right: string): number => {
+  let leftIndex = 0;
+  let rightIndex = 0;
+  while (leftIndex < left.length && rightIndex < right.length) {
+    const leftPoint = left.codePointAt(leftIndex)!;
+    const rightPoint = right.codePointAt(rightIndex)!;
+    if (leftPoint !== rightPoint) return leftPoint - rightPoint;
+    leftIndex += leftPoint > 0xffff ? 2 : 1;
+    rightIndex += rightPoint > 0xffff ? 2 : 1;
+  }
+  return left.length - right.length;
+};
+
+// Match LOWER(COALESCE(NULLIF(title, ''), DEFAULT_MEMO_TITLE)): SQLite folds
+// ASCII only and retains whitespace; an excerpt is never the title sort key.
+const getMemoSortTitle = (memo: LocalMemo) =>
+  (memo.title || DEFAULT_MEMO_TITLE).replace(/[A-Z]/g, (character) => character.toLowerCase());
+
 export const listLocalMemos = async (scope: string, params: LocalMemoListParams): Promise<LocalMemoListResponse> => {
   let memos = await localDb.memos.where("scope").equals(scope).toArray();
   const notebookIds = params.notebookIds ?? (params.notebookId ? [params.notebookId] : null);
@@ -392,10 +415,19 @@ export const listLocalMemos = async (scope: string, params: LocalMemoListParams)
   });
 
   memos.sort((left, right) => {
-    if (params.trash) return (right.deletedAt ?? "").localeCompare(left.deletedAt ?? "") || right.id.localeCompare(left.id);
-    if (params.sort === "created-desc") return right.createdAt.localeCompare(left.createdAt) || right.id.localeCompare(left.id);
-    if (params.sort === "title-asc") return (left.title || left.excerpt).localeCompare(right.title || right.excerpt, "zh-CN") || right.updatedAt.localeCompare(left.updatedAt);
-    return Number(right.isPinned) - Number(left.isPinned) || right.updatedAt.localeCompare(left.updatedAt) || right.id.localeCompare(left.id);
+    if (params.trash) return compareMemoSortText(right.deletedAt ?? "", left.deletedAt ?? "") || compareMemoSortText(right.id, left.id);
+    if (params.sort === "updated-asc") return Number(right.isPinned) - Number(left.isPinned) || compareMemoSortText(left.updatedAt, right.updatedAt) || compareMemoSortText(right.id, left.id);
+    if (params.sort === "created-desc" || params.sort === "created-asc") {
+      const createdOrder = params.sort === "created-asc"
+        ? compareMemoSortText(left.createdAt, right.createdAt)
+        : compareMemoSortText(right.createdAt, left.createdAt);
+      return Number(right.isPinned) - Number(left.isPinned) || createdOrder || compareMemoSortText(right.id, left.id);
+    }
+    if (params.sort === "title-asc" || params.sort === "title-desc") {
+      const titleOrder = compareMemoSortText(getMemoSortTitle(left), getMemoSortTitle(right));
+      return Number(right.isPinned) - Number(left.isPinned) || titleOrder * (params.sort === "title-desc" ? -1 : 1) || compareMemoSortText(right.updatedAt, left.updatedAt) || compareMemoSortText(right.id, left.id);
+    }
+    return Number(right.isPinned) - Number(left.isPinned) || compareMemoSortText(right.updatedAt, left.updatedAt) || compareMemoSortText(right.id, left.id);
   });
 
   const totalCount = memos.length;

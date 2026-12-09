@@ -163,16 +163,56 @@ export const formatMemoDetailDate = (value: string, locale: string) => {
   }).format(date);
 };
 
-export const sortMemoSummaries = (memos: MemoSummary[], sortMode: unknown) =>
-  [...memos].sort((left, right) => {
-    if (sortMode === "title-asc") {
-      return (left.title || DEFAULT_MEMO_TITLE).localeCompare(right.title || DEFAULT_MEMO_TITLE);
+// SQLite BINARY collation compares Unicode code points, not the user's locale
+// or JavaScript UTF-16 code units.
+const compareMemoSortText = (left: string, right: string) => {
+  let leftIndex = 0;
+  let rightIndex = 0;
+  while (leftIndex < left.length && rightIndex < right.length) {
+    const leftPoint = left.codePointAt(leftIndex)!;
+    const rightPoint = right.codePointAt(rightIndex)!;
+    if (leftPoint !== rightPoint) return leftPoint - rightPoint;
+    leftIndex += leftPoint > 0xffff ? 2 : 1;
+    rightIndex += rightPoint > 0xffff ? 2 : 1;
+  }
+  return left.length - right.length;
+};
+
+// Match the API's LOWER(COALESCE(NULLIF(title, ''), DEFAULT_MEMO_TITLE)):
+// SQLite LOWER folds ASCII only, an empty title falls back to the default
+// title, and whitespace stays part of the sort key.
+const getMemoSortTitle = (memo: MemoSummary) =>
+  (memo.title || DEFAULT_MEMO_TITLE).replace(/[A-Z]/g, (character) => character.toLowerCase());
+
+export const sortMemoSummaries = (memos: MemoSummary[], sortMode: unknown) => {
+  const isTrashList = memos.length > 0 && memos.every((memo) => memo.isDeleted);
+
+  return [...memos].sort((left, right) => {
+    const idTie = () => compareMemoSortText(right.id, left.id);
+    if (isTrashList) {
+      return compareMemoSortText(right.deletedAt ?? "", left.deletedAt ?? "") || idTie();
     }
-    if (sortMode === "created-desc") {
-      return right.createdAt.localeCompare(left.createdAt);
+
+    if (left.isPinned !== right.isPinned) {
+      return left.isPinned ? -1 : 1;
     }
-    return right.updatedAt.localeCompare(left.updatedAt);
+
+    if (sortMode === "title-asc" || sortMode === "title-desc") {
+      const titleOrder = compareMemoSortText(getMemoSortTitle(left), getMemoSortTitle(right));
+      return titleOrder * (sortMode === "title-desc" ? -1 : 1)
+        || compareMemoSortText(right.updatedAt, left.updatedAt)
+        || idTie();
+    }
+
+    if (sortMode === "created-desc" || sortMode === "created-asc") {
+      const createdOrder = compareMemoSortText(left.createdAt, right.createdAt);
+      return createdOrder * (sortMode === "created-asc" ? 1 : -1) || idTie();
+    }
+
+    const updatedOrder = compareMemoSortText(left.updatedAt, right.updatedAt);
+    return updatedOrder * (sortMode === "updated-asc" ? 1 : -1) || idTie();
   });
+};
 
 export const markdownToLocalText = (markdown: string) =>
   markdown

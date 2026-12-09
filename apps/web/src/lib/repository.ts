@@ -108,6 +108,19 @@ export type EdgeEverRepository = {
 
 const LOCAL_MEMO_READ_TIMEOUT_MS = 300;
 
+/**
+ * Page params for the memo list. Local mirrors page by numeric offset while a
+ * cold web mirror reads the API's opaque keyset cursors; keep both so the
+ * remote fallback never re-requests the first page.
+ */
+export const resolveMemoListPageParams = (pageParam: string | null) => {
+  const isNumericOffset = pageParam !== null && /^\d+$/.test(pageParam);
+  return {
+    offset: isNumericOffset ? Number(pageParam) : 0,
+    cursor: pageParam !== null && !isNumericOffset ? pageParam : null,
+  };
+};
+
 const getLocalMemoWithoutBlocking = (scope: string, memoId: string) =>
   Promise.race([
     getLocalMemo(scope, memoId),
@@ -522,7 +535,7 @@ export const createWebRepository = (scope: string): EdgeEverRepository => {
       trash: params.trash,
       filter: params.filter,
       sort: params.sort,
-      cursor: params.offset ? String(params.offset) : null,
+      cursor: params.cursor ?? (params.offset ? String(params.offset) : null),
       limit: params.limit,
     });
     return { ...remote, memos: remote.memos.map((memo) => ({ ...memo, status: memo.status ?? null })) };

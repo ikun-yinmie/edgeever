@@ -15,6 +15,14 @@ describe("memo list timestamps", () => {
     });
   });
 
+  test("uses creation time for ascending creation sorting", () => {
+    expect(getMemoListTimestampField("created-asc")).toBe("createdAt");
+    expect(getMemoListTimestamp(timestamps, "created-asc")).toEqual({
+      field: "createdAt",
+      value: timestamps.createdAt,
+    });
+  });
+
   test("uses update time for update and title sorting", () => {
     expect(getMemoListTimestamp(timestamps, "updated-desc")).toEqual({
       field: "updatedAt",

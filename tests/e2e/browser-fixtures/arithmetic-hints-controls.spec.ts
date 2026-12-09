@@ -32,8 +32,8 @@ test.beforeAll(async () => {
         locale.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } }, interpolation: { escapeValue: false } });
         setActiveSyncScope('fixture-instance|account-a');
         const docs = {
-          a: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '1 + 2 =' }] }] },
-          b: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '4 × 5 =' }] }] },
+          a: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '合计：1 + 2 =' }] }] },
+          b: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '• 4 × 5 =' }] }] },
         };
         let updates = 0;
         function Fixture() {
@@ -128,16 +128,22 @@ test("real menu remembers only this note and leaves the document and save callba
   await expect(page.locator(".ee-arithmetic-hint")).toHaveText("3");
   expect(await snapshot(page)).toEqual(before);
   await page.getByRole("button", { name: "笔记 B", exact: true }).click();
-  await expect(page.locator(".ProseMirror")).toContainText("4 × 5 =");
+  await expect(page.locator(".ProseMirror")).toContainText("• 4 × 5 =");
   await expect(page.locator(".ee-arithmetic-hint")).toHaveCount(0);
+  await toggle(page);
+  await expect(page.locator(".ee-arithmetic-hint")).toHaveText("20");
   await page.getByRole("button", { name: "笔记 A", exact: true }).click();
   await expect(page.locator(".ee-arithmetic-hint")).toHaveText("3");
   await page.reload();
   await expect(page.locator(".ee-arithmetic-hint")).toHaveText("3");
   await toggle(page);
   await expect(page.locator(".ee-arithmetic-hint")).toHaveCount(0);
+  await page.getByRole("button", { name: "笔记 B", exact: true }).click();
+  await expect(page.locator(".ee-arithmetic-hint")).toHaveText("20");
+  await page.getByRole("button", { name: "笔记 A", exact: true }).click();
+  await expect(page.locator(".ee-arithmetic-hint")).toHaveCount(0);
   await page.reload();
-  await expect(page.locator(".ProseMirror")).toContainText("1 + 2 =");
+  await expect(page.locator(".ProseMirror")).toContainText("合计：1 + 2 =");
   await expect(page.locator(".ee-arithmetic-hint")).toHaveCount(0);
 });
 
@@ -158,8 +164,16 @@ test("isolates accounts, suspends hidden source mode and restores hints after Ed
   await expect(page.locator(".ee-arithmetic-hint")).toHaveText("3");
   expect(await snapshot(page)).toEqual(before);
   await page.getByRole("button", { name: "切换只读", exact: true }).click();
+  await expect(page.locator(".ProseMirror")).toHaveAttribute("contenteditable", "false");
+  await expect(page.locator(".ee-arithmetic-hint")).toHaveText("3");
+  // Tiptap setEditable emits its own update; isolate the hint-toggle boundary.
+  const readonlyBefore = await snapshot(page);
+  expect(readonlyBefore.doc).toEqual(before.doc);
   await toggle(page);
   await expect(page.locator(".ee-arithmetic-hint")).toHaveCount(0);
+  await toggle(page);
+  await expect(page.locator(".ee-arithmetic-hint")).toHaveText("3");
+  expect(await snapshot(page)).toEqual(readonlyBefore);
 });
 
 for (const width of [1200, 390]) for (const dark of [false, true]) {
@@ -176,6 +190,7 @@ for (const width of [1200, 390]) for (const dark of [false, true]) {
     await expect(item).toBeVisible();
     await expect(item).toHaveAttribute("aria-checked", "false");
     await expect(item).toHaveAccessibleDescription(/仅本机当前笔记生效.*富文本/);
+    await expect(item).toHaveAccessibleDescription(/前缀.*每行仅一个 =/);
     const menu = page.getByRole("menu");
     const rect = (await menu.boundingBox())!;
     expect(rect.x).toBeGreaterThanOrEqual(0);

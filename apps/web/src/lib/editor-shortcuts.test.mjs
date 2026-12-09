@@ -6,6 +6,7 @@ import { Editor, getSchema } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { TaskItem } from "@tiptap/extension-list";
 import { EdgeEverTaskList, EdgeEverTaskItem, createEdgeEverCodeBlock } from "@edgeever/shared";
+import * as sharedListShortcuts from "@edgeever/shared";
 import {
   applyPlainTextTab,
   getAiSlashCommandStart,
@@ -351,6 +352,66 @@ describe("editor shortcut actions", () => {
     expect(undo(next, (transaction) => { restored = next.apply(transaction); })).toBe(true);
     expect(restored.doc.eq(doc)).toBe(true);
     expect(restored.selection.eq(selection)).toBe(true);
+  });
+
+  test("adds a child task to the selected ordered task and preserves existing descendants", () => {
+    const addChildTask = sharedListShortcuts.addChildTaskItemAtSelection;
+    expect(typeof addChildTask).toBe("function");
+    if (typeof addChildTask !== "function") return;
+
+    const taskSchema = getSchema([StarterKit, EdgeEverTaskList, EdgeEverTaskItem.configure({ nested: true })]);
+    const paragraph = (text = "") => taskSchema.nodes.paragraph.create(null, text ? taskSchema.text(text) : null);
+    const existing = taskSchema.nodes.taskItem.create({ checked: true }, paragraph("Existing child"));
+    const children = taskSchema.nodes.taskList.create({ numbered: true }, [existing]);
+    const parent = taskSchema.nodes.taskItem.create({ checked: true, collapsed: true }, [paragraph("Parent"), children]);
+    const doc = taskSchema.nodes.doc.create(null, taskSchema.nodes.taskList.create({ numbered: true }, [parent]));
+    const selection = TextSelection.create(doc, 2 + parent.firstChild.nodeSize - 1);
+    const state = EditorState.create({ doc, selection, plugins: [history()] });
+    let next;
+
+    expect(addChildTask(state, undefined)).toBe(true);
+    expect(addChildTask(state, transaction => { next = state.apply(transaction); })).toBe(true);
+    const updatedParent = next.doc.firstChild.firstChild;
+    const updatedChildren = updatedParent.child(1);
+    expect(updatedParent.attrs.collapsed).toBe(false);
+    expect(updatedChildren.attrs.numbered).toBe(true);
+    expect(updatedChildren.childCount).toBe(2);
+    expect(updatedChildren.firstChild.attrs.checked).toBe(false);
+    expect(updatedChildren.firstChild.firstChild.textContent).toBe("");
+    expect(updatedChildren.lastChild.eq(existing)).toBe(true);
+    expect(next.selection.$from.node(-1).eq(updatedChildren.firstChild)).toBe(true);
+    next.doc.check();
+
+    let restored;
+    expect(undo(next, transaction => { restored = next.apply(transaction); })).toBe(true);
+    expect(restored.doc.eq(doc)).toBe(true);
+    expect(restored.selection.eq(selection)).toBe(true);
+  });
+
+  test.each(["bulletList", "orderedList"])("adds task children at multiple levels inside a %s", (listType) => {
+    const addChildTask = sharedListShortcuts.addChildTaskItemAtSelection;
+    expect(typeof addChildTask).toBe("function");
+    if (typeof addChildTask !== "function") return;
+
+    const taskSchema = getSchema([StarterKit, EdgeEverTaskList, EdgeEverTaskItem.configure({ nested: true })]);
+    const paragraph = (text = "") => taskSchema.nodes.paragraph.create(null, text ? taskSchema.text(text) : null);
+    const rootItem = taskSchema.nodes.listItem.create(null, paragraph("Parent"));
+    const doc = taskSchema.nodes.doc.create(null, taskSchema.nodes[listType].create(null, [rootItem]));
+    let state = EditorState.create({ doc, selection: TextSelection.create(doc, 2 + rootItem.firstChild.nodeSize - 1), plugins: [history()] });
+    const dispatch = transaction => { state = state.apply(transaction); };
+
+    expect(addChildTask(state, dispatch)).toBe(true);
+    const firstChild = state.doc.firstChild.firstChild.child(1).firstChild;
+    expect(firstChild.type.name).toBe("taskItem");
+    expect(firstChild.firstChild.textContent).toBe("");
+
+    expect(addChildTask(state, dispatch)).toBe(true);
+    const refreshedFirstChild = state.doc.firstChild.firstChild.child(1).firstChild;
+    expect(refreshedFirstChild.childCount).toBe(2);
+    expect(refreshedFirstChild.lastChild.type.name).toBe("taskList");
+    expect(refreshedFirstChild.lastChild.firstChild.firstChild.textContent).toBe("");
+    expect(state.doc.firstChild.type.name).toBe(listType);
+    state.doc.check();
   });
 
   test("Tab wraps all selected child paragraphs into sibling tasks", () => {

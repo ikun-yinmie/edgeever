@@ -11,6 +11,7 @@ const dataDir = mkdtempSync(join(tmpdir(), "edgeever-sidecar-test-"));
 const child = spawn(sidecarPath, ["--data-dir", dataDir, "--migrations-dir", migrationsPath], { stdio: ["pipe", "pipe", "inherit"] });
 const lines = createInterface({ input: child.stdout });
 const messages = [];
+let pendingRequest = "ready event";
 lines.on("line", (line) => {
   try { messages.push(JSON.parse(line)); } catch { /* Ignore diagnostics. */ }
 });
@@ -22,19 +23,21 @@ const waitFor = async (predicate, timeoutMs = 10000) => {
     if (index >= 0) return messages.splice(index, 1)[0];
     await new Promise((resolve) => setTimeout(resolve, 2));
   }
-  throw new Error("Timed out waiting for sidecar response");
+  throw new Error(`Timed out waiting for sidecar response: ${pendingRequest}`);
 };
 
 let nextId = 1;
 const request = async (method, params = {}) => {
   const id = nextId++;
+  pendingRequest = `${method} (id=${id})`;
   child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
   const response = await waitFor((message) => message.id === id);
   if (response.error) throw new Error(response.error.message);
   return response.result;
 };
 
-await waitFor((message) => message.event === "ready");
+// Migration/seed setup can exceed a request deadline on slower local disks.
+await waitFor((message) => message.event === "ready", 60000);
 const notebooks = await request("notebook.list");
 const seedInbox = notebooks.notebooks.find((notebook) => notebook.slug === "inbox");
 assert.ok(seedInbox, "seed inbox notebook should exist");
@@ -165,6 +168,123 @@ assert.equal(
   "a missing remote notebook should fall back to the local inbox",
 );
 assert.equal((await request("memo.emptyTrash")).deleted, 1, "deleted-notebook fixture should not leak into later scenarios");
+
+// Run every sort through the real memo.list endpoint, including pagination,
+// case-insensitive title ties, timestamp ties and both pin groups.
+const sortNotebook = notebookPayload("notebook_sort_regression");
+await request("sync.apply", {
+  changes: [{ entityType: "notebook", operation: "upsert", entityId: sortNotebook.id, notebook: sortNotebook, memo: null }],
+});
+const sortTimestamp = (day) => `2026-01-${String(day).padStart(2, "0")}T00:00:00.000Z`;
+const sortFixtures = [
+  ["a", "alpha", 2, 1, false, 5],
+  ["c", "alpha", 2, 3, false, 3],
+  ["p-old", "Zulu pin", 1, 3, true, 1],
+  ["e", "Zebra", 1, 4, false, 5],
+  ["b", "ALPHA", 2, 3, false, 3],
+  ["p-new", "alpha pin", 4, 2, true, 2],
+  ["d", "beta", 3, 2, false, 4],
+  ["f", "Beta", 4, 2, false, 4],
+];
+const sortOrders = [
+  ["updated-desc", ["p-old", "p-new", "e", "c", "b", "f", "d", "a"]],
+  ["updated-asc", ["p-new", "p-old", "a", "f", "d", "c", "b", "e"]],
+  ["created-desc", ["p-new", "p-old", "f", "d", "c", "b", "a", "e"]],
+  ["created-asc", ["p-old", "p-new", "e", "c", "b", "a", "d", "f"]],
+  ["title-asc", ["p-new", "p-old", "c", "b", "a", "f", "d", "e"]],
+  ["title-desc", ["p-old", "p-new", "e", "f", "d", "c", "b", "a"]],
+];
+const sortMemoId = (id) => `memo_sort_${id}`;
+let sortCasesChecked = 0;
+for (const trash of [false, true]) {
+  for (const [id, title, created, updated, isPinned, deleted] of sortFixtures) {
+    await applyRemoteMemo({
+      ...remoteMemo(sortMemoId(id), { notebookId: sortNotebook.id, isDeleted: trash }),
+      title,
+      tags: ["sort-tag"],
+      isPinned,
+      createdAt: sortTimestamp(created),
+      updatedAt: sortTimestamp(updated),
+      deletedAt: trash ? sortTimestamp(deleted) : null,
+    });
+  }
+  for (const [sort, activeOrder] of sortOrders) {
+    const expected = (trash ? ["e", "a", "f", "d", "c", "b", "p-new", "p-old"] : activeOrder).map(sortMemoId);
+    for (const tag of [undefined, "SORT-TAG"]) {
+      const actual = [];
+      let offset = 0;
+      while (true) {
+        const page = await request("memo.list", { notebookId: sortNotebook.id, sort, trash, tag, limit: 3, offset });
+        assert.equal(page.totalCount, sortFixtures.length, `${sort}: total should count all matching sort fixtures`);
+        assert.ok(page.memos.length > 0, `${sort}: each page should make progress`);
+        actual.push(...page.memos.map((memo) => memo.id));
+        if (page.nextCursor === null) break;
+        assert.equal(Number(page.nextCursor), offset + page.memos.length, `${sort}: cursor should advance to the next offset`);
+        offset = Number(page.nextCursor);
+        assert.ok(offset < sortFixtures.length, `${sort}: pagination should terminate`);
+      }
+      assert.equal(new Set(actual).size, sortFixtures.length, `${sort}: pages must not repeat memos`);
+      assert.deepEqual(actual, expected, `memo.list ${sort} trash=${trash} tag=${tag ?? "none"}: pins, primary direction and descending tie breaks`);
+      sortCasesChecked += 1;
+    }
+  }
+}
+assert.equal((await request("memo.emptyTrash")).deleted, sortFixtures.length, "sort fixtures should not leak into later scenarios");
+
+// SQLite title ordering must match the API: LOWER(COALESCE(NULLIF(title, ''),
+// '无标题笔记')). Whitespace stays in the key, empty/null titles fall back to the
+// default title, and update/id descending tie-breakers follow the title key.
+const titleSortFixtures = [
+  ["title-a", "alpha", "Alpha", 2],
+  ["title-b", "  ALPHA  ", "", 3],
+  ["title-z", "ALPHA", "", 3],
+  ["title-fallback", null, "alpha", 4],
+];
+for (const [id, title, excerpt, updated] of titleSortFixtures) {
+  await applyRemoteMemo({
+    ...remoteMemo(sortMemoId(id), { notebookId: sortNotebook.id }),
+    title,
+    excerpt,
+    tags: ["title-sort-edge"],
+    createdAt: sortTimestamp(1),
+    updatedAt: sortTimestamp(updated),
+  });
+}
+const titleSortOrders = {
+  "title-asc": ["title-b", "title-z", "title-a", "title-fallback"],
+  "title-desc": ["title-fallback", "title-z", "title-a", "title-b"],
+};
+for (const sort of ["title-asc", "title-desc"]) {
+  const result = await request("memo.list", { notebookId: sortNotebook.id, tag: "title-sort-edge", sort, limit: 20 });
+  assert.deepEqual(
+    result.memos.map((memo) => memo.id),
+    titleSortOrders[sort].map(sortMemoId),
+    `${sort}: keep untrimmed titles, fall back to the default title, then use updated/id descending ties`,
+  );
+  sortCasesChecked += 1;
+}
+
+for (const [id, title, excerpt, updated] of titleSortFixtures) {
+  await applyRemoteMemo({
+    ...remoteMemo(sortMemoId(id), { notebookId: sortNotebook.id, isDeleted: true }),
+    title,
+    excerpt,
+    tags: ["title-sort-edge"],
+    createdAt: sortTimestamp(1),
+    updatedAt: sortTimestamp(updated),
+    deletedAt: sortTimestamp(5),
+  });
+}
+assert.equal(
+  (await request("memo.emptyTrash")).deleted,
+  titleSortFixtures.length,
+  "title sort edge fixtures should be removed before deleting their notebook",
+);
+
+await request("notebook.delete", { notebookId: sortNotebook.id });
+for (const item of (await request("sync.outbox.list", { limit: 200, includeConflicts: true })).items) {
+  if (item.entityId === sortNotebook.id || item.kind === "memo.emptyTrash") await request("sync.outbox.discard", { id: item.id });
+}
 
 const first = await request("memo.create", { notebookId: inbox.id, title: "Local first", contentMarkdown: "searchable body", tags: ["local"] });
 assert.deepEqual(await request("sync.bootstrap.prepare"), { clearedSeedData: false, rebuiltMirror: false });
@@ -621,4 +741,4 @@ assert.equal(
 
 child.stdin.end();
 await new Promise((resolve) => child.once("close", resolve));
-console.log(JSON.stringify({ ok: true, checked: ["memo.create", "memo.list.search", "memo.list.tag", "memo.list.subtree", "memo.update", "memo.update.coalesce", "memo.revisions", "memo.restoreRevision", "memo.revision.cache", "tag.rename", "memo.moveBatch", "memo.pinBatch", "memo.deleteBatch", "memo.restore", "memo.emptyTrash", "memo.setTheme", "memo.merge", "template.cache", "template.create.payload", "template.delete", "storage.backup", "storage.backups", "storage.restore", "sync.apply.merge-page-order", "sync.apply.deleted-notebook", "sync.apply.renamed-inbox", "sync.apply.pending-delete-guard", "sync.outbox", "sync.outbox.claim", "sync.outbox.retry", "sync.outbox.recoverMemoUpdate", "sync.outbox.discard", "sync.outbox.cancel-unsynced-create", "sync.outbox.deferred-delete-remap", "sync.outbox.deferred-move-remap", "sync.outbox.deferred-theme-remap", "sync.outbox.pending-theme-guard"] }));
+console.log(JSON.stringify({ ok: true, memoSort: { modes: sortOrders.map(([sort]) => sort), cases: sortCasesChecked }, checked: ["memo.create", "memo.list.search", "memo.list.tag", "memo.list.subtree", "memo.list.sort", "memo.list.sort.trash", "memo.update", "memo.update.coalesce", "memo.revisions", "memo.restoreRevision", "memo.revision.cache", "tag.rename", "memo.moveBatch", "memo.pinBatch", "memo.deleteBatch", "memo.restore", "memo.emptyTrash", "memo.setTheme", "memo.merge", "template.cache", "template.create.payload", "template.delete", "storage.backup", "storage.backups", "storage.restore", "sync.apply.merge-page-order", "sync.apply.deleted-notebook", "sync.apply.renamed-inbox", "sync.apply.pending-delete-guard", "sync.outbox", "sync.outbox.claim", "sync.outbox.retry", "sync.outbox.recoverMemoUpdate", "sync.outbox.discard", "sync.outbox.cancel-unsynced-create", "sync.outbox.deferred-delete-remap", "sync.outbox.deferred-move-remap", "sync.outbox.deferred-theme-remap", "sync.outbox.pending-theme-guard"] }));

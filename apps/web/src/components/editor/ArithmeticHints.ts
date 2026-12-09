@@ -23,7 +23,7 @@ type ArithmeticHintsOptions = {
 
 const MAX_EXPRESSION_LENGTH = 160;
 const MAX_HINTS = 50;
-const PURE_ARITHMETIC_EXPRESSION = /^[0-9\s.+\-*/()×÷（）]+$/;
+const ARITHMETIC_SUFFIX = /[0-9\s.+\-*/()×÷（）]+$/;
 const ARITHMETIC_OPERATOR = /[+\-*/×÷]/;
 
 export const ARITHMETIC_HINTS_PLUGIN_KEY = new PluginKey<ArithmeticHintsPluginState>(
@@ -45,8 +45,29 @@ function evaluateLine(text: string): string | null {
   const terminator = line.at(-1);
   if (terminator !== "=" && terminator !== "＝") return null;
 
-  const expression = line.slice(0, -1).trim();
-  if (!PURE_ARITHMETIC_EXPRESSION.test(expression)) return null;
+  const beforeEquals = line.slice(0, -1);
+  // One trigger per hard-break line; never retry a shorter, apparently valid suffix.
+  if (/[=＝]/.test(beforeEquals)) return null;
+  const suffix = ARITHMETIC_SUFFIX.exec(beforeEquals);
+  if (!suffix) return null;
+  const expression = suffix[0].trim();
+  if (!expression) return null;
+  // Only strip balanced, text-only annotations, never numeric/function operands.
+  const rawPrefix = beforeEquals.slice(0, suffix.index);
+  if (/[a-zA-Z]\s*[（(]/.test(rawPrefix)) return null;
+  const prefix = rawPrefix.replace(/\([\p{L}\p{M}\s]+\)|（[\p{L}\p{M}\s]+）/gu, "");
+  if (!/^[\p{L}\p{M}\p{Sc}\p{So}\s:：•]*$/u.test(prefix)) return null;
+  if (/\b(?:https?|ftp|file|mailto|tel|data|javascript|blob):/i.test(prefix)) return null;
+  if (prefix && !/[:：•\p{Sc}\p{So}]$/u.test(prefix)) {
+    const adjacentCjkLabel = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]$/u.test(prefix);
+    const spacedProseLabel = /^\s/.test(suffix[0])
+      && /^[\p{L}\p{M}]{2,}(?:\s+[\p{L}\p{M}]{2,})*$/u.test(prefix);
+    if (!adjacentCjkLabel && !spacedProseLabel) return null;
+    // Signs after a bare label and Latin names before '(' are ambiguous operands/calls.
+    if (ARITHMETIC_OPERATOR.test(expression[0]!)) return null;
+    if (/[a-zA-Z]$/.test(prefix) && /^[（(]/.test(expression)) return null;
+  }
+  if (/^(?:\d{4}([/-])\d{1,2}\1\d{1,2}|\d{1,2}([/-])\d{1,2}\2\d{4})$/.test(expression)) return null;
   if (!/[0-9]/.test(expression) || !ARITHMETIC_OPERATOR.test(expression)) return null;
   return evaluateSimpleArithmetic(expression);
 }
@@ -69,7 +90,8 @@ function createArithmeticHintDecorations(
       if (!invalidLine && decorations.length < MAX_HINTS) {
         const result = evaluateLine(lineText);
         if (result !== null) {
-          const position = Math.max(blockPosition + 1, lineEnd);
+          const trailingWhitespace = lineText.length - lineText.trimEnd().length;
+          const position = Math.max(blockPosition + 1, lineEnd - trailingWhitespace);
           decorations.push(Decoration.widget(
             position,
             () => renderArithmeticHint(result, resultLabel),

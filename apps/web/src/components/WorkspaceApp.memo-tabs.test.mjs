@@ -4,6 +4,30 @@ import { readFileSync } from "node:fs";
 const source = readFileSync(new URL("./WorkspaceApp.tsx", import.meta.url), "utf8");
 const editorSource = readFileSync(new URL("./EditorPane.tsx", import.meta.url), "utf8");
 
+// Execute the production callback without booting the account-backed workspace.
+const reloadBlock = source.slice(source.indexOf("const reloadMemoTab = useCallback("), source.indexOf("const prefetchMemoDetail = useCallback("));
+const compileReload = (dependencies) => new Function(...Object.keys(dependencies), `${new Bun.Transpiler({ loader: "tsx" }).transformSync(reloadBlock)}; return reloadMemoTab;`)(...Object.values(dependencies));
+const reloadHarness = ({ flushError = false, readError = false } = {}) => {
+  const calls = [], notices = [], titles = [];
+  const callback = compileReload({
+    useCallback: fn => fn,
+    detailMemoId: "active", memoView: "notebook",
+    queryClient: {
+      cancelQueries: async () => { calls.push("cancel"); },
+      fetchQuery: async options => { calls.push("fetch"); return options.queryFn(); },
+    },
+    flushEditorBeforeUpdateInstall: async () => { calls.push("flush"); if (flushError) throw new Error("unsaved conflict"); },
+    repository: { getMemo: async (id, trash) => { calls.push(["read", id, trash]); if (readError) throw new Error("unavailable"); return { memo: { id, title: "Same title" } }; } },
+    memoDetailQueryKey: (id, view) => ["memo", id, view],
+    memoToSummary: memo => memo,
+    updateMemoSummaryInLists: (_client, memo) => calls.push(["summary", memo.id]),
+    setMemoTabTitles: update => titles.push(update({})),
+    setAppNoticeDialog: notice => notices.push(notice),
+    t: key => key,
+  });
+  return { callback, calls, notices, titles };
+};
+
 describe("workspace memo tabs", () => {
   test("opens a tab for the selected note and stays quiet after closing the last one", () => {
     expect(source).toContain("useState<string[]>(() => workspaceRestore?.openMemoTabs ?? [])");
@@ -98,12 +122,38 @@ describe("workspace memo tabs", () => {
     expect(reloadBlock).toContain("memoId === detailMemoId");
     expect(reloadBlock).toContain("await flushEditorBeforeUpdateInstall()");
     expect(reloadBlock.indexOf("await flushEditorBeforeUpdateInstall()")).toBeLessThan(reloadBlock.indexOf("queryClient.fetchQuery"));
-    expect(reloadBlock).toContain('description: t("memoTabs.reloadFailed")');
+    expect(reloadBlock).not.toContain("setAppNoticeDialog");
 
     expect(reloadBlock).not.toContain("window.location.reload");
     expect(reloadBlock).not.toContain("setSelectedMemoId");
     expect(editorSource).toContain("if (sameMemo && hasUnsavedChangesRef.current && !memo.isDeleted)");
     expect(source).toContain("onReload={reloadMemoTab}");
+  });
+
+  test("passes a failed save to nonblocking tab feedback without reading or replacing the draft", async () => {
+    const h = reloadHarness({ flushError: true });
+    await expect(h.callback("active")).rejects.toThrow("unsaved conflict");
+    expect(h.calls).toEqual(["flush"]);
+    expect(h.notices).toEqual([]);
+    expect(h.titles).toEqual([]);
+  });
+
+  test("passes a failed repository read to nonblocking tab feedback instead of a modal", async () => {
+    const h = reloadHarness({ readError: true });
+    await expect(h.callback("background")).rejects.toThrow("unavailable");
+    expect(h.calls).toEqual(["cancel", "fetch", ["read", "background", false]]);
+    expect(h.notices).toEqual([]);
+    expect(h.titles).toEqual([]);
+  });
+
+  test("flushes active detail before rereading, but background reads skip the unrelated editor", async () => {
+    const h = reloadHarness();
+    await h.callback("active");
+    expect(h.calls).toEqual(["flush", "cancel", "fetch", ["read", "active", false], ["summary", "active"]]);
+    const background = reloadHarness();
+    await background.callback("background");
+    expect(background.calls).toEqual(["cancel", "fetch", ["read", "background", false], ["summary", "background"]]);
+    expect(background.titles).toEqual([{ background: "Same title" }]);
   });
 
   test("dirty remote refreshes never advance the optimistic save base without the document", () => {

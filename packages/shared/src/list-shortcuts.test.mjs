@@ -3,7 +3,7 @@ import { getSchema } from "@tiptap/core";
 import { history, undo } from "@tiptap/pm/history";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { createEdgeEverDocumentExtensions } from "./document-extensions.ts";
-import { handleConsecutiveListEnter, sinkListItemPreservingAttrs, splitTaskItemWithoutInheritedMarks, toggleTaskItemCollapseAtSelection } from "./list-shortcuts.ts";
+import { handleConsecutiveListEnter, sinkListItemPreservingAttrs, splitTaskItemWithoutInheritedMarks, toggleTaskItemCollapseAtSelection, addChildTaskItemAtSelection } from "./list-shortcuts.ts";
 
 const schema = getSchema(createEdgeEverDocumentExtensions({ mathematics: [] }));
 const paragraph = (text = "", marks = []) => schema.nodes.paragraph.create(
@@ -459,5 +459,84 @@ describe("task folding selection and history", () => {
     let next;
     expect(toggleTaskItemCollapseAtSelection(current, tr => { next = current.apply(tr); }, 1)).toBe(true);
     expect(next.selection.eq(current.selection)).toBe(true);
+  });
+});
+
+describe("adding child tasks from mixed list types", () => {
+  const nodeAtPath = (doc, path) => path.reduce((node, index) => node.child(index), doc);
+  const positionAtPath = (doc, path) => {
+    let node = doc;
+    let position = 0;
+    path.forEach((index, depth) => {
+      for (let sibling = 0; sibling < index; sibling += 1) position += node.child(sibling).nodeSize;
+      node = node.child(index);
+      if (depth < path.length - 1) position += 1;
+    });
+    return position;
+  };
+  const replaceAtPath = (node, path, replace) => {
+    if (path.length === 0) return replace(node);
+    const [index, ...rest] = path;
+    return node.copy(node.content.replaceChild(index, replaceAtPath(node.child(index), rest, replace)));
+  };
+
+  test.each(["bulletList", "orderedList", "numberedTaskList"])("adds three nested tasks under a %s item without altering other document content", (listType) => {
+    const marks = [schema.marks.bold.create()];
+    const rootItem = listType === "numberedTaskList"
+      ? task("Root", { checked: true, collapsed: false }, [], marks)
+      : schema.nodes.listItem.create(null, [paragraph("Root", marks)]);
+    const followingItem = listType === "numberedTaskList"
+      ? task("Following sibling", { rejected: true })
+      : schema.nodes.listItem.create(null, [paragraph("Following sibling")]);
+    const list = listType === "numberedTaskList"
+      ? schema.nodes.taskList.create({ numbered: true }, [rootItem, followingItem])
+      : schema.nodes[listType].create(null, [rootItem, followingItem]);
+    const doc = schema.nodes.doc.create(null, [list, paragraph("Outside the list")]);
+    const rootPath = [0, 0];
+    const rootPosition = positionAtPath(doc, rootPath);
+    let state = EditorState.create({
+      doc,
+      selection: TextSelection.create(doc, rootPosition + 2 + "Root".length),
+      plugins: [history()],
+    });
+    let parentPath = rootPath;
+
+    for (let depth = 0; depth < 3; depth += 1) {
+      const beforeDoc = state.doc.toJSON();
+      const beforeSelection = state.selection.toJSON();
+      const parentList = nodeAtPath(state.doc, parentPath.slice(0, -1));
+      const numbered = parentList.type.name === "taskList" && parentList.attrs.numbered === true;
+      const nestedTask = task("", { checked: false, collapsed: false });
+      const nestedList = schema.nodes.taskList.create({ numbered }, [nestedTask]);
+      const expectedDoc = replaceAtPath(state.doc, parentPath, (current) =>
+        current.copy(current.content.addToEnd(nestedList)),
+      );
+      let next;
+
+      expect(addChildTaskItemAtSelection(state, undefined)).toBe(true);
+      expect(state.doc.toJSON()).toEqual(beforeDoc);
+      expect(state.selection.toJSON()).toEqual(beforeSelection);
+      expect(addChildTaskItemAtSelection(state, (transaction) => { next = state.apply(transaction); })).toBe(true);
+      expect(next.doc.toJSON()).toEqual(expectedDoc.toJSON());
+      expect(nodeAtPath(next.doc, [...parentPath, 1]).attrs.numbered).toBe(numbered);
+      const newTaskPath = [...parentPath, 1, 0];
+      const newTask = nodeAtPath(next.doc, newTaskPath);
+      expect(newTask.type.name).toBe("taskItem");
+      expect(newTask.firstChild.textContent).toBe("");
+      expect(next.selection.from).toBe(positionAtPath(next.doc, newTaskPath) + 2);
+      expect(next.selection.to).toBe(next.selection.from);
+      expect(next.selection.$from.parent.type.name).toBe("paragraph");
+      expect(next.selection.$from.parentOffset).toBe(0);
+      expect(next.storedMarks).toEqual([]);
+      next.doc.check();
+
+      let restored;
+      expect(undo(next, (transaction) => { restored = next.apply(transaction); })).toBe(true);
+      expect(restored.doc.toJSON()).toEqual(beforeDoc);
+      expect(restored.selection.toJSON()).toEqual(beforeSelection);
+
+      state = EditorState.create({ doc: next.doc, selection: next.selection, plugins: [history()] });
+      parentPath = newTaskPath;
+    }
   });
 });

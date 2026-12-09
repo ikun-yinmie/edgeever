@@ -1,0 +1,13 @@
+import type { MemoSummary } from "../../../packages/shared/src/types";
+
+export type MemoSortFixtureApi = {
+  events: string[];
+  setMemos: (memos: MemoSummary[]) => void;
+  dispose: () => void;
+};
+
+declare global {
+  interface Window {
+    memoSortFixture: MemoSortFixtureApi;
+  }
+}

@@ -75,7 +75,13 @@ final class MobileUIParityTests: XCTestCase {
         XCTAssertFalse(MobileUI.memoHasExactTag(tags: ["demo-extra"], tag: "demo"))
     }
 
-    func testMemoListTimestampMatchesSortMode() {
+    func testMemoSortModeIdsAndTimestampsCoverEveryDirection() {
+        let modes = ["updated-desc", "updated-asc", "created-desc", "created-asc", "title-asc", "title-desc"]
+        XCTAssertEqual(MemoSortMode.allCases.map(\.rawValue), modes)
+        for mode in modes {
+            XCTAssertEqual(MemoSortMode(rawValue: mode)?.rawValue, mode)
+        }
+
         let memo = MemoSummary(
             id: "memo",
             notebookId: "notebook",
@@ -91,9 +97,12 @@ final class MobileUIParityTests: XCTestCase {
             deletedAt: nil
         )
 
-        XCTAssertEqual(MemoListTimestampField.resolve(for: .createdDesc).value(from: memo), memo.createdAt)
-        XCTAssertEqual(MemoListTimestampField.resolve(for: .updatedDesc).value(from: memo), memo.updatedAt)
-        XCTAssertEqual(MemoListTimestampField.resolve(for: .titleAsc).value(from: memo), memo.updatedAt)
+        for mode in [MemoSortMode.createdDesc, .createdAsc] {
+            XCTAssertEqual(MemoListTimestampField.resolve(for: mode).value(from: memo), memo.createdAt)
+        }
+        for mode in [MemoSortMode.updatedDesc, .updatedAsc, .titleAsc, .titleDesc] {
+            XCTAssertEqual(MemoListTimestampField.resolve(for: mode).value(from: memo), memo.updatedAt)
+        }
     }
 
     func testMemoDetailDateIncludesHistoricalYear() {

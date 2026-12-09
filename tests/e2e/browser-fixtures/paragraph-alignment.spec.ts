@@ -135,8 +135,14 @@ const closeMenu = async (page: Page) => {
   await expect(page.getByRole("menu")).toHaveCount(0);
 };
 
-const clickAction = async (page: Page, name: string, role: "menuitem" | "button") => {
+const setScope = async (page: Page, value: "line" | "selection" | "document") => {
   await openMenu(page);
+  await page.getByRole("combobox", { name: "对齐范围", exact: true }).selectOption(value);
+};
+
+const clickAction = async (page: Page, name: string, role: "menuitem" | "button", scope?: "line" | "selection" | "document") => {
+  await openMenu(page);
+  if (scope) await setScope(page, scope);
   const action = page.getByRole(role, { name, exact: true });
   await expect(action).toBeVisible();
   await action.click();
@@ -285,13 +291,13 @@ test("fixture preserves mixed bold/color, protected code and loaded media before
 });
 
 for (const [name, alignment] of [["左对齐", "left"], ["居中对齐", "center"], ["右对齐", "right"]] as const) {
-  test(`${name} with a caret applies to the whole note, renders real CSS and is one undo`, async ({ page }) => {
+  test(`${name} with explicit entire-note scope renders real CSS and is one undo`, async ({ page }) => {
     const content = (await state(page)).json;
     for (const node of content.content) if (isParagraph(node)) node.attrs = { ...node.attrs, textAlign: alignment === "left" ? "right" : "left" };
     await mount(page, { content });
     const before = await select(page, 3, 3, 1, 1);
     expect(before.selection.empty).toBe(true);
-    await clickAction(page, name, "menuitem");
+    await clickAction(page, name, "menuitem", "document");
     const after = await state(page);
     expect(after.text).toBe(before.text);
     expect(after.selection).toEqual(before.selection);
@@ -309,6 +315,130 @@ for (const [name, alignment] of [["左对齐", "left"], ["居中对齐", "center
     await expect.poll(async () => (await state(page)).json).toEqual(after.json);
   });
 }
+
+test("alignment scope defaults to current logical line and can explicitly target the entire note", async ({ page }) => {
+  const content = (await state(page)).json;
+  content.content[1] = { type: "paragraph", attrs: { lineHeight: "1.75", indentLeft: 2 }, content: [
+    { type: "text", text: "首行: 1", marks: [{ type: "bold" }] }, { type: "hardBreak" },
+    { type: "text", text: "中间行: 2", marks: [{ type: "italic" }] }, { type: "hardBreak" },
+    { type: "text", text: "尾行: 3" },
+  ] };
+  await mount(page, { content });
+  const before = await select(page, 1, 1, 7, 7);
+  await openMenu(page);
+  const scope = page.getByRole("combobox", { name: "对齐范围", exact: true });
+  await expect(scope).toHaveValue("line");
+  await expect(scope.locator('option[value="selection"]')).toHaveJSProperty("disabled", true);
+  await expect(page.getByText("左右/居中对齐作用于所涉整段；标签对齐按逻辑行（换行符或段落分隔）处理。", { exact: true })).toBeVisible();
+  await clickAction(page, "对齐分隔符前文字", "button");
+  const after = await state(page);
+  expect(withoutAlignment(after.json, "labels")).toEqual(before.json);
+  expect(after.selection).toEqual(before.selection);
+  await expect(page.locator("span[data-label-alignment]")).toHaveText(["中间行"]);
+  for (const index of [0, 2, 3, 4, 5, 6, 7]) expect(after.json.content[index]).toEqual(before.json.content[index]);
+  await undo(page);
+  await expect.poll(async () => (await state(page)).json).toEqual(before.json);
+  await openMenu(page);
+  await scope.selectOption({ label: "整篇笔记" });
+  await clickAction(page, "对齐分隔符前文字", "button");
+  await expect(page.locator("span[data-label-alignment]")).toHaveText(["首行", "中间行", "尾行", "补助", "税"]);
+  expect(withoutAlignment((await state(page)).json, "labels")).toEqual(before.json);
+});
+
+test("editing a separator retains selected hardBreak lines, with current-line clear anchored at the selection head", async ({ page }) => {
+  const content = (await state(page)).json;
+  const lines = ["首行= 1", "选择甲= 2", "选择乙= 3", "尾行= 4"];
+  content.content[1] = { type: "paragraph", content: lines.flatMap((text, index) => [
+    ...(index ? [{ type: "hardBreak" }] : []),
+    { type: "text", text, marks: [{ type: "bold" }] },
+  ]) };
+  await mount(page, { content });
+  const from = lines[0]!.length + 1 + 4;
+  const to = lines[0]!.length + lines[1]!.length + 2 + 4;
+  const before = await select(page, 1, 1, from, to);
+  await openMenu(page);
+  await expect(page.getByRole("combobox", { name: "对齐范围", exact: true })).toHaveValue("selection");
+  await page.getByRole("textbox", { name: /分隔符/ }).fill("=");
+  await clickAction(page, "对齐分隔符前文字", "button");
+  const aligned = await state(page);
+  expect(aligned.selection).toEqual(before.selection);
+  expect(withoutAlignment(aligned.json, "labels")).toEqual(before.json);
+  await expect(page.locator("span[data-label-alignment]")).toHaveText(["选择甲", "选择乙"]);
+  await clickAction(page, "清除标签对齐", "button", "line");
+  const cleared = await state(page);
+  expect(cleared.selection).toEqual(before.selection);
+  await expect(page.locator("span[data-label-alignment]")).toHaveText(["选择甲"]);
+  expect(withoutAlignment(cleared.json, "labels")).toEqual(before.json);
+  await undo(page);
+  await expect.poll(async () => (await state(page)).json).toEqual(aligned.json);
+  await undo(page);
+  await expect.poll(async () => (await state(page)).json).toEqual(before.json);
+});
+
+test("the scope selector is keyboard-operable at 390px and skips the disabled selection option", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const before = await select(page, 2, 2, 1, 1);
+  await openMenu(page);
+  const scope = page.getByRole("combobox", { name: "对齐范围", exact: true });
+  await expect(scope).toBeInViewport();
+  await scope.focus();
+  await scope.press("ArrowDown");
+  await expect(scope).toHaveValue("document");
+  await scope.press("ArrowUp");
+  await expect(scope).toHaveValue("line");
+  expect((await state(page)).json).toEqual(before.json);
+  const bounds = await page.getByRole("menu").boundingBox();
+  expect(bounds!.x).toBeGreaterThanOrEqual(0);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(391);
+  await page.screenshot({ path: info.outputPath("alignment-scope-menu-390.png") });
+  await clickAction(page, "居中对齐", "menuitem");
+  const expected = structuredClone(before.json);
+  expected.content[2]!.attrs = { ...expected.content[2]!.attrs, textAlign: "center" };
+  expect((await state(page)).json).toEqual(expected);
+});
+
+test("current-line paragraph alignment changes its whole paragraph, not neighboring blocks", async ({ page }) => {
+  const before = await select(page, 2, 2, 1, 1);
+  await clickAction(page, "居中对齐", "menuitem");
+  const after = await state(page);
+  const expected = structuredClone(before.json);
+  expected.content[2]!.attrs = { ...expected.content[2]!.attrs, textAlign: "center" };
+  expect(after.json).toEqual(expected);
+  expect(after.selection).toEqual(before.selection);
+  await expect(page.locator(".ProseMirror > p").nth(1)).toHaveCSS("text-align", "center");
+  await clickAction(page, "恢复默认对齐", "menuitem");
+  expect((await state(page)).json).toEqual(before.json);
+});
+
+for (const [action, role] of [["居中对齐", "menuitem"], ["对齐分隔符前文字", "button"]] as const) {
+  test(`${action} retains typing marks through the real popup`, async ({ page }) => {
+    await select(page, 2, 2, 3, 3);
+    await page.keyboard.press("ControlOrMeta+b");
+    const before = await state(page);
+    expect(before.storedMarks).toEqual(expect.arrayContaining([expect.objectContaining({ type: "bold" })]));
+    await clickAction(page, action, role);
+    expect((await state(page)).storedMarks).toEqual(before.storedMarks);
+    await page.locator(".ProseMirror").focus();
+    await page.keyboard.type("X");
+    const inserted = (await state(page)).json.content[2]!.content!.at(-1)!;
+    expect(inserted.text).toBe("X");
+    expect(inserted.marks).toEqual(before.storedMarks);
+  });
+}
+
+test("alignment scope does not change the existing caret-based whole-note line-spacing default", async ({ page }) => {
+  const before = await select(page, 3, 3, 1, 1);
+  await setScope(page, "line");
+  await clickAction(page, "2 倍行距", "menuitem");
+  const after = await state(page);
+  const expected = structuredClone(before.json);
+  for (const node of expected.content) if (isParagraph(node)) {
+    node.attrs = { ...node.attrs, lineHeight: "2", lineSpacing: null };
+  }
+  expect(after.json).toEqual(expected);
+  await undo(page);
+  await expect.poll(async () => (await state(page)).json).toEqual(before.json);
+});
 
 test("paragraph alignment changes only partially selected paragraphs and keeps the selection", async ({ page }) => {
   const content = (await state(page)).json;
@@ -343,7 +473,7 @@ for (const viewport of [{ width: 1200, height: 900 }, { width: 390, height: 844 
     const originalGeometry = await labelGeometry(page);
     await openMenu(page);
     await expect(page.getByRole("textbox", { name: /分隔符/ })).toHaveValue(":");
-    await clickAction(page, "对齐分隔符前文字", "button");
+    await clickAction(page, "对齐分隔符前文字", "button", "document");
     const after = await state(page);
     expect(after.text, "alignment must not insert padding characters or alter amounts").toBe(before.text);
     expect(after.selection).toEqual(before.selection);
@@ -422,7 +552,7 @@ test("entering a Chinese colon also recognizes the ASCII colon", async ({ page }
   await openMenu(page);
   await expect(page.getByRole("textbox", { name: /分隔符/ })).toBeVisible();
   await page.getByRole("textbox", { name: /分隔符/ }).fill("：");
-  await clickAction(page, "对齐分隔符前文字", "button");
+  await clickAction(page, "对齐分隔符前文字", "button", "document");
   const after = await state(page);
   expect(withoutAlignment(after.json, "labels")).toEqual(before.json);
   assertLabelRanges(after.json, [1, 2, 3], "：");
@@ -430,7 +560,7 @@ test("entering a Chinese colon also recognizes the ASCII colon", async ({ page }
 
 test("clear label alignment changes only selected paragraphs and is undoable without losing other marks", async ({ page }) => {
   const original = await state(page);
-  await clickAction(page, "对齐分隔符前文字", "button");
+  await clickAction(page, "对齐分隔符前文字", "button", "document");
   const aligned = await state(page);
   assertLabelRanges(aligned.json, [1, 2, 3]);
   await select(page, 1, 1, 1, 2);
@@ -444,14 +574,14 @@ test("clear label alignment changes only selected paragraphs and is undoable wit
   await expect.poll(async () => (await state(page)).json).toEqual(aligned.json);
 });
 
-test("clear with a caret removes label alignment from the whole note without touching paragraph alignment", async ({ page }) => {
-  await clickAction(page, "右对齐", "menuitem");
+test("explicit entire-note clear removes all label alignment without touching paragraph alignment", async ({ page }) => {
+  await clickAction(page, "右对齐", "menuitem", "document");
   const original = await state(page);
-  await clickAction(page, "对齐分隔符前文字", "button");
+  await clickAction(page, "对齐分隔符前文字", "button", "document");
   const aligned = await state(page);
   assertLabelRanges(aligned.json, [1, 2, 3]);
   await select(page, 3, 3, 1, 1);
-  await clickAction(page, "清除标签对齐", "button");
+  await clickAction(page, "清除标签对齐", "button", "document");
   expect((await state(page)).json).toEqual(original.json);
   await expect(page.locator("span[data-label-alignment]")).toHaveCount(0);
   await undo(page);
@@ -460,10 +590,10 @@ test("clear with a caret removes label alignment from the whole note without tou
 
 test("reapplying label alignment is idempotent and does not nest or inflate label boxes", async ({ page }) => {
   const before = await state(page);
-  await clickAction(page, "对齐分隔符前文字", "button");
+  await clickAction(page, "对齐分隔符前文字", "button", "document");
   const first = await state(page);
   const geometry = await labelGeometry(page);
-  await clickAction(page, "对齐分隔符前文字", "button");
+  await clickAction(page, "对齐分隔符前文字", "button", "document");
   expect((await state(page)).json).toEqual(first.json);
   expect(await labelGeometry(page)).toEqual(geometry);
   await expect(page.locator("span[data-label-alignment]")).toHaveCount(3);
@@ -480,8 +610,8 @@ for (const format of ["markdown", "html"] as const) {
         .map((node) => ({ ...node, attrs: {} })),
     };
     await mount(page, { content });
-    await clickAction(page, "居中对齐", "menuitem");
-    await clickAction(page, "对齐分隔符前文字", "button");
+    await clickAction(page, "居中对齐", "menuitem", "document");
+    await clickAction(page, "对齐分隔符前文字", "button", "document");
     const before = await state(page);
     const widthEm = assertLabelRanges(before.json, [0, 1, 2]);
     const result = await page.evaluate((format) => window.paragraphFixture.roundTrip(format), format);
@@ -532,6 +662,7 @@ test("switching to readOnly while the menu is open prevents stale controls from 
   await expect(page.getByRole("button", { name: "清除标签对齐", exact: true })).toBeVisible();
   await page.evaluate(() => window.paragraphFixture.setMode({ readOnly: true }));
   await expect(page.locator('button[aria-label="段落格式"]')).toBeDisabled();
+  await expect(page.getByRole("combobox", { name: "对齐范围", exact: true })).toBeDisabled();
   for (const [name, role] of [["居中对齐", "menuitem"], ["对齐分隔符前文字", "button"], ["清除标签对齐", "button"]] as const) {
     const control = page.getByRole(role, { name, exact: true });
     if (await control.isVisible() && await control.isEnabled()

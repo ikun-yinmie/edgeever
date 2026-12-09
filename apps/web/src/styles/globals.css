@@ -881,7 +881,8 @@ textarea {
   margin-left: -1.9em;
 }
 
-/* The hover bridge keeps TipTap's handle alive across the fold-button gutter. */
+/* Bridge only the shifted gutter: its width cancels the left margin without covering editor text.
+ * The fold toggle stays above the handle wrapper's stacking context. */
 .edgeever-block-drag-handle-shift::after {
   content: "";
   position: absolute;
@@ -889,6 +890,7 @@ textarea {
   left: 100%;
   width: 1.9em;
   height: 100%;
+  pointer-events: auto;
 }
 
 .edgeever-block-menu-trigger {
@@ -1685,7 +1687,7 @@ textarea {
 }
 
 .ProseMirror ul[data-type="taskList"] ul[data-type="taskList"] {
-  margin: 0.25rem 0 0 calc(-1.15rem - 0.55rem);
+  margin: 0 0 0 calc(-1.15rem - 0.55rem);
   padding-left: 0;
 }
 

@@ -66,27 +66,41 @@ export const LabelAlignment = Mark.create({
 });
 
 type LabelRange = Range & { text: string };
-const findLabels = (doc: ProseMirrorNode, range: Range, separator: string): LabelRange[] => {
-  const labels: LabelRange[] = [];
-  const separators = separator === ":" || separator === "：" ? [":", "："] : [separator];
+/** hardBreak separates logical lines; a range ending at the next start excludes it. */
+const findLogicalLines = (doc: ProseMirrorNode, range: Range): LabelRange[] => {
+  const lines: LabelRange[] = [];
   doc.nodesBetween(range.from, range.to, (node, position) => {
     if (node.type.name !== "paragraph" && node.type.name !== "heading") return;
     let text = "";
     node.forEach((child) => {
       text += child.isText ? child.text : child.type.name === "hardBreak" ? "\n" : "\uFFFC".repeat(child.nodeSize);
     });
-    let lineOffset = 0;
+    let from = position + 1;
     for (const line of text.split("\n")) {
-      const indexes = separators.map((value) => line.indexOf(value)).filter((index) => index >= 0);
-      const index = indexes.length ? Math.min(...indexes) : -1;
-      const label = line.slice(0, index);
-      const isWebAddress = separators.includes(":") && /^[a-z][a-z\d+.-]*$/i.test(label.trim()) && line.slice(index, index + 3) === "://";
-      if (index > 0 && label.trim() && !label.includes("\uFFFC") && !isWebAddress) {
-        labels.push({ from: position + 1 + lineOffset, to: position + 1 + lineOffset + index, text: label });
-      }
-      lineOffset += line.length + 1;
+      const to = from + line.length;
+      const intersects = range.from === range.to
+        ? range.from >= from && range.from <= to
+        : range.from <= to && range.to > from;
+      if (intersects) lines.push({ from, to, text: line });
+      from = to + 1;
     }
+    return false;
   });
+  return lines;
+};
+
+const findLabels = (doc: ProseMirrorNode, range: Range, separator: string): LabelRange[] => {
+  const labels: LabelRange[] = [];
+  const separators = separator === ":" || separator === "：" ? [":", "："] : [separator];
+  for (const { from, text: line } of findLogicalLines(doc, range)) {
+    const indexes = separators.map((value) => line.indexOf(value)).filter((index) => index >= 0);
+    const index = indexes.length ? Math.min(...indexes) : -1;
+    const label = line.slice(0, index);
+    const isWebAddress = separators.includes(":") && /^[a-z][a-z\d+.-]*$/i.test(label.trim()) && line.slice(index, index + 3) === "://";
+    if (index > 0 && label.trim() && !label.includes("\uFFFC") && !isWebAddress) {
+      labels.push({ from, to: from + index, text: label });
+    }
+  }
   return labels;
 };
 
@@ -116,6 +130,7 @@ export const updateLabelAlignment = (
   const mark = markType.create({ width });
   for (const label of labels) transaction.addMark(label.from, label.to, mark);
   if (!transaction.docChanged) return false;
+  if (state.storedMarks !== null) transaction.setStoredMarks(state.storedMarks);
   dispatch?.(transaction);
   return true;
 };
@@ -129,11 +144,9 @@ export const clearLabelAlignment = (
   const markType = state.schema.marks[LABEL_ALIGNMENT_MARK];
   if (!markType) return false;
   const transaction = state.tr;
-  state.doc.nodesBetween(range.from, range.to, (node, position) => {
-    if (node.type.name === "paragraph" || node.type.name === "heading") {
-      transaction.removeMark(position + 1, position + node.nodeSize - 1, markType);
-    }
-  });
+  for (const line of findLogicalLines(state.doc, range)) {
+    transaction.removeMark(line.from, line.to, markType);
+  }
   if (!transaction.docChanged) return false;
   if (state.storedMarks) transaction.setStoredMarks(state.storedMarks.filter((mark) => mark.type !== markType));
   dispatch?.(transaction);

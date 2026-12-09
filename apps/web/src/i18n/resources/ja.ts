@@ -4,9 +4,14 @@ const { replyToLabel: _replyToLabel, replyToInvalid: _replyToInvalid, ...sharedF
 
 export const ja = {
   ...sharedJa,
+  shareExport: {
+    label: "ノートをエクスポート", shortLabel: "出力", image: "画像",
+    complete: "ダウンロードファイルを生成しました。", pdfReady: "印刷プレビューを開きました。PDF として保存してください。",
+    error: "エクスポートに失敗しました。もう一度お試しください。",
+  },
   arithmeticHints: {
     label: "計算結果のヒント",
-    description: "この端末の現在のノートのみ。リッチテキストで数式の行を = で終えると、本文を変えずに結果を表示します。",
+    description: "この端末の現在のノートのみ。リッチテキストの行末の数式は、文字・通貨・絵文字の接頭辞に対応。1 行につき = は 1 つで、本文を変えずに結果を表示します。",
     resultLabel: "計算結果",
   },
   accountEmail: {

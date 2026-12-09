@@ -129,7 +129,7 @@ import {
   putLocalNotebook,
 } from "@/lib/local-mirror";
 import { getPersistentDataScopeOrigin } from "@/lib/app-page-path";
-import { createRepository } from "@/lib/repository";
+import { createRepository, resolveMemoListPageParams } from "@/lib/repository";
 import { canPullFromServer, canPushToServer } from "@/lib/sync-preferences";
 import { notifyRepositoryMutation } from "@/lib/repository-events";
 import {
@@ -1352,6 +1352,7 @@ const WorkspaceAppForUser = ({
           cursor: pageParam,
         })
       : repository.listMemos({
+          ...resolveMemoListPageParams(pageParam),
           notebookId: memoView === "notebook" && !selectedTag ? selectedNotebookId : null,
           notebookIds: memoView === "notebook" && !selectedTag && includeSubNotebooks ? selectedNotebookDescendantIds : undefined,
           includeDescendants: memoView === "notebook" && !selectedTag && includeSubNotebooks,
@@ -1360,7 +1361,6 @@ const WorkspaceAppForUser = ({
           trash: memoView === "trash",
           filter: memoFilterMode,
           sort: memoSortMode,
-          offset: pageParam ? Number(pageParam) : 0,
         }),
     initialPageParam: null as string | null,
     getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
@@ -1684,26 +1684,20 @@ const WorkspaceAppForUser = ({
     return result.memo;
   }, [localDataScope, memoAccess, memoView, notebooks, queryClient, repository, selectedNotebookId, t]);
   const reloadMemoTab = useCallback(async (memoId: string) => {
-    try {
-      // Reload the saved repository copy, never discard a live editor draft.
-      // Use the rendered detail id, which can differ from selection on startup.
-      if (memoId === detailMemoId) await flushEditorBeforeUpdateInstall();
-      const queryKey = memoDetailQueryKey(memoId, memoView);
-      await queryClient.cancelQueries({ queryKey, exact: true });
-      const { memo: reloadedMemo } = await queryClient.fetchQuery({
-        queryKey: memoDetailQueryKey(memoId, memoView),
-        queryFn: () => repository.getMemo(memoId, memoView === "trash"),
-        staleTime: 0,
-      });
-      updateMemoSummaryInLists(queryClient, memoToSummary(reloadedMemo));
-      setMemoTabTitles((current) => ({ ...current, [memoId]: reloadedMemo.title ?? "" }));
-    } catch {
-      setAppNoticeDialog({
-        title: t("memoTabs.reload"),
-        description: t("memoTabs.reloadFailed"),
-      });
-    }
-  }, [detailMemoId, memoView, queryClient, repository, t]);
+    // Reload the saved repository copy, never discard a live editor draft.
+    // Use the rendered detail id, which can differ from selection on startup.
+    // Let the tab's reload controller own pending/success/failure feedback.
+    if (memoId === detailMemoId) await flushEditorBeforeUpdateInstall();
+    const queryKey = memoDetailQueryKey(memoId, memoView);
+    await queryClient.cancelQueries({ queryKey, exact: true });
+    const { memo: reloadedMemo } = await queryClient.fetchQuery({
+      queryKey: memoDetailQueryKey(memoId, memoView),
+      queryFn: () => repository.getMemo(memoId, memoView === "trash"),
+      staleTime: 0,
+    });
+    updateMemoSummaryInLists(queryClient, memoToSummary(reloadedMemo));
+    setMemoTabTitles((current) => ({ ...current, [memoId]: reloadedMemo.title ?? "" }));
+  }, [detailMemoId, memoView, queryClient, repository]);
   const prefetchMemoDetail = useCallback((memoId: string) => {
     void queryClient.prefetchQuery({
       queryKey: memoDetailQueryKey(memoId, memoView),

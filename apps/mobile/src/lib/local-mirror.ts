@@ -1,5 +1,6 @@
 import type { createEdgeEverClient, ListMemosResponse, MemoFilterMode, MemoSortMode } from "@edgeever/client";
 import {
+  DEFAULT_MEMO_TITLE,
   hasSyncStateReset,
   isSyncMetadataInitialized,
   splitSyncBootstrapWriteBatches,
@@ -16,6 +17,14 @@ const DATABASE_NAME = "edgeever-mobile.db";
 const BOOTSTRAP_PAGE_SIZE = 200;
 const BOOTSTRAP_WRITE_BATCH_SIZE = 50;
 const CHANGE_PAGE_SIZE = 200;
+const MEMO_SORT_ORDERS: Record<MemoSortMode, string> = {
+  "updated-desc": "updated_at DESC, id DESC",
+  "updated-asc": "updated_at ASC, id DESC",
+  "created-desc": "created_at DESC, id DESC",
+  "created-asc": "created_at ASC, id DESC",
+  "title-asc": `LOWER(COALESCE(NULLIF(title, ''), '${DEFAULT_MEMO_TITLE}')) ASC, updated_at DESC, id DESC`,
+  "title-desc": `LOWER(COALESCE(NULLIF(title, ''), '${DEFAULT_MEMO_TITLE}')) DESC, updated_at DESC, id DESC`,
+};
 
 let databasePromise: Promise<SQLite.SQLiteDatabase> | null = null;
 const syncPromises = new Map<string, Promise<number>>();
@@ -135,11 +144,7 @@ export const listLocalMemos = async (scope: string, params: LocalMemoListParams)
 
   const orderBy = params.trash
     ? "deleted_at DESC, id DESC"
-    : params.sort === "created-desc"
-      ? "is_pinned DESC, created_at DESC, id DESC"
-      : params.sort === "title-asc"
-        ? "is_pinned DESC, title COLLATE NOCASE ASC, updated_at DESC, id DESC"
-        : "is_pinned DESC, updated_at DESC, id DESC";
+    : `is_pinned DESC, ${MEMO_SORT_ORDERS[params.sort ?? "updated-desc"] ?? MEMO_SORT_ORDERS["updated-desc"]}`;
   const tag = params.tag?.trim() ?? "";
   const limit = params.limit ?? 50;
   const offset = Math.max(0, params.offset ?? 0);

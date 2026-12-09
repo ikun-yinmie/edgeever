@@ -103,11 +103,29 @@ struct ListActionsSheet: View {
                         dismiss()
                     }
                     optionRow(
+                        active: store.sort == .updatedAsc,
+                        icon: nil,
+                        label: env.preferences.t("最早更新", en: "Oldest updated")
+                    ) {
+                        store.sort = .updatedAsc
+                        store.reload(env: env)
+                        dismiss()
+                    }
+                    optionRow(
                         active: store.sort == .createdDesc,
                         icon: nil,
-                        label: env.preferences.t("创建时间", en: "Created time")
+                        label: env.preferences.t("最近创建", en: "Recently created")
                     ) {
                         store.sort = .createdDesc
+                        store.reload(env: env)
+                        dismiss()
+                    }
+                    optionRow(
+                        active: store.sort == .createdAsc,
+                        icon: nil,
+                        label: env.preferences.t("最早创建", en: "Oldest created")
+                    ) {
+                        store.sort = .createdAsc
                         store.reload(env: env)
                         dismiss()
                     }
@@ -117,6 +135,15 @@ struct ListActionsSheet: View {
                         label: env.preferences.t("标题 A-Z", en: "Title A-Z")
                     ) {
                         store.sort = .titleAsc
+                        store.reload(env: env)
+                        dismiss()
+                    }
+                    optionRow(
+                        active: store.sort == .titleDesc,
+                        icon: nil,
+                        label: env.preferences.t("标题 Z-A", en: "Title Z-A")
+                    ) {
+                        store.sort = .titleDesc
                         store.reload(env: env)
                         dismiss()
                     }

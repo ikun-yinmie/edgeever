@@ -1,0 +1,163 @@
+import { createServer, type Server } from "node:http";
+import { resolve } from "node:path";
+import { build } from "esbuild";
+import postcss from "postcss";
+import tailwindcss from "tailwindcss";
+import { expect, test, type Page } from "@playwright/test";
+import webTailwind from "../../../apps/web/tailwind.config";
+import { enUS } from "../../../apps/web/src/i18n/resources/en-US";
+import "./memo-sort.fixture-types";
+
+const sortModes = ["updated-desc", "updated-asc", "created-desc", "created-asc", "title-asc", "title-desc"];
+const labels = [
+  "Recently updated (Descending)", "Updated time (Ascending)",
+  "Created time (Descending)", "Created time (Ascending)",
+  "Title A-Z (Ascending)", "Title Z-A (Descending)",
+];
+let server: Server;
+let url: string;
+let browserErrors: string[];
+let blockedRequests: string[];
+
+// Bundle the production list component into an isolated, loopback-only fixture.
+test.beforeAll(async () => {
+  test.setTimeout(120_000);
+  const root = process.cwd();
+  const [javascript, stylesheet] = await Promise.all([
+    build({
+      entryPoints: [resolve(root, "tests/e2e/browser-fixtures/memo-sort.fixture.tsx")],
+      bundle: true, write: false, format: "esm", platform: "browser", jsx: "automatic",
+      outdir: "memo-sort-fixture-script",
+      define: { "process.env.NODE_ENV": '"development"' },
+      loader: { ".woff": "dataurl", ".woff2": "dataurl", ".ttf": "dataurl", ".svg": "dataurl", ".png": "dataurl" },
+      tsconfig: resolve(root, "apps/web/tsconfig.json"),
+    }),
+    build({
+      entryPoints: [resolve(root, "apps/web/src/styles/globals.css")],
+      bundle: true, write: false, outdir: "memo-sort-fixture-output", platform: "browser",
+      loader: { ".woff": "dataurl", ".woff2": "dataurl", ".ttf": "dataurl", ".svg": "dataurl", ".png": "dataurl" },
+    }),
+  ]);
+  const css = await postcss([tailwindcss({
+    ...webTailwind,
+    content: [resolve(root, "apps/web/src/**/*.{ts,tsx}")],
+  })]).process(stylesheet.outputFiles[0]!.text, { from: undefined });
+  const script = javascript.outputFiles.find((file) => file.path.endsWith(".js"))!.text;
+  server = createServer((request, response) => {
+    if (request.method !== "GET" || !["/", "/fixture.js", "/fixture.css", "/favicon.ico"].includes(request.url ?? "")) {
+      response.writeHead(404).end("Fixture route not found");
+      return;
+    }
+    response.setHeader("Cache-Control", "no-store");
+    if (request.url === "/favicon.ico") return void response.writeHead(204).end();
+    if (request.url === "/fixture.js") {
+      response.setHeader("Content-Type", "text/javascript; charset=utf-8");
+      response.end(script);
+    } else if (request.url === "/fixture.css") {
+      response.setHeader("Content-Type", "text/css; charset=utf-8");
+      response.end(css.css);
+    } else {
+      response.setHeader("Content-Type", "text/html; charset=utf-8");
+      response.end('<!doctype html><html lang="en-US"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><div id="root"></div><script type="module" src="/fixture.js"></script></html>');
+    }
+  });
+  await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Memo sort fixture did not bind");
+  url = `http://127.0.0.1:${address.port}`;
+});
+
+test.afterAll(async () => {
+  if (server) await new Promise<void>((resolveClose, reject) => server.close((error) => error ? reject(error) : resolveClose()));
+});
+
+const ready = async (page: Page) => {
+  browserErrors = [];
+  blockedRequests = [];
+  page.on("pageerror", (error) => browserErrors.push(error.message));
+  page.on("console", (message) => { if (message.type() === "error") browserErrors.push(message.text()); });
+  await page.route("**/*", (route) => {
+    const request = route.request();
+    if (new URL(request.url()).origin === url && request.method() === "GET") return route.continue();
+    blockedRequests.push(`${request.method()} ${request.url()}`);
+    return route.abort("blockedbyclient");
+  });
+  await page.goto(url);
+  await expect(page.locator("html")).toHaveAttribute("data-fixture-ready", "true");
+  await expect(page.locator("#sort-mode")).toHaveText("updated-desc");
+};
+
+const expectCleanFixture = () => {
+  expect(browserErrors, "production component has no browser errors").toEqual([]);
+  expect(blockedRequests, "fixture does not access APIs, databases, accounts, or external origins").toEqual([]);
+};
+
+test("desktop toolbar exposes and selects all six localized directions", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await ready(page);
+  const trigger = page.getByRole("button", { name: /^Sort:/ });
+  expect(await trigger.getAttribute("title")).toBeNull();
+  await page.locator("body").click({ position: { x: 1200, y: 850 } });
+  let focused = false;
+  for (let attempt = 0; attempt < 20 && !focused; attempt += 1) {
+    await page.keyboard.press("Tab");
+    focused = await trigger.evaluate((element) => document.activeElement === element);
+  }
+  expect(focused, "keyboard navigation reaches the sort trigger").toBe(true);
+  await expect(trigger).toBeFocused();
+  await expect(page.getByRole("tooltip", { name: "Sort: Recently updated (Descending)", exact: true })).toBeVisible();
+  await trigger.click();
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem")).toHaveCount(6);
+  await expect(menu.locator("span")).toHaveCount(6);
+  expect(await menu.locator("span").evaluateAll((items) => items.every((item) => item.scrollWidth <= item.clientWidth))).toBe(true);
+  for (const [index, mode] of sortModes.entries()) {
+    if (index > 0) await trigger.click();
+    await page.getByRole("menu").getByRole("menuitem").nth(index).click();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(page.locator("#sort-mode")).toHaveText(mode);
+  }
+  expect(await page.evaluate(() => window.memoSortFixture.events)).toEqual(sortModes);
+  expectCleanFixture();
+});
+
+test("mobile list-options sheet selects all six directions with trusted taps", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const page = await context.newPage();
+  try {
+    await ready(page);
+    await page.getByRole("button", { name: enUS.memoList.listOptions, exact: true }).tap();
+    for (const [index, mode] of sortModes.entries()) {
+      const option = page.getByRole("button", { name: labels[index], exact: true });
+      await expect(option).toBeVisible();
+      expect(await option.locator("span").first().evaluate((label) => label.scrollWidth <= label.clientWidth)).toBe(true);
+      await option.tap();
+      await expect(page.locator("#sort-mode")).toHaveText(mode);
+      await expect(option).toHaveAttribute("aria-pressed", "true");
+    }
+    expect(await page.evaluate(() => window.memoSortFixture.events)).toEqual(sortModes);
+    expectCleanFixture();
+  } finally {
+    await context.close();
+  }
+});
+
+test("memo context-menu sort submenu exposes both directions and applies title-desc", async ({ page }) => {
+  await ready(page);
+  await page.evaluate(() => window.memoSortFixture.setMemos([{
+    id: "sort-memo", notebookId: "inbox", title: "Sort fixture", excerpt: "Body", tags: [],
+    theme: null, status: null, isPinned: false, isArchived: false, isDeleted: false, revision: 1,
+    createdAt: "2026-08-01T00:00:00.000Z", updatedAt: "2026-08-02T00:00:00.000Z", deletedAt: null,
+  }]));
+  const card = page.locator('[data-memo-id="sort-memo"]');
+  await expect(card).toBeVisible();
+  await card.locator("button").first().click({ button: "right" });
+  await page.locator('[data-memo-actions-menu] [role="menuitem"][aria-haspopup="menu"]').filter({ hasText: "Sort" }).hover();
+  const options = page.locator('[role="menuitem"]:not([aria-haspopup])').filter({ hasText: /\((?:Ascending|Descending)\)$/ });
+  await expect(options).toHaveCount(6);
+  expect(await options.locator("span").evaluateAll((items) => items.every((item) => item.scrollWidth <= item.clientWidth))).toBe(true);
+  await options.nth(5).click();
+  await expect(page.locator("#sort-mode")).toHaveText("title-desc");
+  expect(await page.evaluate(() => window.memoSortFixture.events)).toEqual(["title-desc"]);
+  expectCleanFixture();
+});

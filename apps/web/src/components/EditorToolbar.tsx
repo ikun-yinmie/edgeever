@@ -12,6 +12,7 @@ import {
   Strikethrough,
   Code2,
   List,
+  ListPlus,
   ListTodo,
   ListChecks,
   ListOrdered,
@@ -69,7 +70,7 @@ import {
   EditorHighlightColorMenu,
   EditorTextColorMenu,
 } from "@/components/EditorInlineStyleMenu";
-import { setHeadingWithSelectionBoundary, wrapIndentedParagraphInList } from "@/lib/editor-shortcuts";
+import { setHeadingWithSelectionBoundary, wrapIndentedParagraphInList, addChildTaskItemAtSelection } from "@/lib/editor-shortcuts";
 import { EditorParagraphFormatMenu } from "./EditorParagraphFormatMenu";
 import { EditorHeadingNumberMenu } from "./EditorHeadingNumberMenu";
 import {
@@ -650,12 +651,28 @@ export const EditorToolbar = ({
             <List className="h-4 w-4" />
           </EditorToolbarButton>
           <EditorToolbarButton
+            title={`${t("editorToolbar.orderedList")} · ${t("editorToolbar.listIndentHint")}`}
+            active={isActive("orderedList")}
+            disabled={disabled}
+            onClick={() => run((current) => toggleListAtSelection(current, "orderedList"))}
+          >
+            <ListOrdered className="h-4 w-4" />
+          </EditorToolbarButton>
+          <EditorToolbarButton
             title={`${t("editorToolbar.taskList")} · ${t("editorToolbar.listIndentHint")}`}
             active={isActive("taskList")}
             disabled={!canRun((current) => current.can().chain().focus().toggleTaskList().run())}
             onClick={() => run((current) => toggleListAtSelection(current, "taskList"))}
           >
             <ListTodo className="h-4 w-4" />
+          </EditorToolbarButton>
+          <EditorToolbarButton
+            title={t("editorToolbar.taskAddChild")}
+            active={false}
+            disabled={!canRun((current) => current.can().command(({ state }) => addChildTaskItemAtSelection(state, undefined)))}
+            onClick={() => run((current) => current.chain().focus().command(({ state, dispatch }) => addChildTaskItemAtSelection(state, dispatch)).run())}
+          >
+            <ListPlus className="h-4 w-4" />
           </EditorToolbarButton>
           <EditorToolbarButton
             title={t("editorToolbar.taskRejected")}
@@ -676,14 +693,6 @@ export const EditorToolbar = ({
             onClick={() => run(toggleNumberedTaskList)}
           >
             <ListChecks className="h-4 w-4" />
-          </EditorToolbarButton>
-          <EditorToolbarButton
-            title={`${t("editorToolbar.orderedList")} · ${t("editorToolbar.listIndentHint")}`}
-            active={isActive("orderedList")}
-            disabled={disabled}
-            onClick={() => run((current) => toggleListAtSelection(current, "orderedList"))}
-          >
-            <ListOrdered className="h-4 w-4" />
           </EditorToolbarButton>
           <EditorToolbarButton
             title={t("editorToolbar.quote")}

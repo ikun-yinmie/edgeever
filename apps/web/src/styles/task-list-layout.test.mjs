@@ -26,6 +26,18 @@ describe("task list layout contract", () => {
     expect(source.slice(selectorStart, selectorStart + selector.length + 160)).toMatch(/display:\s*flex/);
   });
 
+  test("keeps a consistent gap above the first nested task row", () => {
+    const source = readSource("./globals.css");
+    const selector = '.ProseMirror ul[data-type="taskList"] ul[data-type="taskList"]';
+    const selectorStart = source.indexOf(selector);
+    const blockStart = source.indexOf("{", selectorStart + selector.length);
+    const blockEnd = source.indexOf("}", blockStart);
+    const declarations = selectorStart >= 0 ? source.slice(blockStart + 1, blockEnd) : "";
+
+    expect(selectorStart).toBeGreaterThanOrEqual(0);
+    expect(declarations).toContain("margin: 0 0 0 calc(-1.15rem - 0.55rem);");
+  });
+
   test.each(NESTED_TASK_LIST_LAYOUT_SOURCES)("hangs nested task toggles to align child checkboxes with parent text in %s", (relativePath, selector, overhang) => {
     const source = readSource(relativePath);
     const selectorStart = source.indexOf(selector);
@@ -34,7 +46,7 @@ describe("task list layout contract", () => {
     const declarations = selectorStart >= 0 ? source.slice(blockStart + 1, blockEnd) : "";
 
     expect(selectorStart).toBeGreaterThanOrEqual(0);
-    expect(declarations).toContain(`margin: ${relativePath === "./globals.css" ? "0.25rem 0 0" : "4px 0 0"} ${overhang};`);
+    expect(declarations).toContain(`margin: 0 0 0 ${overhang};`);
     expect(declarations).toMatch(/padding-left:\s*0\s*;/);
   });
 });

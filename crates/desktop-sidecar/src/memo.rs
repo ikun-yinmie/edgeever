@@ -574,13 +574,22 @@ pub(crate) fn list_memos(database: &Connection, params: &Value) -> Result<Value,
         Some("no-status") => " AND m.status IS NULL",
         _ => "",
     };
-    let order = match params.get("sort").and_then(Value::as_str) {
+    let sort_order = match params.get("sort").and_then(Value::as_str) {
+        Some("updated-asc") => "m.updated_at ASC, m.id DESC",
         Some("created-desc") => "m.created_at DESC, m.id DESC",
+        Some("created-asc") => "m.created_at ASC, m.id DESC",
         Some("title-asc") => {
-            "COALESCE(m.title, m.excerpt) COLLATE NOCASE ASC, m.updated_at DESC, m.id DESC"
+            "LOWER(COALESCE(NULLIF(m.title, ''), '无标题笔记')) ASC, m.updated_at DESC, m.id DESC"
         }
-        _ if trash => "m.deleted_at DESC, m.id DESC",
-        _ => "m.is_pinned DESC, m.updated_at DESC, m.id DESC",
+        Some("title-desc") => {
+            "LOWER(COALESCE(NULLIF(m.title, ''), '无标题笔记')) DESC, m.updated_at DESC, m.id DESC"
+        }
+        _ => "m.updated_at DESC, m.id DESC",
+    };
+    let order = if trash {
+        "m.deleted_at DESC, m.id DESC".to_owned()
+    } else {
+        format!("m.is_pinned DESC, {sort_order}")
     };
     let limit = params
         .get("limit")

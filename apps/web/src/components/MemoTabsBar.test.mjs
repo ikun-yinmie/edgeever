@@ -41,13 +41,24 @@ describe("memo tabs bar", () => {
 
   test("reloads only the note whose tab context menu is open", () => {
     expect(source).toContain("onReload: (memoId: string) => void | Promise<void>;");
-    expect(source).toContain("onSelect={() => void onReload(tab.id)}");
-    expect(source).toContain('t("memoTabs.reload")');
+    expect(source).toContain("useMemoTabReload(onReload)");
+    expect(source).toContain("onSelect={() => void reload(tab.id)}");
+    expect(source).toContain('"memoTabs.reload"');
     for (const translation of translations) {
       expect(translation).toContain("reload:");
       expect(translation).not.toContain("reloadUnsavedConfirm:");
       expect(translation).toContain("reloadFailed:");
+      expect(translation).toContain("reloading:");
+      expect(translation).toContain("reloadSucceeded:");
     }
+  });
+
+  test("uses nonblocking live feedback and exposes pending status on the tab and menu", () => {
+    expect(source).toContain('role="status" aria-live="polite" aria-atomic="true"');
+    expect(source).toContain("disabled={reloading}");
+    expect(source).toContain("aria-busy={reloading}");
+    expect(source).toContain("animate-spin motion-reduce:animate-none");
+    expect(source).not.toContain("window.alert");
   });
 
   test("reveals the note's mirrored Markdown file only when it exists", () => {

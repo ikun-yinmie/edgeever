@@ -16,6 +16,7 @@ const withCodePreviewMemo = async (page: Page, contentMarkdown: string, run: (me
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   try {
+    await page.route("**/api/v1/plugins/github/**", (route) => route.fulfill({ status: 404, body: "Plugin downloads disabled in this test" }));
     await page.goto("/");
     await page.getByRole("button", { name: "全部笔记", exact: true }).click();
     await page.locator(`[data-memo-id="${memo.id}"]`).locator("button").first().click({ timeout: 30_000 });
@@ -298,6 +299,31 @@ test("new code blocks include a following blank paragraph for consecutive insert
     await expect(editor.locator(".edgeever-code-block").last().locator(".edgeever-code-source")).toHaveText("Second code block");
     await expect(editor.getByRole("paragraph").filter({ hasText: "After block" })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath("consecutive-code-blocks.png") });
+  });
+});
+
+test("code block conversion handle stays reachable while crossing the gutter", async ({ page }) => {
+  test.setTimeout(90_000);
+  await withCodePreviewMemo(page, "Before code\n\n```javascript\nconst value = 1;\n```\n\nAfter code", async () => {
+    const editor = page.locator(".ProseMirror").first();
+    const codeBlock = editor.locator(".edgeever-code-block").first();
+    const source = codeBlock.locator(".edgeever-code-source");
+    await source.hover({ position: { x: 24, y: 8 } });
+
+    const handle = page.locator(".edgeever-block-drag-handle");
+    const trigger = page.getByRole("button", { name: "块操作", exact: true });
+    await expect(handle).toBeVisible();
+    await expect(trigger).toBeVisible();
+
+    const target = (await trigger.boundingBox())!;
+    await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 24 });
+    await expect(handle).toBeVisible();
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+    await page.getByRole("menuitem", { name: "转化为", exact: true }).hover();
+    await page.getByRole("menuitem", { name: "正文", exact: true }).click();
+    await expect(codeBlock).toHaveCount(0);
+    await expect(editor.getByRole("paragraph").filter({ hasText: "const value = 1;" })).toBeVisible();
   });
 });
 

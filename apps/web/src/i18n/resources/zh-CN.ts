@@ -4,9 +4,14 @@ const { replyToLabel: _replyToLabel, replyToInvalid: _replyToInvalid, ...sharedF
 
 export const zhCN = {
   ...sharedZhCN,
+  shareExport: {
+    label: "导出笔记", shortLabel: "导出", image: "图片",
+    complete: "已生成下载文件。", pdfReady: "已打开打印预览，请选择另存为 PDF。",
+    error: "导出失败，请重试。",
+  },
   arithmeticHints: {
     label: "计算结果提示",
-    description: "仅本机当前笔记生效。富文本中，独立一行算式以 = 结尾即可提示结果，不改写正文。",
+    description: "仅本机当前笔记生效。富文本行末算式可带文字、货币或表情符号前缀；每行仅一个 =，只提示结果，不改正文。",
     resultLabel: "计算结果",
   },
   accountEmail: {

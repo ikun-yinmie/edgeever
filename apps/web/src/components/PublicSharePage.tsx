@@ -1,4 +1,5 @@
 import "katex/dist/katex.min.css";
+import "@/styles/public-share.css";
 import { Node, mergeAttributes } from "@tiptap/core";
 import Image from "@tiptap/extension-image";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
@@ -30,6 +31,7 @@ import { EditorOutline } from "@/components/EditorOutline";
 import { ScrollToEdgeButtons } from "@/components/ScrollToEdgeButtons";
 import { ImageViewer } from "@/components/ImageViewer";
 import { MobileOutlineSheet } from "@/components/MobileOutlineSheet";
+import { PublicShareExportMenu } from "@/components/PublicShareExportMenu";
 import {
   getImagePreviewGroup,
   getImagePreviewGroupFromDom,
@@ -425,9 +427,12 @@ export const PublicSharePage = () => {
                   })}
                 </span>
               </div>
-              <h1 className="text-3xl font-bold tracking-tight text-slate-950 sm:text-4xl">
-                {share.title?.trim() || t("common.untitledMemo")}
-              </h1>
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-2">
+                <h1 className="min-w-0 break-words text-3xl font-bold tracking-tight text-slate-950 sm:text-4xl">
+                  {share.title?.trim() || t("common.untitledMemo")}
+                </h1>
+                <PublicShareExportMenu key={token} share={share} token={token} editor={shareEditor} />
+              </div>
               {share.tags.length > 0 ? (
                 <div className="mt-4 flex flex-wrap gap-2">
                   {share.tags.map((tag) => <span key={tag} className="rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-600">#{tag}</span>)}

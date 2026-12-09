@@ -1,0 +1,24 @@
+/* The editor's mobile table policy gives every 5+ column table a 24cqi
+ * minimum per column. On a desktop share this needlessly puts the final
+ * column outside the reading viewport. Let ordinary tables use the available
+ * width there; an explicitly sized table keeps its inline width and the
+ * existing .tableWrapper remains its horizontal scroller. */
+@media (min-width: 768px) {
+  .edgeever-public-share .ProseMirror table,
+  .edgeever-public-share .ProseMirror table:has(> colgroup > col:first-child:nth-last-child(n+5)) {
+    width: 100%;
+    table-layout: auto;
+  }
+
+  .edgeever-public-share .ProseMirror table col {
+    width: auto !important;
+    min-width: 0 !important;
+  }
+
+  .edgeever-public-share .ProseMirror th,
+  .edgeever-public-share .ProseMirror td {
+    width: auto;
+    min-width: 0;
+    max-width: none;
+  }
+}

@@ -1,4 +1,4 @@
-import { collectMemoLinkIds, isPdfAttachment, MemoShareUpdateSchema, PublicShareUnlockSchema, resolveMemoContentDoc, resolvePlayableMediaMimeType, type MemoShare, type MemoStatus, type PublicMemoShare, type PublicLinkedMemoShare, type TiptapDoc } from "@edgeever/shared";
+import { collectMemoLinkIds, docToMarkdown, isPdfAttachment, markdownToDoc, MemoShareUpdateSchema, parseDiagramDocument, PublicShareUnlockSchema, resolveMemoContentDoc, resolvePlayableMediaMimeType, serializeDiagramDocument, type MemoShare, type MemoStatus, type PublicMemoShare, type PublicLinkedMemoShare, type TiptapDoc } from "@edgeever/shared";
 import { zValidator } from "@hono/zod-validator";
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -179,6 +179,22 @@ const collectVisibleMemoLinkIds = (
   return collectMemoLinkIds(visible);
 };
 
+const containsDiagramMarkerInCodeBlock = (markdown: string) => {
+  const hasMarkerText = (node: unknown): boolean => {
+    if (!node || typeof node !== "object") return false;
+    const current = node as { text?: unknown; content?: unknown };
+    return (typeof current.text === "string" && /<!--\s*edgeever-diagram-v1:/.test(current.text)) ||
+      (Array.isArray(current.content) && current.content.some(hasMarkerText));
+  };
+  const visit = (node: unknown): boolean => {
+    if (!node || typeof node !== "object") return false;
+    const current = node as { type?: unknown; content?: unknown };
+    if (current.type === "codeBlock" && hasMarkerText(current)) return true;
+    return Array.isArray(current.content) && current.content.some(visit);
+  };
+  return visit(markdownToDoc(markdown));
+};
+
 // Owner-customizable message returned when a public share is missing or revoked.
 const shareMissing = async (c: AppContext, fallback: string) => {
   const custom = await getShareMissingMessage(c.env.storage.db);
@@ -215,10 +231,18 @@ export const registerPublicShareRoutes = (app: Hono<AppEnv>) => {
     // see; HTML/Markdown blocks are rewritten before anything is serialized.
     const displayPolicy = parseShareDisplayPolicy(row.display_policy_json);
     const rawContentJson = JSON.parse(row.content_json) as TiptapDoc;
-    const contentJson = isDefaultShareDisplayPolicy(displayPolicy)
+    const unfiltered = isDefaultShareDisplayPolicy(displayPolicy);
+    // Resolve legacy Markdown recovery before filtering. Never pair filtered
+    // JSON with the original mirror: readers can recover hidden blocks from it.
+    const contentJson = unfiltered
       ? rawContentJson
-      : (applyShareDisplayPolicyToDoc(rawContentJson, displayPolicy) as TiptapDoc);
-    const referencedMemoIds = collectMemoLinkIds(resolveMemoContentDoc(contentJson, row.content_markdown));
+      : (applyShareDisplayPolicyToDoc(resolveMemoContentDoc(rawContentJson, row.content_markdown), displayPolicy) as TiptapDoc);
+    const parsedDiagram = unfiltered ? null : parseDiagramDocument(row.content_markdown);
+    const diagram = parsedDiagram && !containsDiagramMarkerInCodeBlock(row.content_markdown) ? parsedDiagram : null;
+    const contentMarkdown = unfiltered
+      ? row.content_markdown
+      : diagram ? serializeDiagramDocument(diagram) : docToMarkdown(contentJson);
+    const referencedMemoIds = collectMemoLinkIds(resolveMemoContentDoc(contentJson, contentMarkdown));
     const memoShareTokens: Record<string, string> = {};
     for (let offset = 0; offset < referencedMemoIds.length; offset += 80) {
       const batch = referencedMemoIds.slice(offset, offset + 80);
@@ -239,7 +263,7 @@ export const registerPublicShareRoutes = (app: Hono<AppEnv>) => {
       theme: row.theme ?? null,
       status: row.status ?? null,
       contentJson,
-      contentMarkdown: row.content_markdown,
+      contentMarkdown,
       tags: parseJsonArray(row.tags_json),
       updatedAt: row.updated_at,
       sharedByName: row.shared_by_name,

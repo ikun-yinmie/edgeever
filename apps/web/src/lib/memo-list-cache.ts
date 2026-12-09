@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { DEFAULT_MEMO_TITLE, type MemoSummary, type Notebook } from "@edgeever/shared";
+import { type MemoSummary, type Notebook } from "@edgeever/shared";
+import { compareMemoSortText, sortMemos, type MemoSortMode } from "./app-helpers";
 
 type ListNotebooksQueryData = { notebooks: Notebook[] };
 
@@ -66,28 +67,12 @@ const hasSearchConstraint = (queryKey: readonly unknown[]) =>
   typeof queryKey[3] === "string" && queryKey[3].trim().length > 0;
 
 const sortMemoSummariesForList = (memos: MemoSummary[], queryKey: readonly unknown[]) => {
-  const sortMode = queryKey[5];
-  const sorted = [...memos];
-
-  if (sortMode === "title-asc") {
-    return sorted.sort((left, right) => {
-      const leftTitle = left.title?.trim() || left.excerpt || DEFAULT_MEMO_TITLE;
-      const rightTitle = right.title?.trim() || right.excerpt || DEFAULT_MEMO_TITLE;
-      return leftTitle.localeCompare(rightTitle, "zh-CN") || left.id.localeCompare(right.id);
-    });
+  if (queryKey[1] === "trash") {
+    return [...memos].sort((left, right) =>
+      compareMemoSortText(right.deletedAt ?? "", left.deletedAt ?? "") || compareMemoSortText(right.id, left.id),
+    );
   }
-
-  if (sortMode === "created-desc") {
-    return sorted.sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt) || right.id.localeCompare(left.id));
-  }
-
-  return sorted.sort((left, right) => {
-    if (left.isPinned !== right.isPinned) {
-      return left.isPinned ? -1 : 1;
-    }
-
-    return Date.parse(right.updatedAt) - Date.parse(left.updatedAt) || right.id.localeCompare(left.id);
-  });
+  return sortMemos(memos, queryKey[5] as MemoSortMode);
 };
 
 const deduplicateMemoSummaries = (memos: MemoSummary[]) => {
@@ -100,13 +85,18 @@ const deduplicateMemoSummaries = (memos: MemoSummary[]) => {
   return Array.from(uniqueMemos.values());
 };
 
-const reflowMemoListPages = (current: MemoListQueryData, memos: MemoSummary[], totalCount: number) => {
+const reflowMemoListPages = (
+  current: MemoListQueryData,
+  memos: MemoSummary[],
+  totalCount: number,
+  firstPageSize?: number,
+) => {
   let offset = 0;
 
   return {
     ...current,
-    pages: current.pages.map((page) => {
-      const pageSize = page.memos.length;
+    pages: current.pages.map((page, index) => {
+      const pageSize = index === 0 && firstPageSize !== undefined ? firstPageSize : page.memos.length;
       const nextPageMemos = memos.slice(offset, offset + pageSize);
       offset += pageSize;
 
@@ -196,15 +186,13 @@ export const updateMemoSummaryInLists = (queryClient: QueryClient, summary: Memo
       continue;
     }
 
-    const [firstPage, ...restPages] = current.pages;
-    const nextFirstPage = firstPage
-      ? {
-          ...firstPage,
-          memos: sortMemoSummariesForList(deduplicateMemoSummaries([summary, ...firstPage.memos]), queryKey),
-          totalCount: firstPage.totalCount + 1,
-        }
-      : { memos: [summary], totalCount: 1, nextCursor: null };
-
-    queryClient.setQueryData(queryKey, { ...current, pages: [nextFirstPage, ...restPages] });
+    const firstPage = current.pages[0];
+    const nextMemos = sortMemoSummariesForList(deduplicateMemoSummaries([summary, ...flatMemos]), queryKey);
+    const totalCount = currentTotalCount + 1;
+    if (firstPage) {
+      queryClient.setQueryData(queryKey, reflowMemoListPages(current, nextMemos, totalCount, firstPage.memos.length + 1));
+    } else {
+      queryClient.setQueryData(queryKey, { ...current, pages: [{ memos: nextMemos, totalCount, nextCursor: null }] });
+    }
   }
 };

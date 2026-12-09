@@ -231,6 +231,7 @@ export const wrapIndentedParagraphInList = (
 };
 
 export {
+  addChildTaskItemAtSelection,
   handleConsecutiveListEnter,
   insertListItemChildParagraph,
   sinkListItemPreservingAttrs,

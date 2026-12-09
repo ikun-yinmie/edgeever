@@ -13,6 +13,7 @@ export type FixtureSnapshot = {
   json: FixtureDocument;
   text: string;
   selection: { from: number; to: number; empty: boolean };
+  storedMarks: JSONContent["marks"] | null;
 };
 export type FixtureOptions = {
   content?: FixtureDocument | string;
@@ -78,6 +79,7 @@ const snapshot = (): FixtureSnapshot => ({
   json: editor.getJSON() as FixtureDocument,
   text: editor.getText({ blockSeparator: "\n" }),
   selection: { from: editor.state.selection.from, to: editor.state.selection.to, empty: editor.state.selection.empty },
+  storedMarks: editor.state.storedMarks?.map((mark) => mark.toJSON()) ?? null,
 });
 
 const mount = async (options: FixtureOptions = {}): Promise<FixtureSnapshot> => {

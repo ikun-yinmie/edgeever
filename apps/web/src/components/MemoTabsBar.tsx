@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { useMemoTabReload } from "./memo-tab-reload";
 import {
   canRevealMemoMarkdown,
   isMemoMarkdownAvailable,
@@ -65,6 +66,7 @@ export const MemoTabsBar = ({
   onReorder: (sourceMemoId: string, targetMemoId: string) => void;
 }) => {
   const { t } = useTranslation();
+  const { reloadStates, reload } = useMemoTabReload(onReload);
   const barRef = useRef<HTMLDivElement | null>(null);
   const measureRef = useRef<HTMLDivElement | null>(null);
   const [barWidth, setBarWidth] = useState(0);
@@ -221,6 +223,7 @@ export const MemoTabsBar = ({
   };
 
   return (
+    <>
     <div
       ref={barRef}
       className="relative flex h-10 shrink-0 items-center gap-1 overflow-hidden border-b border-slate-200/80 bg-slate-100/50 px-2 select-none dark:border-slate-800 dark:bg-slate-900/40"
@@ -246,6 +249,8 @@ export const MemoTabsBar = ({
 
       {visibleTabs.map((tab) => {
         const active = tab.id === activeMemoId;
+        const reloading = reloadStates[tab.id] === "pending";
+        const TabIcon = reloading ? RefreshCw : FileText;
         return (
           <ContextMenu
             key={tab.id}
@@ -285,6 +290,7 @@ export const MemoTabsBar = ({
                       type="button"
                       role="tab"
                       aria-selected={active}
+                      aria-busy={reloading}
                       data-memo-tab-id={tab.id}
                       onClick={() => onSelect(tab.id)}
                       onAuxClick={(event) => {
@@ -294,9 +300,11 @@ export const MemoTabsBar = ({
                         }
                       }}
                     >
-                      <FileText
+                      <TabIcon
+                        aria-hidden="true"
                         className={cn(
                           "h-3.5 w-3.5 shrink-0 transition-colors duration-150",
+                          reloading && "animate-spin motion-reduce:animate-none",
                           active
                             ? "text-emerald-600 dark:text-emerald-400"
                             : "text-slate-400 group-hover:text-slate-500 dark:text-slate-500 dark:group-hover:text-slate-400"
@@ -328,10 +336,12 @@ export const MemoTabsBar = ({
             <ContextMenuContent className="w-56">
               <ContextMenuItem
                 className="flex h-9 cursor-pointer items-center gap-2 px-3 text-sm text-slate-700 dark:text-slate-200"
-                onSelect={() => void onReload(tab.id)}
+                disabled={reloading}
+                aria-busy={reloading}
+                onSelect={() => void reload(tab.id)}
               >
-                <RefreshCw className="h-4 w-4" />
-                {t("memoTabs.reload")}
+                <RefreshCw aria-hidden="true" className={cn("h-4 w-4", reloading && "animate-spin motion-reduce:animate-none")} />
+                {t(reloading ? "memoTabs.reloading" : "memoTabs.reload")}
               </ContextMenuItem>
               <ContextMenuSeparator className="my-1 h-px bg-slate-100 dark:bg-slate-800" />
               <ContextMenuItem
@@ -422,6 +432,8 @@ export const MemoTabsBar = ({
             <div className="max-h-72 overflow-y-auto p-1.5 space-y-0.5">
               {overflowTabs.map((tab) => {
                 const isTabActive = tab.id === activeMemoId;
+                const reloading = reloadStates[tab.id] === "pending";
+                const TabIcon = reloading ? RefreshCw : FileText;
                 return (
                   <div key={tab.id} className="group relative">
                     <DropdownMenuItem
@@ -430,6 +442,7 @@ export const MemoTabsBar = ({
                         isTabActive && "bg-slate-100 dark:bg-slate-800 font-medium"
                       )}
                       data-overflow-memo-tab-id={tab.id}
+                      aria-busy={reloading}
                       onSelect={() => onSelect(tab.id)}
                     >
                       <Check
@@ -438,9 +451,11 @@ export const MemoTabsBar = ({
                           isTabActive ? "opacity-100" : "opacity-0",
                         )}
                       />
-                      <FileText
+                      <TabIcon
+                        aria-hidden="true"
                         className={cn(
                           "h-3.5 w-3.5 shrink-0",
+                          reloading && "animate-spin motion-reduce:animate-none",
                           isTabActive
                             ? "text-emerald-600 dark:text-emerald-400"
                             : "text-slate-400 group-hover:text-slate-600 dark:text-slate-500"
@@ -473,5 +488,18 @@ export const MemoTabsBar = ({
         </DropdownMenu>
       )}
     </div>
+    <div role="status" aria-live="polite" aria-atomic="true" className="pointer-events-none fixed right-4 top-14 z-50 flex max-w-sm flex-col gap-2">
+      {Object.entries(reloadStates).filter(([, state]) => state !== "pending").map(([memoId, state]) => (
+        <p key={memoId} className={cn(
+          "rounded-lg border border-slate-200 bg-card px-3 py-2 text-sm text-slate-800 shadow-md dark:border-slate-700 dark:text-slate-100",
+          state === "error" && "border-rose-200 text-rose-700 dark:border-rose-800 dark:text-rose-300",
+        )}>
+          {t(state === "success" ? "memoTabs.reloadSucceeded" : "memoTabs.reloadFailed", {
+            title: tabs.find((tab) => tab.id === memoId)?.title ?? t("common.untitledMemo"),
+          })}
+        </p>
+      ))}
+    </div>
+    </>
   );
 };

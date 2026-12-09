@@ -47,10 +47,14 @@ export const parseShareDisplayPolicy = (raw: string | null | undefined): ShareDi
   }
 };
 
-const SOURCE_LANGUAGES = new Set(["html", "markdown", "md", "mdx", "htm", "xhtml", "xml", "svg"]);
+const HTML_SOURCE_LANGUAGES = new Set(["html", "htm", "xhtml", "xml", "svg"]);
+const MARKDOWN_SOURCE_LANGUAGES = new Set(["markdown", "md", "mdx", "mdown", "mkdn"]);
+const normalizeSourceLanguage = (language: string | null | undefined) => (language ?? "").trim().toLowerCase();
 
-export const isDisplaySourceLanguage = (language: string | null | undefined) =>
-  Boolean(language) && SOURCE_LANGUAGES.has((language ?? "").trim().toLowerCase());
+export const isDisplaySourceLanguage = (language: string | null | undefined) => {
+  const normalized = normalizeSourceLanguage(language);
+  return HTML_SOURCE_LANGUAGES.has(normalized) || MARKDOWN_SOURCE_LANGUAGES.has(normalized);
+};
 
 type DisplayNode = {
   type: string;
@@ -97,10 +101,8 @@ export const applyShareDisplayPolicyToDoc = (
   const walk = (node: DisplayNode): DisplayNode => {
     const children = Array.isArray(node.content) ? node.content : null;
     if (isDisplayBlock(node)) {
-      const language = String(node.attrs?.language ?? "").toLowerCase();
-      const mode = language === "html" || language === "htm" || language === "xhtml" || language === "xml" || language === "svg"
-        ? policy.html
-        : policy.markdown;
+      const language = normalizeSourceLanguage(String(node.attrs?.language ?? ""));
+      const mode = HTML_SOURCE_LANGUAGES.has(language) ? policy.html : policy.markdown;
       const next = applyDisplayMode(node, mode, language);
       if (next !== node) return next;
     }

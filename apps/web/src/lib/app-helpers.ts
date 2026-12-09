@@ -182,11 +182,20 @@ export const EDITOR_LOCAL_SAVE_DELAY_MS = 1_200;
 export const MEMO_DRAG_MIME = "application/x-edgeever-memos";
 export const NOTEBOOK_DRAG_MIME = "application/x-edgeever-notebook";
 
-export const getMemoSortOptions = (t: TFunction): Array<{ value: MemoSortMode; label: string }> => [
-  { value: "updated-desc", label: t("options.memoSort.updatedDesc") },
-  { value: "created-desc", label: t("options.memoSort.createdDesc") },
-  { value: "title-asc", label: t("options.memoSort.titleAsc") },
-];
+export const getMemoSortOptions = (t: TFunction): Array<{ value: MemoSortMode; label: string }> => {
+  const label = (key: string, direction: "ascending" | "descending") => t("options.memoSort.directionLabel", {
+    label: t(`options.memoSort.${key}`),
+    direction: t(`options.memoSort.${direction}`),
+  });
+  return [
+    { value: "updated-desc", label: label("updatedDesc", "descending") },
+    { value: "updated-asc", label: label("updatedAsc", "ascending") },
+    { value: "created-desc", label: label("createdDesc", "descending") },
+    { value: "created-asc", label: label("createdAsc", "ascending") },
+    { value: "title-asc", label: label("titleAsc", "ascending") },
+    { value: "title-desc", label: label("titleDesc", "descending") },
+  ];
+};
 
 const NOTEBOOK_SORT_VALUES: NotebookSortMode[] = ["custom", "name-asc", "memo-count-desc", "updated-desc"];
 
@@ -823,30 +832,43 @@ export const getNotebookSortComparator = (sortMode: NotebookSortMode): NotebookN
   return compareNotebookNameAsc;
 };
 
+// Match SQLite BINARY ordering, including supplementary Unicode characters.
+// localeCompare (and UTF-16 relational comparison) can disagree with the API.
+export const compareMemoSortText = (left: string, right: string): number => {
+  let leftIndex = 0;
+  let rightIndex = 0;
+  while (leftIndex < left.length && rightIndex < right.length) {
+    const leftPoint = left.codePointAt(leftIndex)!;
+    const rightPoint = right.codePointAt(rightIndex)!;
+    if (leftPoint !== rightPoint) return leftPoint - rightPoint;
+    leftIndex += leftPoint > 0xffff ? 2 : 1;
+    rightIndex += rightPoint > 0xffff ? 2 : 1;
+  }
+  return left.length - right.length;
+};
+
+// SQL LOWER folds ASCII only. Preserve whitespace and never sort by excerpt.
+const getMemoSortTitle = (memo: MemoSummary) =>
+  (memo.title || DEFAULT_MEMO_TITLE).replace(/[A-Z]/g, (character) => character.toLowerCase());
+
 export const sortMemos = (memos: MemoSummary[], sortMode: MemoSortMode, prioritizePinned = true) =>
   [...memos].sort((first, second) => {
     if (prioritizePinned && first.isPinned !== second.isPinned) {
       return first.isPinned ? -1 : 1;
     }
 
-    if (sortMode === "title-asc") {
-      const titleCompare = getMemoTitle(first.title).localeCompare(getMemoTitle(second.title), "zh-CN", {
-        numeric: true,
-        sensitivity: "base",
-      });
-
-      if (titleCompare !== 0) {
-        return titleCompare;
-      }
-
-      return compareDateDesc(first.updatedAt, second.updatedAt);
+    const idTie = () => compareMemoSortText(second.id, first.id);
+    if (sortMode === "title-asc" || sortMode === "title-desc") {
+      const titleOrder = compareMemoSortText(getMemoSortTitle(first), getMemoSortTitle(second));
+      return titleOrder * (sortMode === "title-desc" ? -1 : 1)
+        || compareMemoSortText(second.updatedAt, first.updatedAt) || idTie();
     }
-
-    if (sortMode === "created-desc") {
-      return compareDateDesc(first.createdAt, second.createdAt);
+    if (sortMode === "created-desc" || sortMode === "created-asc") {
+      const createdOrder = compareMemoSortText(first.createdAt, second.createdAt);
+      return createdOrder * (sortMode === "created-asc" ? 1 : -1) || idTie();
     }
-
-    return compareDateDesc(first.updatedAt, second.updatedAt);
+    const updatedOrder = compareMemoSortText(first.updatedAt, second.updatedAt);
+    return updatedOrder * (sortMode === "updated-asc" ? 1 : -1) || idTie();
   });
 
 export const filterMemos = (memos: MemoSummary[], filterMode: MemoFilterMode) => {

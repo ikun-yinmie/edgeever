@@ -53,6 +53,19 @@ describe("share display policy", () => {
     expect(filtered.content[3].content[0].text).toBe("const keep = true;");
   });
 
+  test("applies hidden modes to normalized preview language aliases", () => {
+    const sentinel = "ALIAS-HIDDEN-SENTINEL";
+    const cases = [
+      [" HTML ", { html: "hidden", markdown: "rendered" }],
+      ["mdown", { html: "rendered", markdown: "hidden" }],
+      ["MkDn", { html: "rendered", markdown: "hidden" }],
+    ];
+    for (const [language, policy] of cases) {
+      const filtered = applyShareDisplayPolicyToDoc(doc([codeBlock(language, sentinel)]), policy);
+      expect(JSON.stringify(filtered), `${language} should be filtered by its preview policy`).not.toContain(sentinel);
+    }
+  });
+
   test("source keeps the block but as plain text so viewers cannot translate it", () => {
     const source = doc([codeBlock("html", "<h1>Hello</h1>")]);
     const filtered = applyShareDisplayPolicyToDoc(source, { html: "source", markdown: "rendered" });

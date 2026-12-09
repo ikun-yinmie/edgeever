@@ -6,7 +6,7 @@ globalThis.IDBKeyRange = IDBKeyRange;
 
 const { localDb } = await import("./local-db.ts");
 const { api } = await import("./api.ts");
-const { createWebRepository } = await import("./repository.ts");
+const { createWebRepository, resolveMemoListPageParams } = await import("./repository.ts");
 const { createLocalMemo, replaceLocalMemoId } = await import("./local-mirror.ts");
 const {
   getMemoCreateQueueId,
@@ -705,6 +705,36 @@ describe("web repository sync pause", () => {
       setSyncPause("all", false, scope);
       restoreWindow();
       if (globalThis.navigator) Object.defineProperty(globalThis.navigator, "onLine", { configurable: true, value: previousOnline });
+    }
+  });
+});
+
+describe("web repository remote page cursors", () => {
+  test("forwards an opaque keyset cursor when the local mirror is cold", async () => {
+    const restoreWindow = installTestWindow();
+    const scope = "https://demo.edgeever.org|user-cold-pages";
+    const original = api.listMemos;
+    const cursors = [];
+    api.listMemos = async (params) => {
+      cursors.push(params.cursor ?? null);
+      return params.cursor
+        ? { memos: [], totalCount: 2, nextCursor: null }
+        : { memos: [], totalCount: 2, nextCursor: "opaque-page-2" };
+    };
+
+    try {
+      expect(resolveMemoListPageParams(null)).toEqual({ offset: 0, cursor: null });
+      expect(resolveMemoListPageParams("50")).toEqual({ offset: 50, cursor: null });
+      expect(resolveMemoListPageParams("opaque-page-2")).toEqual({ offset: 0, cursor: "opaque-page-2" });
+
+      const repository = createWebRepository(scope);
+      const first = await repository.listMemos({ ...resolveMemoListPageParams(null), limit: 1 });
+      const second = await repository.listMemos({ ...resolveMemoListPageParams(first.nextCursor), limit: 1 });
+      expect(second.nextCursor).toBeNull();
+      expect(cursors).toEqual([null, "opaque-page-2"]);
+    } finally {
+      api.listMemos = original;
+      restoreWindow();
     }
   });
 });

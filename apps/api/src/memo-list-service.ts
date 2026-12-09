@@ -29,7 +29,12 @@ export type MemoSummaryRow = {
   revision: number;
 };
 
-type MemoListSortMode = "updated-desc" | "created-desc" | "title-asc";
+type MemoListRow = MemoSummaryRow & { sort_title: string };
+
+type MemoListSortMode =
+  | "updated-desc" | "updated-asc"
+  | "created-desc" | "created-asc"
+  | "title-asc" | "title-desc";
 type MemoListFilterMode = "all" | "tagged" | "untagged" | "pinned" | MemoStatus | "no-status";
 
 type MemoListCursor = {
@@ -85,13 +90,11 @@ export const mapMemoSummary = (row: MemoSummaryRow): MemoSummary => ({
   deletedAt: row.deleted_at,
 });
 
-const normalizeMemoTitle = (value: string | null | undefined) => {
-  const title = value?.trim();
-  return title || DEFAULT_MEMO_TITLE;
-};
-
 const normalizeMemoListSort = (value: string | undefined): MemoListSortMode =>
-  value === "created-desc" || value === "title-asc" ? value : "updated-desc";
+  value === "updated-asc" || value === "created-desc" || value === "created-asc" ||
+  value === "title-asc" || value === "title-desc"
+    ? value
+    : "updated-desc";
 
 const normalizeMemoListFilter = (value: string | undefined): MemoListFilterMode =>
   value === "tagged" || value === "untagged" || value === "pinned" ||
@@ -105,7 +108,7 @@ const clampNumber = (value: number, min: number, max: number) => {
 };
 
 const encodeMemoListCursor = (
-  memo: MemoSummaryRow,
+  memo: MemoListRow,
   sort: MemoListSortMode,
   includeTrash: boolean,
 ) => {
@@ -113,9 +116,9 @@ const encodeMemoListCursor = (
   if (includeTrash) cursor.deletedAt = memo.deleted_at;
   else cursor.pinned = memo.is_pinned;
 
-  if (sort === "created-desc") cursor.createdAt = memo.created_at;
-  else if (sort === "title-asc") {
-    cursor.title = normalizeMemoTitle(memo.title).toLocaleLowerCase();
+  if (sort === "created-desc" || sort === "created-asc") cursor.createdAt = memo.created_at;
+  else if (sort === "title-asc" || sort === "title-desc") {
+    cursor.title = memo.sort_title;
     cursor.updatedAt = memo.updated_at;
   } else cursor.updatedAt = memo.updated_at;
 
@@ -164,6 +167,8 @@ export const listMemos = async (
   const tag = input.tag?.trim();
   const includeTrash = input.includeTrash === true;
   const sort = normalizeMemoListSort(input.sort);
+  const sortDirection = sort.endsWith("-asc") ? "ASC" : "DESC";
+  const cursorComparison = sortDirection === "ASC" ? ">" : "<";
   const filter = normalizeMemoListFilter(input.filter);
   const limit = clampNumber(input.limit ?? DEFAULT_MEMO_LIST_LIMIT, 1, MAX_MEMO_LIST_LIMIT);
   const cursor = decodeMemoListCursor(input.cursor, sort);
@@ -216,11 +221,13 @@ export const listMemos = async (
 
   const getOrderBy = () => {
     if (includeTrash) return "m.deleted_at DESC, m.id DESC";
-    if (sort === "created-desc") return "m.is_pinned DESC, m.created_at DESC, m.id DESC";
-    if (sort === "title-asc") {
-      return `m.is_pinned DESC, ${titleSortExpression} ASC, m.updated_at DESC, m.id DESC`;
+    if (sort === "created-desc" || sort === "created-asc") {
+      return `m.is_pinned DESC, m.created_at ${sortDirection}, m.id DESC`;
     }
-    return "m.is_pinned DESC, m.updated_at DESC, m.id DESC";
+    if (sort === "title-asc" || sort === "title-desc") {
+      return `m.is_pinned DESC, ${titleSortExpression} ${sortDirection}, m.updated_at DESC, m.id DESC`;
+    }
+    return `m.is_pinned DESC, m.updated_at ${sortDirection}, m.id DESC`;
   };
 
   const cursorConditions = [...baseConditions];
@@ -229,22 +236,22 @@ export const listMemos = async (
     if (includeTrash) {
       cursorConditions.push("(m.deleted_at < ? OR (m.deleted_at = ? AND m.id < ?))");
       cursorBinds.push(cursor.deletedAt ?? "", cursor.deletedAt ?? "", cursor.id);
-    } else if (sort === "created-desc") {
-      cursorConditions.push("(m.is_pinned < ? OR (m.is_pinned = ? AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))))");
+    } else if (sort === "created-desc" || sort === "created-asc") {
+      cursorConditions.push(`(m.is_pinned < ? OR (m.is_pinned = ? AND (m.created_at ${cursorComparison} ? OR (m.created_at = ? AND m.id < ?))))`);
       cursorBinds.push(cursor.pinned ?? 0, cursor.pinned ?? 0, cursor.createdAt ?? "", cursor.createdAt ?? "", cursor.id);
-    } else if (sort === "title-asc") {
+    } else if (sort === "title-asc" || sort === "title-desc") {
       cursorConditions.push(
-        `(m.is_pinned < ? OR (m.is_pinned = ? AND (${titleSortExpression} > ? OR (${titleSortExpression} = ? AND (m.updated_at < ? OR (m.updated_at = ? AND m.id < ?))))))`,
+        `(m.is_pinned < ? OR (m.is_pinned = ? AND (${titleSortExpression} ${cursorComparison} ? OR (${titleSortExpression} = ? AND (m.updated_at < ? OR (m.updated_at = ? AND m.id < ?))))))`,
       );
       cursorBinds.push(cursor.pinned ?? 0, cursor.pinned ?? 0, cursor.title ?? "", cursor.title ?? "", cursor.updatedAt ?? "", cursor.updatedAt ?? "", cursor.id);
     } else {
-      cursorConditions.push("(m.is_pinned < ? OR (m.is_pinned = ? AND (m.updated_at < ? OR (m.updated_at = ? AND m.id < ?))))");
+      cursorConditions.push(`(m.is_pinned < ? OR (m.is_pinned = ? AND (m.updated_at ${cursorComparison} ? OR (m.updated_at = ? AND m.id < ?))))`);
       cursorBinds.push(cursor.pinned ?? 0, cursor.pinned ?? 0, cursor.updatedAt ?? "", cursor.updatedAt ?? "", cursor.id);
     }
   }
 
   const pageLimit = limit + 1;
-  const finish = (rows: MemoSummaryRow[], totalCount: number | undefined): ListMemosResult => {
+  const finish = (rows: MemoListRow[], totalCount: number | undefined): ListMemosResult => {
     const page = rows.slice(0, limit);
     return {
       memos: page.map(mapMemoSummary),
@@ -283,14 +290,14 @@ export const listMemos = async (
            )
            SELECT m.id, m.notebook_id, m.title, m.excerpt, m.tags_json, m.is_pinned, m.theme, m.status,
                   m.is_archived, m.is_deleted, m.created_at, m.updated_at, m.deleted_at, mc.revision,
-                  mc.content_text, mc.content_markdown
+                  mc.content_text, mc.content_markdown, ${titleSortExpression} AS sort_title
            FROM search_matches s
            INNER JOIN memos m ON m.id = s.memo_id
            INNER JOIN memo_contents mc ON mc.memo_id = m.id
            WHERE ${cursorConditions.join(" AND ")}
            ORDER BY ${getOrderBy()}
            LIMIT ?`,
-        ).bind(...searchPrefix, ...cursorBinds, pageLimit).all<MemoSummaryRow>(),
+        ).bind(...searchPrefix, ...cursorBinds, pageLimit).all<MemoListRow>(),
         database.prepare(
           `WITH raw_matches(memo_id) AS (
              SELECT memo_id
@@ -329,13 +336,13 @@ export const listMemos = async (
       database.prepare(
         `SELECT m.id, m.notebook_id, m.title, m.excerpt, m.tags_json, m.is_pinned, m.theme, m.status,
                 m.is_archived, m.is_deleted, m.created_at, m.updated_at, m.deleted_at, mc.revision,
-                mc.content_text, mc.content_markdown
+                mc.content_text, mc.content_markdown, ${titleSortExpression} AS sort_title
          FROM memos m
          INNER JOIN memo_contents mc ON mc.memo_id = m.id
          WHERE ${searchCursorConditions.join(" AND ")}
          ORDER BY ${getOrderBy()}
          LIMIT ?`,
-      ).bind(...searchCursorBinds, pageLimit).all<MemoSummaryRow>(),
+      ).bind(...searchCursorBinds, pageLimit).all<MemoListRow>(),
       database.prepare(
         `SELECT COUNT(*) AS count
          FROM memos m
@@ -350,13 +357,13 @@ export const listMemos = async (
     database.prepare(
       `SELECT m.id, m.notebook_id, m.title, m.excerpt, m.tags_json, m.is_pinned, m.theme, m.status,
               m.is_archived, m.is_deleted, m.created_at, m.updated_at, m.deleted_at, mc.revision,
-              mc.content_text, mc.content_markdown
+              mc.content_text, mc.content_markdown, ${titleSortExpression} AS sort_title
        FROM memos m
        INNER JOIN memo_contents mc ON mc.memo_id = m.id
        WHERE ${cursorConditions.join(" AND ")}
        ORDER BY ${getOrderBy()}
        LIMIT ?`,
-    ).bind(...cursorBinds, pageLimit).all<MemoSummaryRow>(),
+    ).bind(...cursorBinds, pageLimit).all<MemoListRow>(),
     database.prepare(
       `SELECT COUNT(*) AS count
        FROM memos m

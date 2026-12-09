@@ -1,20 +1,26 @@
 {
-  "version": "1.118.0",
+  "version": "1.119.0",
   "changes": {
     "en-US": [
-      "Reload the saved copy of a note from its tab context menu; active edits are saved first without refreshing the workspace.",
-      "Keep the desktop phone preview within the available height and remove the empty scroll tail when returning to the editor.",
-      "Enlarge the code-block title field while focused without shifting adjacent controls."
+      "Export publicly shared notes as PDF, HTML, Markdown or an image from a responsive sharing page.",
+      "Sort notes by created or updated time in either direction, with consistent ordering across online and local lists.",
+      "Choose current-line, selection or whole-note paragraph alignment and label alignment, and add child tasks directly from the toolbar.",
+      "Improve note-tab reload feedback, inline arithmetic hints and nested-task layout.",
+      "Prevent hidden source blocks from leaking through legacy public-share recovery and export paths."
     ],
     "zh-CN": [
-      "支持从笔记标签右键菜单重新读取已保存的笔记，先保存当前编辑，无需刷新整个工作区。",
-      "桌面手机预览适配可用高度，修复返回编辑器后底部多余的空白滚动区域。",
-      "代码块标题输入框聚焦时放大，旁边的语言和操作按钮位置保持不变。"
+      "公开分享页适配不同屏幕，支持将分享笔记导出为 PDF、HTML、Markdown 或图片。",
+      "笔记支持按创建或更新时间升序、降序排列，线上列表与本地列表保持排序一致。",
+      "段落与标签对齐可选择当前行、选区或整篇范围，并可从工具栏直接添加子任务。",
+      "改进笔记标签重新加载反馈、行内算式提示和嵌套任务排版。",
+      "修复公开分享的兼容内容恢复绕过隐藏设置，防止隐藏源码从分享内容或导出中泄漏。"
     ],
     "ja": [
-      "ノートタブのメニューから保存済みノートを再取得できます。現在の編集を先に保存し、ワークスペース全体の更新は不要です。",
-      "デスクトップのスマートフォンプレビューを表示領域の高さに合わせ、エディターに戻った際の不要な空白スクロール領域を修正しました。",
-      "コードブロックのタイトル欄をフォーカス中だけ拡大し、隣接する操作ボタンの位置を維持します。"
+      "公開共有ページを画面サイズに合わせ、共有ノートをPDF、HTML、Markdownまたは画像としてエクスポートできます。",
+      "作成日時と更新日時を昇順・降順で並べ替え、オンラインとローカルの一覧で順序を統一します。",
+      "段落とラベルの整列範囲を現在行・選択範囲・ノート全体から選び、ツールバーから子タスクを追加できます。",
+      "ノートタブの再読み込みフィードバック、インライン計算のヒントと入れ子タスクの表示を改善します。",
+      "公開共有の旧形式復元が非公開設定を迂回する問題を修正し、非公開ソースの漏えいを防ぎます。"
     ]
   }
 }

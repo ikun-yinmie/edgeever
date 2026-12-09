@@ -2,6 +2,7 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { expect, test } from "@playwright/test";
+import type {} from "../../../apps/web/src/components/editor/ArithmeticHints";
 
 declare global {
   interface Window {
@@ -135,15 +136,16 @@ test("hard-break results remain beside their expression on the same visual line"
       content: [{
         type: "paragraph",
         content: [
-          { type: "text", text: "1+2=" },
+          { type: "text", text: "合计：1+2=" },
           { type: "hardBreak" },
-          { type: "text", text: "3*4＝" },
+          { type: "text", text: "费用 (10+2)*3＝" },
         ],
       }],
     });
     (window.arithmeticEditor.commands as any).setArithmeticHintsEnabled(true);
   });
   await expect(page.locator(".ee-arithmetic-hint")).toHaveCount(2);
+  await expect(page.locator(".ee-arithmetic-hint")).toHaveText(["3", "36"]);
 
   const layout = await page.evaluate(() => {
     const paragraph = document.querySelector(".ProseMirror p")!;
@@ -177,6 +179,54 @@ test("hard-break results remain beside their expression on the same visual line"
   expect(layout.secondHintTop).toBeGreaterThan(layout.secondTextTop - 6);
 });
 
+test("prefixed hints sit immediately after equals before trailing spaces", async ({ page }) => {
+  await page.goto(url);
+  await page.evaluate(() => {
+    window.mountArithmeticHints("合计：1+2=  ");
+    window.arithmeticEditor.commands.setArithmeticHintsEnabled(true);
+  });
+  const hint = page.locator(".ee-arithmetic-hint");
+  await expect(hint).toHaveText("3");
+  expect(await hint.evaluate(element => ({
+    before: element.previousSibling?.textContent,
+    after: element.nextSibling?.textContent,
+  }))).toEqual({ before: "合计：1+2=", after: "  " });
+  expect(await page.evaluate(() => window.arithmeticEditor.getText())).toBe("合计：1+2=  ");
+});
+
+test("only eligible prefixed arithmetic receives a result in a mixed document", async ({ page }) => {
+  await page.goto(url);
+  const before = await page.evaluate(() => {
+    const lines = [
+      "合计：1+2=", "• 1+2=", "费用 (10+2)*3=",
+      "合计（含税）：1+2=", "￥1+2=", "💰 1+2=", "合计1+2=",
+      "1/0+2=", "foo(2)=", "foo(2+3)=", "foo1+2=", "foo(bar):1+2=", "💰1/0+2=",
+      "x+1+2=", "price + 1+2=", "https://example.invalid/sum:1+2=", "2026-03-08=",
+      "合计：1+2= 费用：3+4=",
+    ];
+    window.arithmeticEditor.commands.setContent({
+      type: "doc",
+      content: [
+        ...lines.map(text => ({ type: "paragraph", content: [{ type: "text", text }] })),
+        { type: "codeBlock", content: [{ type: "text", text: "合计：1+2=" }] },
+        { type: "paragraph", content: [
+          { type: "text", text: "subtotal ", marks: [{ type: "code" }] },
+          { type: "text", text: "1+2=" },
+        ] },
+        { type: "paragraph", content: [
+          { type: "text", text: "subtotal ", marks: [{ type: "link", attrs: { href: "https://example.invalid" } }] },
+          { type: "text", text: "1+2=" },
+        ] },
+      ],
+    });
+    return window.arithmeticEditor.getJSON();
+  });
+  await expect(page.locator(".ee-arithmetic-hint")).toHaveCount(0);
+  await page.evaluate(() => window.arithmeticEditor.commands.setArithmeticHintsEnabled(true));
+  await expect(page.locator(".ee-arithmetic-hint")).toHaveText(["3", "3", "36", "3", "3", "3", "3"]);
+  expect(await page.evaluate(() => window.arithmeticEditor.getJSON())).toEqual(before);
+});
+
 test("uses the configured result label and exports current plugin state", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 900 });
   await page.goto(url);
@@ -195,7 +245,7 @@ test("uses the configured result label and exports current plugin state", async 
 test("updates the rendered result label when the interface language changes", async ({ page }) => {
   await page.goto(url);
   await page.evaluate(() => {
-    window.mountArithmeticHints("1+2=", "计算结果");
+    window.mountArithmeticHints("合计：1+2=", "计算结果");
     window.arithmeticEditor.commands.setArithmeticHintsEnabled(true);
   });
   const hint = page.locator(".ee-arithmetic-hint");
@@ -217,7 +267,7 @@ test("updates the rendered result label when the interface language changes", as
   expect(await page.evaluate(() => window.getArithmeticHintsEnabled())).toBe(true);
 });
 
-test("real typing updates decorations without editing or copying the result", async ({ page }) => {
+test("real typing of a prefixed expression updates decorations without editing or copying the result", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 900 });
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const errors: string[] = [];
@@ -227,8 +277,8 @@ test("real typing updates decorations without editing or copying the result", as
   const editor = page.locator("#editor .ProseMirror");
   await expect(editor).toBeVisible();
   await editor.click();
-  await page.keyboard.type("1+2=");
-  await expect(editor).toContainText("1+2=");
+  await page.keyboard.type("Total: 1+2=");
+  await expect(editor).toContainText("Total: 1+2=");
   await expect(page.locator(".ee-arithmetic-hint")).toHaveCount(0);
 
   const originalDocument = await page.evaluate(() => window.arithmeticEditor.getJSON());
@@ -266,15 +316,15 @@ test("real typing updates decorations without editing or copying the result", as
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.type("0");
   await expect(hint).toHaveText("21");
-  expect(await page.evaluate(() => window.arithmeticEditor.getText())).toBe("1+20=");
+  expect(await page.evaluate(() => window.arithmeticEditor.getText())).toBe("Total: 1+20=");
   const changedDocument = await page.evaluate(() => window.arithmeticEditor.getJSON());
   expect(JSON.stringify(changedDocument)).not.toContain("21");
 
   await page.keyboard.press("Control+A");
   await page.keyboard.press("Control+C");
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("1+20=");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Total: 1+20=");
   await page.keyboard.press("Control+Z");
-  expect(await page.evaluate(() => (window as any).arithmeticEditor.getText())).toBe("1+2=");
+  expect(await page.evaluate(() => (window as any).arithmeticEditor.getText())).toBe("Total: 1+2=");
   await expect(hint).toHaveText("3");
   expect(await page.evaluate(() => window.arithmeticEditor.getJSON())).toEqual(originalDocument);
 
@@ -297,7 +347,7 @@ for (const [theme, viewport] of [
     await page.goto(url);
     await page.evaluate((selectedTheme) => {
       document.documentElement.classList.toggle("dark", selectedTheme === "dark");
-      window.mountArithmeticHints("1+2=");
+      window.mountArithmeticHints("合计：1+2=");
       (window.arithmeticEditor.commands as any).setArithmeticHintsEnabled(true);
     }, theme);
 

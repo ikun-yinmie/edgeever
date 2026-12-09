@@ -98,6 +98,85 @@ describe("separator label alignment", () => {
     expect(state.doc.toJSON()).toEqual(before);
   });
 
+  test("an explicit caret aligns only its hardBreak logical line, preserving other lines and marks", () => {
+    const doc = schema.node("doc", null, [
+      schema.node("paragraph", { indentLeft: 2 }, [
+        schema.text("第一行: 1", [schema.marks.bold.create()]), schema.node("hardBreak"),
+        schema.text("补助", [schema.marks.italic.create()]), schema.text(": 2"), schema.node("hardBreak"),
+        schema.text("第三行: 3"),
+      ]),
+      paragraph("其他段落: 4"),
+      schema.node("codeBlock", null, schema.text("代码: 5")),
+      schema.node("image", { src: "/sentinel.png" }),
+    ]);
+    let state = EditorState.create({ schema, doc, selection: TextSelection.create(doc, 10), plugins: [history()] });
+    const before = structuredClone(doc.toJSON());
+    const selection = state.selection.toJSON();
+    expect(shared.updateLabelAlignment(state, (tr) => { state = state.apply(tr); }, {}, state.selection)).toBe(true);
+    const expected = structuredClone(before);
+    expected.content[0].content[2].marks = [
+      { type: "labelAlignment", attrs: { width: 3 } }, { type: "italic" },
+    ];
+    expect(state.doc.toJSON()).toEqual(expected);
+    expect(state.selection.toJSON()).toEqual(selection);
+    expect(undo(state, (tr) => { state = state.apply(tr); })).toBe(true);
+    expect(state.doc.toJSON()).toEqual(before);
+  });
+
+  test("clearing a caret removes layout only from its logical line, even without a separator", () => {
+    const layout = schema.marks.labelAlignment.create({ width: 6 });
+    const doc = schema.node("doc", null, [schema.node("paragraph", null, [
+      schema.text("第一行", [layout, schema.marks.bold.create()]), schema.text(": 1"), schema.node("hardBreak"),
+      schema.text("无分隔符", [layout, schema.marks.italic.create()]), schema.node("hardBreak"),
+      schema.text("第三行", [layout]), schema.text(": 3"),
+    ])]);
+    let state = EditorState.create({ schema, doc, selection: TextSelection.create(doc, 9), plugins: [history()] });
+    const before = structuredClone(doc.toJSON());
+    const expected = structuredClone(before);
+    expected.content[0].content[3].marks = [{ type: "italic" }];
+    expect(shared.clearLabelAlignment(state, (tr) => { state = state.apply(tr); }, state.selection)).toBe(true);
+    expect(state.doc.toJSON()).toEqual(expected);
+    expect(state.selection.from).toBe(9);
+    expect(undo(state, (tr) => { state = state.apply(tr); })).toBe(true);
+    expect(state.doc.toJSON()).toEqual(before);
+  });
+
+  test("selection boundaries include touched logical lines, not a line or paragraph beginning at to", () => {
+    const doc = schema.node("doc", null, [
+      schema.node("paragraph", null, [
+        schema.text("AA: 1"), schema.node("hardBreak"), schema.text("BB: 2"),
+        schema.node("hardBreak"), schema.text("CC: 3"),
+      ]), paragraph("DD: 4"),
+    ]);
+    for (const [from, to, labels] of [
+      [8, 9, ["BB"]], [3, 7, ["AA"]], [3, 8, ["AA", "BB"]],
+      [7, 7, ["BB"]], [6, 6, ["AA"]], [14, 20, ["CC"]],
+      [20, 20, ["DD"]],
+    ]) {
+      let state = EditorState.create({ schema, doc, selection: TextSelection.create(doc, to, from) });
+      const selection = state.selection.toJSON();
+      expect(shared.updateLabelAlignment(state, (tr) => { state = state.apply(tr); }, {}, state.selection)).toBe(true);
+      const aligned = [];
+      state.doc.descendants((node) => {
+        if (node.isText && node.marks.some((mark) => mark.type.name === "labelAlignment")) aligned.push(node.text);
+      });
+      expect(aligned).toEqual(labels);
+      expect(state.selection.toJSON()).toEqual(selection);
+      expect(shared.clearLabelAlignment(state, (tr) => { state = state.apply(tr); }, state.selection)).toBe(true);
+      expect(state.doc.toJSON()).toEqual(doc.toJSON());
+    }
+  });
+
+  test("scoped label alignment preserves explicit marks for future typing", () => {
+    const doc = schema.node("doc", null, [paragraph("标签: 1")]);
+    const marks = [schema.marks.bold.create(), schema.marks.italic.create()];
+    let state = EditorState.create({ schema, doc, selection: TextSelection.create(doc, 5), storedMarks: marks });
+    expect(shared.updateLabelAlignment(state, (tr) => { state = state.apply(tr); }, {}, state.selection)).toBe(true);
+    expect(state.storedMarks?.map((mark) => mark.toJSON())).toEqual(marks.map((mark) => mark.toJSON()));
+    state = state.apply(state.tr.insertText("X"));
+    expect(state.doc.nodeAt(5).marks.map((mark) => mark.toJSON())).toEqual(marks.map((mark) => mark.toJSON()));
+  });
+
   test("invalid widths and delimiters cannot inject styles or make partial edits", () => {
     for (const width of [null, undefined, "", "2em", "4; color:red", NaN, Infinity, 0, -1, 41, {}]) {
       expect(shared.normalizeLabelWidth(width)).toBeNull();

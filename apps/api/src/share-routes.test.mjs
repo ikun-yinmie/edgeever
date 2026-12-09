@@ -6,6 +6,8 @@ import { hashPassword } from "./auth-crypto.ts";
 import { registerMemoShareRoutes, registerPublicShareRoutes } from "./share-routes.ts";
 import { registerGroupRoutes } from "./group-routes.ts";
 import { createEdgeEverClient, createMemoShareSelection } from "../../../packages/client/src/index.ts";
+import { createDefaultDiagramDocument, diagramFallbackMarkdown, docToMarkdown, markdownToDoc, parseDiagramDocument, resolveMemoContentDoc, serializeDiagramDocument } from "@edgeever/shared";
+import { resolvePublicShareBody } from "../../web/src/lib/public-share-body.ts";
 
 class SqliteD1PreparedStatement {
   constructor(db, sql, bindings = []) {
@@ -93,6 +95,177 @@ const createDatabaseEnvironment = ({ applyLinkedShareMigration = true } = {}) =>
 };
 
 describe("public memo shares", () => {
+  test("filters recovered legacy content before exposing either public representation", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    const sentinel = "HIDDEN-CODE-SENTINEL";
+    const legacyMarkdown = `Visible note\n\n\`\`\`html\n<p>${sentinel}</p>\n\`\`\``;
+    const privateMarkdown = `${legacyMarkdown}\n\n| Header | Value |\n| --- | --- |\n| Table recovery | retained |`;
+    const contentJson = markdownToDoc(legacyMarkdown);
+    const before = JSON.stringify(contentJson);
+    sqlite.query("UPDATE memo_contents SET content_json = ?, content_markdown = ? WHERE memo_id = 'memo_source'")
+      .run(before, privateMarkdown);
+    sqlite.query("UPDATE memo_shares SET display_policy_json = ? WHERE token = ?")
+      .run(JSON.stringify({ html: "hidden", markdown: "hidden" }), sourceToken);
+    const storedBefore = sqlite.query("SELECT * FROM memo_contents WHERE memo_id = 'memo_source'").get();
+    const app = new Hono();
+    registerPublicShareRoutes(app);
+    try {
+      const response = await app.request(`/api/public/shares/${sourceToken}`, {}, environment);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      const { share } = await response.json();
+      expect(JSON.stringify(share.contentJson)).not.toContain(sentinel);
+      expect(share.contentMarkdown).not.toContain(sentinel);
+      const body = resolvePublicShareBody(share, sourceToken);
+      expect(body.type).toBe("rich-text");
+      expect(JSON.stringify(body)).not.toContain(sentinel);
+      expect(JSON.stringify(share.contentJson)).toContain('"table"');
+      expect(share.contentMarkdown).toContain("Table recovery");
+      expect(docToMarkdown(body.content)).not.toContain(sentinel);
+      expect(JSON.stringify(resolveMemoContentDoc(null, share.contentMarkdown))).not.toContain(sentinel);
+      expect(sqlite.query("SELECT * FROM memo_contents WHERE memo_id = 'memo_source'").get()).toEqual(storedBefore);
+      expect(JSON.stringify(contentJson)).toBe(before);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("filters normalized HTML and Markdown preview aliases through the public route", async () => {
+    const sentinel = "PUBLIC-ALIAS-SECRET";
+    const cases = [
+      [" HTML ", { html: "hidden", markdown: "rendered" }],
+      [" HtM ", { html: "hidden", markdown: "rendered" }],
+      ["mdown", { html: "rendered", markdown: "hidden" }],
+      [" MDown ", { html: "rendered", markdown: "hidden" }],
+      ["MkDn", { html: "rendered", markdown: "hidden" }],
+    ];
+    for (const [language, policy] of cases) {
+      const { sqlite, environment } = createDatabaseEnvironment();
+      const codeJson = JSON.stringify({
+        type: "doc",
+        content: [{ type: "blockquote", content: [{
+          type: "codeBlock", attrs: { language }, content: [{
+            type: "text", text: sentinel, marks: [{ type: "link", attrs: { href: "#memo=memo_target" } }],
+          }],
+        }] }],
+      });
+      const markdown = `\`\`\`${language}\n${sentinel}\n\`\`\``;
+      sqlite.query("UPDATE memo_contents SET content_json = ?, content_markdown = ? WHERE memo_id = 'memo_source'")
+        .run(codeJson, markdown);
+      sqlite.query("UPDATE memo_shares SET display_policy_json = ? WHERE token = ?")
+        .run(JSON.stringify(policy), sourceToken);
+      const app = new Hono();
+      registerPublicShareRoutes(app);
+      try {
+        const response = await app.request(`/api/public/shares/${sourceToken}`, {}, environment);
+        const { share } = await response.json();
+        expect(response.status).toBe(200);
+        expect(JSON.stringify(share.contentJson), language).not.toContain(sentinel);
+        expect(share.contentMarkdown, language).not.toContain(sentinel);
+        const body = resolvePublicShareBody(share, sourceToken);
+        expect(JSON.stringify(body), language).not.toContain(sentinel);
+        expect(docToMarkdown(body.content), language).not.toContain(sentinel);
+        expect(share.memoShareTokens.memo_target, language).toBeUndefined();
+        const linked = await app.request(`/api/public/shares/${sourceToken}/linked/memo_target`, {}, environment);
+        expect(linked.status, language).toBe(404);
+        expect(sqlite.query("SELECT content_json, content_markdown FROM memo_contents WHERE memo_id = 'memo_source'").get())
+          .toEqual({ content_json: codeJson, content_markdown: markdown });
+      } finally {
+        sqlite.close();
+      }
+    }
+  });
+
+  test("keeps default-policy Markdown byte-for-byte and recovers rich-content diagrams", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    const originalMarkdown = "Visible plain content\n\nLegacy source mirror stays compatible.";
+    const diagramMarkdown = serializeDiagramDocument(createDefaultDiagramDocument("mind-map"));
+    sqlite.query("UPDATE memo_contents SET content_json = ?, content_markdown = ? WHERE memo_id = 'memo_source'")
+      .run(JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Visible rich body" }] }] }), originalMarkdown);
+    sqlite.query("UPDATE memo_contents SET content_json = ?, content_markdown = ? WHERE memo_id = 'memo_target'")
+      .run(JSON.stringify(markdownToDoc(diagramMarkdown)), diagramMarkdown);
+    const app = new Hono();
+    registerPublicShareRoutes(app);
+    try {
+      const plainResponse = await app.request(`/api/public/shares/${sourceToken}`, {}, environment);
+      const plainShare = (await plainResponse.json()).share;
+      expect(plainShare.contentMarkdown).toBe(originalMarkdown);
+      const diagramResponse = await app.request(`/api/public/shares/${targetToken}`, {}, environment);
+      const diagramShare = (await diagramResponse.json()).share;
+      expect(resolvePublicShareBody(diagramShare, targetToken).type).toBe("diagram");
+      expect(diagramShare.contentMarkdown).toBe(diagramMarkdown);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("does not re-expose diagram IR embedded in a hidden Markdown block", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    const diagram = createDefaultDiagramDocument("mind-map");
+    const sentinel = "HIDDEN-DIAGRAM-LABEL-SENTINEL";
+    diagram.nodes[0].label = sentinel;
+    const marker = serializeDiagramDocument(diagram).split("\n")
+      .find((line) => line.startsWith("<!-- edgeever-diagram-v1:"));
+    expect(marker).toBeDefined();
+    const markdown = `\`\`\`markdown\nPRIVATE-RAW-SOURCE\n${marker}\n\`\`\``;
+    const contentJson = JSON.stringify(markdownToDoc(markdown));
+    sqlite.query("UPDATE memo_contents SET content_json = ?, content_markdown = ? WHERE memo_id = 'memo_source'")
+      .run(contentJson, markdown);
+    sqlite.query("UPDATE memo_shares SET display_policy_json = ? WHERE token = ?")
+      .run(JSON.stringify({ html: "rendered", markdown: "hidden" }), sourceToken);
+    const app = new Hono();
+    registerPublicShareRoutes(app);
+    try {
+      const response = await app.request(`/api/public/shares/${sourceToken}`, {}, environment);
+      const { share } = await response.json();
+      expect(response.status).toBe(200);
+      expect(JSON.stringify(share.contentJson)).not.toContain(sentinel);
+      expect(JSON.stringify(share.contentJson)).not.toContain("PRIVATE-RAW-SOURCE");
+      expect(share.contentMarkdown).not.toContain(sentinel);
+      expect(share.contentMarkdown).not.toContain("PRIVATE-RAW-SOURCE");
+      const body = resolvePublicShareBody(share, sourceToken);
+      expect(body.type).toBe("rich-text");
+      expect(JSON.stringify(body)).not.toContain(sentinel);
+      expect(JSON.stringify(body)).not.toContain("PRIVATE-RAW-SOURCE");
+      expect(sqlite.query("SELECT content_json, content_markdown FROM memo_contents WHERE memo_id = 'memo_source'").get())
+        .toEqual({ content_json: contentJson, content_markdown: markdown });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("preserves diagram metadata under non-default display policies", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    const app = new Hono();
+    registerPublicShareRoutes(app);
+    try {
+      for (const kind of ["mind-map", "flowchart", "architecture"]) {
+        const diagram = createDefaultDiagramDocument(kind);
+        const markdown = serializeDiagramDocument(diagram);
+        // Match the actual JSON fallback / Markdown IR pair saved by the editor.
+        const contentJson = JSON.stringify(markdownToDoc(diagramFallbackMarkdown(diagram)));
+        sqlite.query("UPDATE memo_contents SET content_json = ?, content_markdown = ? WHERE memo_id = 'memo_target'")
+          .run(contentJson, markdown);
+        for (const policy of [
+          { html: "hidden", markdown: "rendered" },
+          { html: "rendered", markdown: "hidden" },
+        ]) {
+          sqlite.query("UPDATE memo_shares SET display_policy_json = ? WHERE token = ?")
+            .run(JSON.stringify(policy), targetToken);
+          const response = await app.request(`/api/public/shares/${targetToken}`, {}, environment);
+          const { share } = await response.json();
+          expect(response.status).toBe(200);
+          expect(parseDiagramDocument(share.contentMarkdown)).toEqual(diagram);
+          expect(resolvePublicShareBody(share, targetToken).type).toBe("diagram");
+          expect(sqlite.query("SELECT content_json, content_markdown FROM memo_contents WHERE memo_id = 'memo_target'").get())
+            .toEqual({ content_json: contentJson, content_markdown: markdown });
+        }
+      }
+    } finally {
+      sqlite.close();
+    }
+  });
+
   test("returns share tokens only for referenced notes that are also public", async () => {
     const { sqlite, environment } = createDatabaseEnvironment();
     const app = new Hono();

@@ -71,6 +71,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { MemoCard } from "./MemoCard";
 import { ClipboardCopyNotice } from "./ClipboardCopyNotice";
 import { cn } from "@/lib/utils";
@@ -1345,16 +1346,21 @@ export const MemoListPane = ({
             </DropdownMenu>
 
             <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-card text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 outline-none"
-                  title={t("memoList.sortTitle", { label: activeSortLabel })}
-                >
-                  <ArrowDownWideNarrow className="h-4 w-4" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-44 bg-card border border-slate-200 rounded-md py-1 shadow-md">
-                {memoSortOptions.map((option: any) => (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-card text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 outline-none"
+                      aria-label={t("memoList.sortTitle", { label: activeSortLabel })}
+                    >
+                      <ArrowDownWideNarrow className="h-4 w-4" />
+                    </button>
+                  </DropdownMenuTrigger>
+                </TooltipTrigger>
+                <TooltipContent>{t("memoList.sortTitle", { label: activeSortLabel })}</TooltipContent>
+              </Tooltip>
+              <DropdownMenuContent align="start" className="w-72 bg-card border border-slate-200 rounded-md py-1 shadow-md">
+                {memoSortOptions.map((option) => (
                   <DropdownMenuItem
                     key={option.value}
                     className={cn(
@@ -1831,8 +1837,8 @@ export const MemoListPane = ({
                   <span className="min-w-0 flex-1 truncate">{t("memoList.sort")}</span>
                   <span className="text-xs text-slate-400 font-normal">{activeSortLabel}</span>
                 </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="w-44 bg-card border border-slate-200 rounded-md py-1 shadow-md">
-                  {memoSortOptions.map((option: any) => (
+                <DropdownMenuSubContent className="w-72 bg-card border border-slate-200 rounded-md py-1 shadow-md">
+                  {memoSortOptions.map((option) => (
                     <DropdownMenuItem
                       key={option.value}
                       className={cn(

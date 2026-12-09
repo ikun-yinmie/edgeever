@@ -25,6 +25,7 @@ export const EditorParagraphFormatItems = ({ editor, readOnly, context = false }
   const { t } = useTranslation();
   const [selectionOnly] = useState(() => Boolean(editor && !editor.state.selection.empty));
   const selectionBookmark = useRef(editor?.state.selection.getBookmark());
+  const [alignmentScope, setAlignmentScope] = useState<"line" | "selection" | "document">(() => selectionOnly ? "selection" : "line");
   const dragTime = useRef<number | null>(null);
   const [separator, setSeparator] = useState(":");
   const [labelResult, setLabelResult] = useState<string | null>(null);
@@ -71,10 +72,18 @@ export const EditorParagraphFormatItems = ({ editor, readOnly, context = false }
   };
   const applyLayout = (command: (active: Editor, range: { from: number; to: number }, dispatch: (transaction: Transaction) => void) => boolean) => {
     if (!editor || editor.isDestroyed || !editor.isEditable || readOnly) return false;
-    const range = selectionOnly && selectionBookmark.current
-      ? selectionBookmark.current.resolve(editor.state.doc)
-      : { from: 0, to: editor.state.doc.content.size };
-    return command(editor, range, (transaction) => editor.view.dispatch(closeHistory(transaction)));
+    const selection = selectionBookmark.current?.resolve(editor.state.doc) ?? editor.state.selection;
+    const range = alignmentScope === "document"
+      ? { from: 0, to: editor.state.doc.content.size }
+      : alignmentScope === "selection" ? selection : { from: selection.head, to: selection.head };
+    return command(editor, range, (transaction) => {
+      if (!transaction.selection.eq(selection)) {
+        const storedMarks = transaction.storedMarks;
+        transaction.setSelection(selection.getBookmark().resolve(transaction.doc));
+        if (storedMarks !== null) transaction.setStoredMarks(storedMarks);
+      }
+      editor.view.dispatch(closeHistory(transaction));
+    });
   };
   const Item = context ? ContextMenuItem : DropdownMenuItem;
   const Label = context ? ContextMenuLabel : (() => null);
@@ -89,7 +98,29 @@ export const EditorParagraphFormatItems = ({ editor, readOnly, context = false }
 
   return (
     <>
-      <p className="px-2 py-1 text-xs text-slate-500">{t(selectionOnly ? "editorToolbar.lineSpacingSelection" : "editorToolbar.alignmentDocument")}</p>
+      <div
+        className="w-64 max-w-full space-y-2 px-2 py-2"
+        onPointerDown={(event) => event.stopPropagation()}
+        onKeyDown={(event) => { if (event.key !== "Escape" && event.key !== "Tab") event.stopPropagation(); }}
+      >
+        <label className="grid gap-1 text-xs">
+          <span>{t("editorToolbar.alignmentScope")}</span>
+          <select
+            aria-label={t("editorToolbar.alignmentScope")}
+            value={alignmentScope} disabled={disabled}
+            className="w-full rounded border border-slate-200 bg-card px-2 py-1 text-sm"
+            onChange={(event) => {
+              setAlignmentScope(event.target.value as "line" | "selection" | "document");
+              setLabelResult(null);
+            }}
+          >
+            <option value="line">{t("editorToolbar.alignmentScopeLine")}</option>
+            <option value="selection" disabled={!selectionOnly}>{t("editorToolbar.alignmentScopeSelection")}</option>
+            <option value="document">{t("editorToolbar.alignmentScopeDocument")}</option>
+          </select>
+        </label>
+        <p className="text-[11px] text-slate-500">{t("editorToolbar.alignmentScopeHint")}</p>
+      </div>
       {item(t("editorToolbar.alignLeft"), () => applyLayout((active, range, dispatch) => updateParagraphAlignment(active.state, dispatch, "left", range)), <AlignLeft className="h-4 w-4" />)}
       {item(t("editorToolbar.alignCenter"), () => applyLayout((active, range, dispatch) => updateParagraphAlignment(active.state, dispatch, "center", range)), <AlignCenter className="h-4 w-4" />)}
       {item(t("editorToolbar.alignRight"), () => applyLayout((active, range, dispatch) => updateParagraphAlignment(active.state, dispatch, "right", range)), <AlignRight className="h-4 w-4" />)}

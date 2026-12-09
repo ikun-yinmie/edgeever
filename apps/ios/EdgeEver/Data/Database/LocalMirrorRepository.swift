@@ -125,9 +125,14 @@ final class LocalMirrorRepository: @unchecked Sendable {
                 orderBy = "deleted_at DESC, id DESC"
             } else {
                 switch params.sort {
-                case .createdDesc: orderBy = "is_pinned DESC, created_at DESC, id DESC"
-                case .titleAsc: orderBy = "is_pinned DESC, title COLLATE NOCASE ASC, updated_at DESC, id DESC"
                 case .updatedDesc: orderBy = "is_pinned DESC, updated_at DESC, id DESC"
+                case .updatedAsc: orderBy = "is_pinned DESC, updated_at ASC, id DESC"
+                case .createdDesc: orderBy = "is_pinned DESC, created_at DESC, id DESC"
+                case .createdAsc: orderBy = "is_pinned DESC, created_at ASC, id DESC"
+                case .titleAsc:
+                    orderBy = "is_pinned DESC, LOWER(COALESCE(NULLIF(title, ''), '无标题笔记')) ASC, updated_at DESC, id DESC"
+                case .titleDesc:
+                    orderBy = "is_pinned DESC, LOWER(COALESCE(NULLIF(title, ''), '无标题笔记')) DESC, updated_at DESC, id DESC"
                 }
             }
 

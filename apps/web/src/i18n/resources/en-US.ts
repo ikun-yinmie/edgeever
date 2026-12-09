@@ -4,9 +4,14 @@ const { replyToLabel: _replyToLabel, replyToInvalid: _replyToInvalid, ...sharedF
 
 export const enUS = {
   ...sharedEnUS,
+  shareExport: {
+    label: "Export note", shortLabel: "Export", image: "Image",
+    complete: "Download prepared.", pdfReady: "Print preview opened. Choose Save as PDF to export.",
+    error: "Export failed. Please try again.",
+  },
   arithmeticHints: {
     label: "Calculation hints",
-    description: "This note, on this device only. In rich text, end an arithmetic line with = to see its result; the note stays unchanged.",
+    description: "This note, on this device only. In rich text, arithmetic ending in = supports text, currency and emoji prefixes. Use one = per line; results do not change the note.",
     resultLabel: "Calculation result",
   },
   accountEmail: {
