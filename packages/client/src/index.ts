@@ -419,6 +419,23 @@ export type InstanceAdminSettings = {
   siteDescription: string | null;
   siteIcon: string | null;
   siteIconUpdatedAt: string | null;
+  announcementEnabled: boolean;
+  announcementTitle: string;
+  announcementContent: string;
+  announcementClientVersion: string | null;
+  announcementRevision: string | null;
+};
+
+export type InstanceAnnouncement = {
+  revision: string;
+  title: string;
+  content: string;
+  clientVersion: string | null;
+  updatedAt: string;
+};
+
+export type InstanceAnnouncementResponse = {
+  announcement: InstanceAnnouncement | null;
 };
 
 export type SiteBranding = {
@@ -494,6 +511,10 @@ export type InstanceAdminSettingsUpdatePayload = {
   siteName?: string | null;
   siteDescription?: string | null;
   siteIcon?: string | null;
+  announcementEnabled?: boolean;
+  announcementTitle?: string;
+  announcementContent?: string;
+  announcementClientVersion?: string | null;
   editorShortcuts?: Record<string, { key: string; ctrlOrMeta: boolean; shift: boolean; alt: boolean }> | null;
   appShortcuts?: Record<string, { key: string; ctrlOrMeta: boolean; shift: boolean; alt: boolean }> | null;
   desktopSessionTtlDays?: number | null;
@@ -1584,6 +1605,9 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
       request<RegistrationConfigResponse>("/api/v1/public/registration"),
 
     getSiteBranding: () => request<SiteBrandingResponse>("/api/v1/public/site"),
+
+    getInstanceAnnouncement: () =>
+      request<InstanceAnnouncementResponse>("/api/v1/public/announcement"),
 
     getFeedbackConfig: () => request<FeedbackConfigResponse>("/api/v1/public/feedback"),
 

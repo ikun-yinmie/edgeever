@@ -1,7 +1,8 @@
 import { TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { wrapInList } from "@tiptap/pm/schema-list";
 import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { ReplaceAroundStep, canSplit } from "@tiptap/pm/transform";
+import { ReplaceAroundStep, canJoin, canSplit } from "@tiptap/pm/transform";
+import { closeHistory } from "@tiptap/pm/history";
 
 /**
  * Consecutive Enter behavior for list items (both taskItem and listItem):
@@ -175,11 +176,60 @@ const sinkSelectedBlocksIntoTask = (
   return true;
 };
 
+/** Tab can also nest the first todo(s) after an ordinary list into its last item. */
+const sinkTasksIntoPreviousList = (
+  state: EditorState,
+  dispatch: ((transaction: Transaction) => void) | undefined,
+): boolean => {
+  const { $from, $to } = state.selection;
+  const range = $from.blockRange($to, (node) => node.type.name === "taskList");
+  if (!range || range.startIndex !== 0) return false;
+  // A taskList ancestor is not necessarily the list being indented: the
+  // selection can be inside an ordinary list owned by one of its tasks.
+  for (const $position of [$from, $to]) {
+    for (let depth = $position.depth; depth > 0; depth -= 1) {
+      if (!["taskList", "bulletList", "orderedList"].includes($position.node(depth).type.name)) continue;
+      if (depth !== range.depth) return false;
+      break;
+    }
+  }
+  const listPos = $from.before(range.depth);
+  const previousList = state.doc.resolve(listPos).nodeBefore;
+  if (!previousList || !["bulletList", "orderedList"].includes(previousList.type.name)) return false;
+  const parent = previousList.lastChild;
+  if (!parent || parent.type.name !== "listItem"
+    || !parent.canReplaceWith(parent.childCount, parent.childCount, range.parent.type)) return false;
+  if (!dispatch) return true;
+
+  const tr = closeHistory(state.tr);
+  // Split off unselected following tasks before moving the selected prefix.
+  // Native steps map selections, marks and bookmarks through both operations.
+  if (range.endIndex < range.parent.childCount) tr.split(range.end, 1);
+  const tasks = tr.doc.nodeAt(listPos)!;
+  const expandedParent = parent.attrs.collapsed === true
+    ? parent.type.create({ ...parent.attrs, collapsed: false }, parent.content, parent.marks)
+    : parent;
+  const list = previousList.copy(previousList.content.replaceChild(previousList.childCount - 1, expandedParent));
+  const previousPos = listPos - previousList.nodeSize;
+  tr.step(new ReplaceAroundStep(
+    previousPos, listPos + tasks.nodeSize, listPos, listPos + tasks.nodeSize,
+    new Slice(Fragment.from(list), 0, 0), list.nodeSize - 2,
+  ));
+  const afterList = previousPos + list.nodeSize + tasks.nodeSize;
+  const following = tr.doc.nodeAt(afterList);
+  // Converting the middle item to a todo split its original list in two.
+  // Join only matching lists once the intervening todos have been indented.
+  if (following?.sameMarkup(previousList) && canJoin(tr.doc, afterList)) tr.join(afterList);
+  dispatch(tr.scrollIntoView());
+  return true;
+};
+
 /** Sinks list items without losing list attributes or selected block content. */
 export const sinkListItemPreservingAttrs = (
   state: EditorState,
   dispatch: ((transaction: Transaction) => void) | undefined,
 ): boolean => {
+  if (sinkTasksIntoPreviousList(state, dispatch)) return true;
   if (sinkSelectedBlocksIntoTask(state, dispatch)) return true;
   let listItemDepth = -1;
   for (let depth = state.selection.$from.depth; depth > 0; depth -= 1) {
@@ -238,7 +288,7 @@ export const sinkListItemPreservingAttrs = (
     );
     const { start: before, end: after } = range;
     const transaction = state.tr;
-    if (nodeBefore.type.name === "taskItem" && nodeBefore.attrs.collapsed === true) {
+    if (nodeBefore.attrs.collapsed === true) {
       transaction.setNodeAttribute(before - nodeBefore.nodeSize, "collapsed", false);
     }
     transaction.step(new ReplaceAroundStep(before - (nestedBefore ? 3 : 1), after, before, after, slice, 1, true));
@@ -248,7 +298,8 @@ export const sinkListItemPreservingAttrs = (
 };
 
 /**
- * Toggles the collapsed/expanded state of the current task item if it has sub-content.
+ * Toggles an ordinary list item or task item with sub-content.
+ * Keep the existing command name for callers on every editor surface.
  */
 export const toggleTaskItemCollapseAtSelection = (
   state: EditorState,
@@ -262,7 +313,7 @@ export const toggleTaskItemCollapseAtSelection = (
   if (position === undefined) {
     for (let depth = selection.$from.depth; depth > 0; depth -= 1) {
       const node = selection.$from.node(depth);
-      if (node.type.name === "taskItem") {
+      if (node.type.name === "taskItem" || node.type.name === "listItem") {
         taskItemPos = selection.$from.before(depth);
         taskItemNode = node;
         break;
@@ -270,7 +321,7 @@ export const toggleTaskItemCollapseAtSelection = (
     }
   }
 
-  if (!taskItemNode || taskItemNode.type.name !== "taskItem" || taskItemPos < 0) {
+  if (!taskItemNode || !["taskItem", "listItem"].includes(taskItemNode.type.name) || taskItemPos < 0) {
     return false;
   }
 
@@ -337,7 +388,7 @@ export const addChildTaskItemAtSelection = (
 
   const newTask = taskItemType.create({ checked: false, collapsed: false }, paragraphType.create());
   let tr = state.tr;
-  if (item.type.name === "taskItem" && item.attrs.collapsed === true) {
+  if (item.attrs.collapsed === true) {
     tr = tr.setNodeMarkup(itemPos, undefined, { ...item.attrs, collapsed: false });
   }
 

@@ -45,6 +45,12 @@ export type InstanceSettingsRow = {
   site_description: string | null;
   site_icon: string | null;
   site_icon_updated_at: string | null;
+  announcement_enabled: number;
+  announcement_title: string;
+  announcement_content: string;
+  announcement_client_version: string | null;
+  announcement_revision: string | null;
+  announcement_updated_at: string | null;
   updated_at: string;
 };
 
@@ -152,6 +158,11 @@ export const mapInstanceSettingsRow = (row: InstanceSettingsRow) => ({
   siteDescription: row.site_description,
   siteIcon: row.site_icon,
   siteIconUpdatedAt: row.site_icon_updated_at,
+  announcementEnabled: Boolean(row.announcement_enabled),
+  announcementTitle: row.announcement_title,
+  announcementContent: row.announcement_content,
+  announcementClientVersion: row.announcement_client_version,
+  announcementRevision: row.announcement_revision,
 });
 
 const SETTINGS_SELECT = `SELECT id, registration_enabled, registration_code_required,
@@ -163,7 +174,9 @@ const SETTINGS_SELECT = `SELECT id, registration_enabled, registration_code_requ
   verification_email_subject, verification_email_text,
   feedback_enabled, feedback_recipient_email, contact_email, share_missing_message,
   share_linked_missing_message, share_servers, default_share_server_url, editor_shortcuts, app_shortcuts,
-  desktop_session_ttl_days, site_name, site_description, site_icon, site_icon_updated_at, updated_at
+  desktop_session_ttl_days, site_name, site_description, site_icon, site_icon_updated_at,
+  announcement_enabled, announcement_title, announcement_content, announcement_client_version,
+  announcement_revision, announcement_updated_at, updated_at
   FROM instance_settings WHERE id = '${INSTANCE_SETTINGS_ID}'`;
 
 export const getInstanceSettingsRow = async (
@@ -209,6 +222,12 @@ export const getInstanceSettingsRow = async (
     site_description: null,
     site_icon: null,
     site_icon_updated_at: null,
+    announcement_enabled: 0,
+    announcement_title: "",
+    announcement_content: "",
+    announcement_client_version: null,
+    announcement_revision: null,
+    announcement_updated_at: null,
     updated_at: "",
   };
 };
@@ -276,6 +295,24 @@ export const getPublicSiteBranding = async (database: DatabaseAdapter): Promise<
     name: row?.site_name?.trim() || null,
     description: row?.site_description?.trim() || null,
     iconUpdatedAt: row?.site_icon_updated_at ?? null,
+  };
+};
+
+export const getPublicInstanceAnnouncement = async (database: DatabaseAdapter) => {
+  const row = await database.prepare(
+    `SELECT announcement_enabled, announcement_title, announcement_content,
+      announcement_client_version, announcement_revision, announcement_updated_at
+     FROM instance_settings WHERE id = '${INSTANCE_SETTINGS_ID}'`,
+  ).first<Pick<InstanceSettingsRow, "announcement_enabled" | "announcement_title" | "announcement_content"
+    | "announcement_client_version" | "announcement_revision" | "announcement_updated_at">>();
+  if (!row?.announcement_enabled || !row.announcement_content.trim()
+    || !row.announcement_revision || !row.announcement_updated_at) return null;
+  return {
+    revision: row.announcement_revision,
+    title: row.announcement_title,
+    content: row.announcement_content,
+    clientVersion: row.announcement_client_version,
+    updatedAt: row.announcement_updated_at,
   };
 };
 

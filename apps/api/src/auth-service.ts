@@ -319,12 +319,8 @@ export const capSessionsToRetention = async (
   return targets.length;
 };
 
-/**
- * Admin-console counterpart of the personal retention: shrink existing
- * desktop-client sessions of personal accounts. Shared accounts keep their
- * group lifetime, so their desktop sessions are not touched.
- */
-export const capDesktopSessionsToRetention = async (
+/** Read-only plan so an administrator can include the cap in its settings transaction. */
+export const planDesktopSessionRetention = async (
   db: DatabaseAdapter,
   ttlDays: number,
 ) => {
@@ -339,13 +335,26 @@ export const capDesktopSessionsToRetention = async (
        AND s.expires_at > ?
        AND (u.account_type IS NULL OR u.account_type != 'group')`,
   ).bind(now.toISOString()).all<SessionClientKindRow & { expires_at: string }>();
-  const targets = (rows.results ?? []).filter((row) =>
-    sessionClientKind(row) === "desktop" && row.expires_at > cappedExpiry);
-  if (targets.length === 0) return 0;
-  await db.batch(targets.map((row) => db.prepare(
+  const sessionIds = (rows.results ?? []).filter((row) =>
+    sessionClientKind(row) === "desktop" && row.expires_at > cappedExpiry).map((row) => row.id);
+  return { cappedExpiry, sessionIds };
+};
+
+/**
+ * Admin-console counterpart of the personal retention: shrink existing
+ * desktop-client sessions of personal accounts. Shared accounts keep their
+ * group lifetime, so their desktop sessions are not touched.
+ */
+export const capDesktopSessionsToRetention = async (
+  db: DatabaseAdapter,
+  ttlDays: number,
+) => {
+  const { cappedExpiry, sessionIds } = await planDesktopSessionRetention(db, ttlDays);
+  if (sessionIds.length === 0) return 0;
+  await db.batch(sessionIds.map((id) => db.prepare(
     `UPDATE sessions SET expires_at = ? WHERE id = ? AND revoked_at IS NULL AND expires_at > ?`,
-  ).bind(cappedExpiry, row.id, cappedExpiry)));
-  return targets.length;
+  ).bind(cappedExpiry, id, cappedExpiry)));
+  return sessionIds.length;
 };
 
 const resolveDesktopSessionTtlDays = (env: Bindings, configured: unknown) => {

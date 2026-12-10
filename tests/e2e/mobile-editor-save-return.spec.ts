@@ -37,6 +37,7 @@ const mockWorkspace = async (page: Page) => {
       sourceMemoIds: [], mergeSourceCount: 0, mergedIntoMemoId: null,
     } as MemoDetail,
     saves: [] as SavePayload[],
+    saveErrorCode: "TEST_SAVE_FAILED",
     saveGate: null as Promise<void> | null,
     saveHangs: false,
     saveErrorStatus: 0,
@@ -107,7 +108,7 @@ const mockWorkspace = async (page: Page) => {
       if (state.saveHangs) await new Promise(() => undefined);
       if (state.saveGate) await state.saveGate;
       if (state.saveErrorStatus) {
-        return json({ error: { code: "TEST_SAVE_FAILED", message: "测试保存失败，请重试" } }, state.saveErrorStatus);
+        return json({ error: { code: state.saveErrorCode, message: "测试保存失败，请重试" } }, state.saveErrorStatus);
       }
       if (payload.expectedRevision !== state.memo.revision || payload.expectedContentHash !== state.memo.contentHash) {
         return json({ error: { code: "REVISION_CONFLICT", message: "测试笔记版本不一致" } }, 409);
@@ -592,4 +593,83 @@ test("Done returns to the scroll position where the editor left off", async ({ p
     const maxScrollTop = element.scrollHeight - element.clientHeight;
     return maxScrollTop > 0 ? element.scrollTop / maxScrollTop : 0;
   }), { timeout: 30_000 }).toBeGreaterThan(0.55);
+});
+
+test("announcement refresh waits for a real mobile editor save and syncs another queued note before reload", async ({ page }) => {
+  const state = await mockWorkspace(page);
+  await page.route("**/api/v1/public/announcement", (route) => route.fulfill({ json: { announcement: {
+    revision: "mobile-safe-refresh", title: "更新通知", content: "先同步再刷新", clientVersion: null, updatedAt: timestamp,
+  } } }));
+  const queuedSaves: string[] = [];
+  await page.route("**/api/v1/memos/memo_mobile_edit_other/edit-sessions", (route) => route.fulfill({ json: {
+    editSession: { id: "other-edit", memoId: "memo_mobile_edit_other", baseRevision: 1,
+      baseContentHash: "mobile-hash-1", expiresAt: "2099-01-01T00:00:00Z" },
+  } }));
+  await page.route("**/api/v1/memos/memo_mobile_edit_other", async (route) => {
+    if (route.request().method() === "GET") return route.fallback();
+    const payload = route.request().postDataJSON();
+    queuedSaves.push(docToText(payload.contentJson));
+    return route.fulfill({ json: { memo: { ...state.memo, ...payload, id: "memo_mobile_edit_other", revision: 2, contentHash: "other-saved" } } });
+  });
+  const editor = await openEditor(page);
+  await page.evaluate(async () => {
+    const { queueMemoUpdate } = await import("/src/lib/sync-queue.ts");
+    const { getStandaloneMobileEditorScope } = await import("/src/lib/mobile-editor.ts");
+    const scope = getStandaloneMobileEditorScope();
+    if (!scope) throw new Error("The workspace must hand the editor its data scope");
+    await queueMemoUpdate({ memoId: "memo_mobile_edit_other", title: "另一篇待同步笔记", expectedRevision: 1,
+      expectedContentHash: "mobile-hash-1", editSessionId: "other-edit", tags: [],
+      contentJson: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "另一篇离线修改" }] }] },
+    }, scope);
+  });
+  const release = gateSave(state);
+  const text = "公告刷新前必须确认保存的正文";
+  try {
+    const before = await page.evaluate(() => performance.timeOrigin);
+    await editor.fill(text);
+    await page.getByTestId("instance-announcement").getByRole("button", { name: "同步并刷新", exact: true }).tap();
+    await expect.poll(() => state.saves.length).toBeGreaterThan(0);
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(before);
+    await expect(editor).toContainText(text);
+    release();
+    await expect(page.getByText("页面已刷新，笔记已安全同步。", { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(before);
+    expect(state.memo.contentText).toBe(text);
+    expect(queuedSaves).toEqual(["另一篇离线修改"]);
+    await expect(page.locator(".edgeever-mobile-tiptap-content")).toContainText(text);
+  } finally { release(); }
+});
+
+test("real editor conflict resolved through its visible action allows announcement refresh without reopening the note", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const state = await mockWorkspace(page);
+  state.saveErrorStatus = 409;
+  state.saveErrorCode = "revision_conflict";
+  await page.route("**/api/v1/public/announcement", (route) => route.fulfill({ json: { announcement: {
+    revision: "editor-conflict-retry", title: "冲突处理后刷新", content: "保留当前编辑器", clientVersion: null, updatedAt: timestamp,
+  } } }));
+  await page.goto(`/?openMemo=${memoId}`);
+  const workspace = page.locator(".edgeever-workspace-editor");
+  await expect(workspace).toContainText(originalText);
+  const editButton = workspace.getByRole("button", { name: "编辑笔记", exact: true });
+  if (await editButton.isVisible()) await editButton.click();
+  const editor = workspace.locator(".ProseMirror[contenteditable='true']").first();
+  const text = "真实编辑器冲突处理后不应继续被旧状态阻止";
+  await editor.fill(text);
+  await expect.poll(async () => (await readLocalStore(page, "syncQueue")).length).toBeGreaterThan(0);
+  const notice = page.getByTestId("instance-announcement");
+  await notice.getByRole("button", { name: "同步并刷新", exact: true }).click();
+  await expect.poll(async () => (await readLocalStore(page, "syncQueue") as Array<{ status: string }>).some((item) => item.status === "conflict")).toBe(true);
+  const before = await page.evaluate(() => performance.timeOrigin);
+  await expect(notice).toContainText("有笔记同步冲突");
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(before);
+  await expect(editor).toContainText(text);
+  state.saveErrorStatus = 0;
+  await workspace.getByRole("button", { name: "上传本地版本", exact: true }).click();
+  await expect.poll(async () => (await readLocalStore(page, "syncQueue")).length).toBe(0);
+  await expect(editor).toContainText(text);
+  await notice.getByRole("button", { name: "处理后继续刷新", exact: true }).click();
+  await expect(page.getByText("页面已刷新，笔记已安全同步。", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(before);
+  expect(state.memo.contentText).toBe(text);
 });

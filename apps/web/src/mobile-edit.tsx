@@ -2,6 +2,9 @@ import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import { MobileStandaloneTiptapEditor } from "@/components/MobileStandaloneTiptapEditor";
+import { InstanceAnnouncementNotice } from "@/components/InstanceAnnouncementNotice";
+import { getStandaloneMobileEditorScope } from "@/lib/mobile-editor";
+import "./styles/globals.css";
 import { initializeTheme } from "@/components/ThemeProvider";
 import { bootstrapI18n } from "@/i18n";
 import { defaultLocale, getBrowserLocale } from "@/i18n/locales";
@@ -88,6 +91,7 @@ const MobileEditorApp = () => {
     <MobileEditorErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <MobileStandaloneTiptapEditor />
+        <InstanceAnnouncementNotice scope={getStandaloneMobileEditorScope() ?? "standalone"} />
       </QueryClientProvider>
     </MobileEditorErrorBoundary>
   );

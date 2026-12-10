@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { globSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import { Hono } from "hono";
 import { sha256 } from "./hash-utils.ts";
 import { registerInstanceAdminRoutes } from "./instance-admin-routes.ts";
@@ -12,6 +12,7 @@ import {
   mapInstanceSettingsRow,
 } from "./instance-settings-service.ts";
 import { encryptSecret } from "./secret-encryption.ts";
+import { createSelfHostedStorageAdapter } from "./self-hosted-storage-adapter.ts";
 
 class SqliteD1PreparedStatement {
   constructor(db, sql, bindings = []) {
@@ -48,18 +49,21 @@ class SqliteD1Database {
   }
 
   async batch(statements) {
-    return this.db.transaction(() => statements.map((statement) =>
-      this.db.query(statement.sql).run(...statement.bindings)))();
+    return this.db.transaction(() => statements.map((statement) => {
+      const result = this.db.query(statement.sql).run(...statement.bindings);
+      return { success: true, meta: { changes: result.changes } };
+    }))();
   }
 }
 
 const AUTH_PASSWORD = "test-password";
 const ENCRYPTION_KEY = `edgeever:object-storage:v1:${AUTH_PASSWORD}`;
 
-const createEnvironment = ({ beforeSmtpCompatibility = false } = {}) => {
+const createEnvironment = ({ beforeSmtpCompatibility = false, beforeAnnouncement = false } = {}) => {
   const sqlite = new Database(":memory:");
   for (const migration of globSync("migrations/*.sql").sort()) {
     if (beforeSmtpCompatibility && migration.endsWith("0075_smtp_mode_compat.sql")) continue;
+    if (beforeAnnouncement && migration.endsWith("0080_instance_announcement.sql")) continue;
     sqlite.exec(readFileSync(migration, "utf8"));
   }
   return {
@@ -77,7 +81,7 @@ const createTestApp = (role = "owner", overrides = {}) => {
     // Delivery is injectable so route tests never perform DNS/SMTP.
     sendRegistrationCodeEmail: overrides.sendRegistrationCodeEmail ?? (async () => {}),
     sendSmtpTestEmail: overrides.sendSmtpTestEmail ?? (async () => {}),
-    authenticateRequest: async () => ({
+    authenticateRequest: overrides.authenticateRequest ?? (async () => ({
       kind: "user",
       actorType: "user",
       actorId: "usr_owner",
@@ -86,7 +90,7 @@ const createTestApp = (role = "owner", overrides = {}) => {
       scopes: [],
       workspaceId: "ws_owner",
       role,
-    }),
+    })),
   });
   return app;
 };
@@ -147,6 +151,266 @@ const registerPayload = (overrides = {}) => ({
   password: "password123",
   emailCode: "123456",
   ...overrides,
+});
+
+describe("instance announcement migration compatibility", () => {
+  test("upgrades existing settings with a hidden empty announcement without touching legacy configuration", () => {
+    const { sqlite } = createEnvironment({ beforeAnnouncement: true });
+    try {
+      updateSettings(sqlite, {
+        registration_enabled: 1,
+        smtp_host: "smtp.example.com",
+        smtp_password_encrypted: "encrypted-secret",
+        site_name: "Existing site",
+        updated_at: "2026-01-01T00:00:00.000Z",
+      });
+      const before = sqlite.query("SELECT * FROM instance_settings WHERE id = 'instance'").get();
+      const migration = "migrations/0080_instance_announcement.sql";
+      if (existsSync(migration)) sqlite.exec(readFileSync(migration, "utf8"));
+      // Reprepare after ALTER TABLE; cached SQLite statements retain the old columns.
+      const after = sqlite.prepare("SELECT * FROM instance_settings WHERE id = 'instance'").get();
+      expect(after).toMatchObject({
+        ...before,
+        announcement_enabled: 0,
+        announcement_title: "",
+        announcement_content: "",
+        announcement_client_version: null,
+        announcement_revision: null,
+        announcement_updated_at: null,
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe("instance announcements", () => {
+  const patchSettings = (app, environment, payload) => app.request("/api/v1/admin/instance-settings", {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  }, environment);
+
+  test("returns hidden empty defaults in administrator settings including when the row is absent", async () => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      const defaults = {
+        announcementEnabled: false,
+        announcementTitle: "",
+        announcementContent: "",
+        announcementClientVersion: null,
+        announcementRevision: null,
+      };
+      const app = createTestApp();
+      const response = await app.request("/api/v1/admin/instance-settings", {}, environment);
+      expect(response.status).toBe(200);
+      expect((await response.json()).settings).toMatchObject(defaults);
+      sqlite.query("DELETE FROM instance_settings WHERE id = 'instance'").run();
+      expect(mapInstanceSettingsRow(await getInstanceSettingsRow(environment.storage.db))).toMatchObject(defaults);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("returns a non-cacheable null announcement publicly without invoking authentication", async () => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      const app = createTestApp("member", { authenticateRequest: async () => { throw new Error("Public route authenticated"); } });
+      const response = await app.request("/api/v1/public/announcement", {}, environment);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.json()).toEqual({ announcement: null });
+      sqlite.query("DELETE FROM instance_settings WHERE id = 'instance'").run();
+      const absent = await app.request("/api/v1/public/announcement", {}, environment);
+      expect(absent.status).toBe(200);
+      expect(absent.headers.get("cache-control")).toBe("no-store");
+      expect(await absent.json()).toEqual({ announcement: null });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test.each(["owner", "admin"])("allows %s to publish a trimmed announcement with a server revision and safe public projection", async (role) => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      updateSettings(sqlite, {
+        smtp_host: "private.smtp.example.com",
+        smtp_password_encrypted: "private-encrypted-secret",
+        feedback_recipient_email: "private-feedback@example.com",
+        registration_enabled: 1,
+      });
+      const app = createTestApp(role);
+      const response = await patchSettings(app, environment, {
+        announcementEnabled: true,
+        announcementTitle: "  Release notice  ",
+        announcementContent: "  New client available.\nSave before updating.  ",
+        announcementClientVersion: "1.120.0",
+        announcementRevision: "untrusted-revision",
+      });
+      expect(response.status).toBe(200);
+      const { settings } = await response.json();
+      expect(settings).toMatchObject({
+        announcementEnabled: true,
+        announcementTitle: "Release notice",
+        announcementContent: "New client available.\nSave before updating.",
+        announcementClientVersion: "1.120.0",
+        registrationEnabled: true,
+      });
+      expect(settings.announcementRevision).toMatch(/^ann_[0-9a-f]{32}$/);
+      expect(settings.announcementRevision).not.toBe("untrusted-revision");
+      const stored = sqlite.query(`SELECT announcement_enabled, announcement_title, announcement_content,
+        announcement_client_version, announcement_revision, announcement_updated_at FROM instance_settings`).get();
+      expect(stored).toEqual({
+        announcement_enabled: 1,
+        announcement_title: settings.announcementTitle,
+        announcement_content: settings.announcementContent,
+        announcement_client_version: settings.announcementClientVersion,
+        announcement_revision: settings.announcementRevision,
+        announcement_updated_at: expect.any(String),
+      });
+      expect(new Date(stored.announcement_updated_at).toISOString()).toBe(stored.announcement_updated_at);
+      const readback = await app.request("/api/v1/admin/instance-settings", {}, environment);
+      expect((await readback.json()).settings).toMatchObject(settings);
+      const publicApp = createTestApp("member", { authenticateRequest: async () => { throw new Error("Public route authenticated"); } });
+      const publicResponse = await publicApp.request("/api/v1/public/announcement", {}, environment);
+      expect(publicResponse.status).toBe(200);
+      expect(publicResponse.headers.get("cache-control")).toBe("no-store");
+      expect(await publicResponse.json()).toEqual({
+        announcement: {
+          revision: settings.announcementRevision,
+          title: settings.announcementTitle,
+          content: settings.announcementContent,
+          clientVersion: "1.120.0",
+          updatedAt: stored.announcement_updated_at,
+        },
+      });
+      expect(sqlite.query("SELECT smtp_host, smtp_password_encrypted FROM instance_settings").get()).toEqual({
+        smtp_host: "private.smtp.example.com", smtp_password_encrypted: "private-encrypted-secret",
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+  test("validates announcement text limits after trimming through the write endpoint", async () => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      const app = createTestApp();
+      const before = sqlite.query("SELECT * FROM instance_settings").get();
+      for (const payload of [
+        { announcementTitle: "x".repeat(121) },
+        { announcementContent: "x".repeat(5001) },
+        { announcementTitle: null },
+        { announcementContent: null },
+        { announcementTitle: 123 },
+        { announcementContent: 123 },
+        { announcementEnabled: 1 },
+      ]) {
+        expect(InstanceAdminSettingsUpdateSchema.safeParse(payload).success).toBe(false);
+        expect((await patchSettings(app, environment, payload)).status).toBe(400);
+        expect(sqlite.query("SELECT * FROM instance_settings").get()).toEqual(before);
+      }
+      const valid = await patchSettings(app, environment, {
+        announcementTitle: `  ${"x".repeat(120)}  `,
+        announcementContent: `  ${"x".repeat(5000)}  `,
+      });
+      expect(valid.status).toBe(200);
+      expect((await valid.json()).settings).toMatchObject({
+        announcementTitle: "x".repeat(120), announcementContent: "x".repeat(5000), announcementEnabled: false,
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("accepts only strict three-part decimal client versions with no numeric range limit", async () => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      const app = createTestApp();
+      const before = sqlite.query("SELECT * FROM instance_settings").get();
+      for (const version of ["v1.2.3", "1.2", "1.2.3.4", "1.2.3-beta.1", "1.2.3+build", "01.2.3", "1.02.3", "1.2.03", "-1.2.3", "1e2.2.3", 123, false]) {
+        const payload = { announcementClientVersion: version };
+        expect(InstanceAdminSettingsUpdateSchema.safeParse(payload).success).toBe(false);
+        expect((await patchSettings(app, environment, payload)).status).toBe(400);
+        expect(sqlite.query("SELECT * FROM instance_settings").get()).toEqual(before);
+      }
+      for (const [input, expected] of [["0.0.0", "0.0.0"], ["  1.2.3  ", "1.2.3"], [`${"9".repeat(100)}.2.3`, `${"9".repeat(100)}.2.3`], ["", null], ["   ", null], [null, null]]) {
+        expect(InstanceAdminSettingsUpdateSchema.parse({ announcementClientVersion: input })).toEqual({ announcementClientVersion: expected });
+        const response = await patchSettings(app, environment, { announcementClientVersion: input });
+        expect(response.status).toBe(200);
+        expect((await response.json()).settings.announcementClientVersion).toBe(expected);
+      }
+    } finally {
+      sqlite.close();
+    }
+  });
+  test.each(["", "   \n  "])("rejects enabling an empty announcement content %j before any settings write", async (content) => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      const app = createTestApp();
+      const before = sqlite.query("SELECT * FROM instance_settings").get();
+      const auditCount = sqlite.query("SELECT COUNT(*) AS count FROM audit_events").get().count;
+      for (const payload of [
+        { announcementEnabled: true },
+        { announcementEnabled: true, announcementContent: content, siteName: "Must not save" },
+      ]) {
+        const response = await patchSettings(app, environment, payload);
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ error: { code: "announcement_content_required" } });
+        expect(sqlite.query("SELECT * FROM instance_settings").get()).toEqual(before);
+        expect(sqlite.query("SELECT COUNT(*) AS count FROM audit_events").get().count).toBe(auditCount);
+      }
+      const published = await patchSettings(app, environment, { announcementEnabled: true, announcementContent: "Visible notice" });
+      expect(published.status).toBe(200);
+      const publishedSettings = sqlite.query("SELECT * FROM instance_settings").get();
+      const cleared = await patchSettings(app, environment, { announcementContent: content, siteName: "Must not save" });
+      expect(cleared.status).toBe(400);
+      expect(await cleared.json()).toMatchObject({ error: { code: "announcement_content_required" } });
+      expect(sqlite.query("SELECT * FROM instance_settings").get()).toEqual(publishedSettings);
+      const hidden = await patchSettings(app, environment, { announcementEnabled: false, announcementContent: content });
+      expect(hidden.status).toBe(200);
+      expect((await hidden.json()).settings).toMatchObject({
+        announcementEnabled: false,
+        announcementContent: "Visible notice",
+      });
+      const preservedAfterHide = sqlite.query("SELECT * FROM instance_settings").get();
+      expect(preservedAfterHide.announcement_content).toBe("Visible notice");
+      const savedRevision = preservedAfterHide.announcement_revision;
+      const unrelated = await patchSettings(app, environment, { siteName: "Saved while hidden" });
+      expect(unrelated.status).toBe(200);
+      expect((await unrelated.json()).settings.announcementRevision).toBe(savedRevision);
+      expect(sqlite.query("SELECT announcement_content FROM instance_settings").get().announcement_content).toBe("Visible notice");
+    } finally {
+      sqlite.close();
+    }
+  });
+  test("a concurrent announcement change rejects the stale write without changing settings or audit", async () => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      const app = createTestApp();
+      await patchSettings(app, environment, { announcementContent: "Original", announcementEnabled: true });
+      const originalBatch = environment.storage.db.batch.bind(environment.storage.db);
+      let resume;
+      let reached;
+      const paused = new Promise((resolve) => { resume = resolve; });
+      const atWrite = new Promise((resolve) => { reached = resolve; });
+      let first = true;
+      environment.storage.db.batch = async (statements) => {
+        if (first) { first = false; reached(); await paused; }
+        return originalBatch(statements);
+      };
+      const stale = patchSettings(app, environment, { announcementTitle: "Stale", siteName: "Must not write" });
+      await atWrite;
+      expect((await patchSettings(app, environment, { announcementContent: "Winning content" })).status).toBe(200);
+      const winner = sqlite.query("SELECT * FROM instance_settings").get();
+      const auditCount = sqlite.query("SELECT COUNT(*) AS count FROM audit_events").get().count;
+      resume();
+      const response = await stale;
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ error: { code: "announcement_changed" } });
+      expect(sqlite.query("SELECT * FROM instance_settings").get()).toEqual(winner);
+      expect(sqlite.query("SELECT COUNT(*) AS count FROM audit_events").get().count).toBe(auditCount);
+    } finally { sqlite.close(); }
+  });
 });
 
 describe("SMTP transport migration compatibility", () => {
@@ -1522,6 +1786,184 @@ describe("desktop client session lifetime", () => {
   };
 
   const daysFromNow = (expiresAt) => (Date.parse(expiresAt) - Date.now()) / DAY_MS;
+
+  const createRetentionEnvironment = (runtime) => {
+    const fixture = createEnvironment();
+    if (runtime === "self-hosted") {
+      fixture.environment.storage.db = createSelfHostedStorageAdapter(fixture.sqlite, ".edgeever-unused-resources").db;
+    }
+    seedAccount(fixture.sqlite, { id: "usr_personal", username: "personal", accountType: "user" });
+    seedAccount(fixture.sqlite, { id: "usr_shared", username: "shared_team", accountType: "group" });
+    const farFuture = new Date(Date.now() + 300 * DAY_MS).toISOString();
+    seedDesktopSession(fixture.sqlite, { id: "sess_personal", userId: "usr_personal", expiresAt: farFuture });
+    seedDesktopSession(fixture.sqlite, { id: "sess_second", userId: "usr_personal", expiresAt: farFuture });
+    seedDesktopSession(fixture.sqlite, { id: "sess_shared", userId: "usr_shared", expiresAt: farFuture });
+    return fixture;
+  };
+
+  const retentionSnapshot = (sqlite) => ({
+    settings: sqlite.query("SELECT * FROM instance_settings ORDER BY id").all(),
+    sessions: sqlite.query("SELECT * FROM sessions ORDER BY id").all(),
+    audit: sqlite.query("SELECT * FROM audit_events ORDER BY id").all(),
+    totalChanges: sqlite.query("SELECT total_changes() AS count").get().count,
+  });
+
+  test.each(["d1-compatible", "self-hosted"].flatMap((runtime) =>
+    ["published", "null-revision", "unchanged-content"].map((initial) => [runtime, initial]),
+  ))("a stale combined announcement/retention PATCH performs no writes (%s; %s)", async (runtime, initial) => {
+    const { sqlite, environment } = createRetentionEnvironment(runtime);
+    let resume;
+    let stale;
+    try {
+      const app = createTestApp();
+      if (initial !== "null-revision") {
+        expect((await patchSettings(app, environment, { announcementContent: "Original", announcementEnabled: true })).status).toBe(200);
+      }
+      const before = retentionSnapshot(sqlite);
+      const originalBatch = environment.storage.db.batch.bind(environment.storage.db);
+      let reached;
+      let first = true;
+      const paused = new Promise((resolve) => { resume = resolve; });
+      const atWrite = new Promise((resolve) => { reached = resolve; });
+      environment.storage.db.batch = async (statements) => {
+        if (first && statements.some((statement) => statement.sql.includes("UPDATE instance_settings"))) {
+          first = false;
+          reached();
+          await paused;
+        }
+        return originalBatch(statements);
+      };
+      stale = patchSettings(app, environment, {
+        announcementContent: initial === "unchanged-content" ? "Original" : "Stale",
+        desktopSessionTtlDays: 30, siteName: "Must not write",
+      });
+      await atWrite;
+      const beforeCas = retentionSnapshot(sqlite);
+      expect((await patchSettings(app, environment, { announcementContent: "Winning content" })).status).toBe(200);
+      const winner = retentionSnapshot(sqlite);
+      resume();
+      const response = await stale;
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ error: { code: "announcement_changed" } });
+      expect(beforeCas).toEqual(before);
+      expect(retentionSnapshot(sqlite)).toEqual(winner);
+      expect(winner.sessions).toEqual(before.sessions);
+    } finally {
+      resume?.();
+      await stale?.catch(() => {});
+      sqlite.close();
+    }
+  });
+
+  test.each(["d1-compatible", "self-hosted"])("commits a combined announcement/retention PATCH atomically and retries without extending sessions (%s)", async (runtime) => {
+    const { sqlite, environment } = createRetentionEnvironment(runtime);
+    try {
+      const app = createTestApp("admin");
+      const farFuture = new Date(Date.now() + 300 * DAY_MS).toISOString();
+      for (const id of ["short", "revoked", "web", "mobile", "legacy", "legacy_mobile"]) {
+        seedDesktopSession(sqlite, { id: `sess_${id}`, userId: "usr_personal", expiresAt: farFuture });
+      }
+      sqlite.query("UPDATE sessions SET expires_at = ? WHERE id = 'sess_short'").run(new Date(Date.now() + 7 * DAY_MS).toISOString());
+      sqlite.query("UPDATE sessions SET revoked_at = ? WHERE id = 'sess_revoked'").run(new Date().toISOString());
+      sqlite.query("UPDATE sessions SET client_kind = 'web' WHERE id = 'sess_web'").run();
+      sqlite.query("UPDATE sessions SET client_kind = 'mobile' WHERE id = 'sess_mobile'").run();
+      sqlite.query("UPDATE sessions SET client_kind = NULL WHERE id = 'sess_legacy'").run();
+      sqlite.query("UPDATE sessions SET client_kind = NULL, user_agent = 'EdgeEver/1.0 CFNetwork/Darwin' WHERE id = 'sess_legacy_mobile'").run();
+      const before = retentionSnapshot(sqlite);
+      const originalBatch = environment.storage.db.batch.bind(environment.storage.db);
+      let batchCalls = 0;
+      environment.storage.db.batch = async (statements) => {
+        batchCalls++;
+        return originalBatch(statements);
+      };
+      const payload = { announcementEnabled: true, announcementContent: "New notice", desktopSessionTtlDays: 30 };
+      const response = await patchSettings(app, environment, payload);
+      expect(response.status).toBe(200);
+      expect(batchCalls).toBe(1);
+      const { settings } = await response.json();
+      expect(settings).toMatchObject(payload);
+      expect(settings.announcementRevision).toMatch(/^ann_[0-9a-f]{32}$/);
+      const committed = retentionSnapshot(sqlite);
+      expect(committed.settings[0]).toMatchObject({
+        announcement_content: "New notice", announcement_revision: settings.announcementRevision, desktop_session_ttl_days: 30,
+      });
+      const cappedIds = ["sess_personal", "sess_second", "sess_legacy"];
+      for (const session of committed.sessions) {
+        if (cappedIds.includes(session.id)) {
+          expect(daysFromNow(session.expires_at)).toBeGreaterThan(29);
+          expect(daysFromNow(session.expires_at)).toBeLessThanOrEqual(30);
+        } else {
+          expect(session).toEqual(before.sessions.find((row) => row.id === session.id));
+        }
+      }
+      expect(committed.audit).toHaveLength(before.audit.length + 1);
+      expect(JSON.parse(committed.audit[0].metadata_json)).toMatchObject({ ...payload, cappedDesktopSessions: cappedIds.length, announcementEnabled: 1 });
+      const retry = await patchSettings(app, environment, payload);
+      expect(retry.status).toBe(200);
+      expect((await retry.json()).settings.announcementRevision).toBe(settings.announcementRevision);
+      expect(retentionSnapshot(sqlite).sessions).toEqual(committed.sessions);
+      const audits = sqlite.query("SELECT metadata_json FROM audit_events").all().map((row) => JSON.parse(row.metadata_json));
+      expect(audits.map((row) => row.cappedDesktopSessions).sort()).toEqual([0, cappedIds.length]);
+      for (const ttl of [60, null]) {
+        const changed = await patchSettings(app, environment, { desktopSessionTtlDays: ttl });
+        expect(changed.status).toBe(200);
+        expect((await changed.json()).settings).toMatchObject({ desktopSessionTtlDays: ttl, announcementRevision: settings.announcementRevision });
+        expect(retentionSnapshot(sqlite).sessions).toEqual(committed.sessions);
+      }
+      const readback = await app.request("/api/v1/admin/instance-settings", {}, environment);
+      expect((await readback.json()).settings).toMatchObject({ announcementContent: "New notice", desktopSessionTtlDays: null });
+    } finally { sqlite.close(); }
+  });
+
+  test.each(["d1-compatible", "self-hosted"].flatMap((runtime) =>
+    ["combined", "retention-only"].flatMap((kind) =>
+      ["session", "settings", "audit"].map((stage) => [runtime, kind, stage]),
+    ),
+  ))("rolls back every write on a SQL failure and permits a complete retry (%s; %s; %s)", async (runtime, kind, stage) => {
+    const { sqlite, environment } = createRetentionEnvironment(runtime);
+    try {
+      const app = createTestApp();
+      const failures = [];
+      app.onError((error, context) => {
+        failures.push(String(error));
+        return context.json({ error: "injected SQL failure" }, 500);
+      });
+      expect((await patchSettings(app, environment, { announcementContent: "Original", announcementEnabled: true })).status).toBe(200);
+      const before = retentionSnapshot(sqlite);
+      const triggerTarget = {
+        session: "BEFORE UPDATE OF expires_at ON sessions WHEN NEW.id = 'sess_second'",
+        settings: "BEFORE UPDATE ON instance_settings",
+        audit: "BEFORE INSERT ON audit_events",
+      }[stage];
+      sqlite.exec(`CREATE TRIGGER fail_retention_write ${triggerTarget}
+        BEGIN SELECT RAISE(ABORT, 'injected retention SQL failure'); END`);
+      const payload = {
+        ...(kind === "combined" ? { announcementContent: "Changed notice" } : {}),
+        desktopSessionTtlDays: 30, siteName: "Saved together",
+      };
+      const response = await patchSettings(app, environment, payload);
+      expect(response.status).toBe(500);
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toContain("injected retention SQL failure");
+      const failed = retentionSnapshot(sqlite);
+      // total_changes includes rolled-back writes; compare the persisted rows instead.
+      expect(failed.settings).toEqual(before.settings);
+      expect(failed.sessions).toEqual(before.sessions);
+      expect(failed.audit).toEqual(before.audit);
+      sqlite.exec("DROP TRIGGER fail_retention_write");
+      const retry = await patchSettings(app, environment, payload);
+      expect(retry.status).toBe(200);
+      expect((await retry.json()).settings).toMatchObject(payload);
+      const committed = retentionSnapshot(sqlite);
+      expect(committed.audit).toHaveLength(before.audit.length + 1);
+      const newAudit = committed.audit.find((row) => !before.audit.some((old) => old.id === row.id));
+      expect(JSON.parse(newAudit.metadata_json)).toMatchObject({ cappedDesktopSessions: 2, desktopSessionTtlDays: 30 });
+      for (const session of committed.sessions) {
+        if (session.id === "sess_shared") expect(session).toEqual(before.sessions.find((row) => row.id === session.id));
+        else expect(daysFromNow(session.expires_at)).toBeLessThanOrEqual(30);
+      }
+    } finally { sqlite.close(); }
+  });
 
   test("stores the admin lifetime and trims existing personal desktop sessions", async () => {
     const { sqlite, environment } = createEnvironment();

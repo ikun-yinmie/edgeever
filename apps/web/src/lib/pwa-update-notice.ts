@@ -1,3 +1,22 @@
+let applyWorker: (() => Promise<void>) | null = null;
+export const registerServiceWorkerApplication = (apply: () => Promise<void>) => { applyWorker = apply; };
+export const applyAvailableServiceWorker = async () => { await applyWorker?.(); };
+
+export const activateWaitingServiceWorker = (
+  registration: Pick<ServiceWorkerRegistration, "waiting">,
+  events: Pick<ServiceWorkerContainer, "addEventListener" | "removeEventListener">,
+  timeoutMs = 10_000,
+): Promise<void> => {
+  const worker = registration.waiting;
+  if (!worker) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const done = () => { clearTimeout(timer); events.removeEventListener("controllerchange", done); resolve(); };
+    const timer = setTimeout(() => { events.removeEventListener("controllerchange", done); reject(new Error("Service worker activation timed out")); }, timeoutMs);
+    events.addEventListener("controllerchange", done);
+    worker.postMessage({ type: "SKIP_WAITING" });
+  });
+};
+
 export const PWA_UPDATE_NOTICE_EVENT = "edgeever:pwa-update-notice";
 export const DEPLOYED_UPDATE_SEEN_EVENT = "edgeever:deployed-update-seen";
 

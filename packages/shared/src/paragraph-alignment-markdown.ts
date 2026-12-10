@@ -91,6 +91,17 @@ export const EdgeEverHeading = withAlignmentMarkdown(starterKitNodes.find((node)
 
 const ListItem = starterKitNodes.find((node) => node.name === "listItem")!;
 export const EdgeEverAlignedListItem = ListItem.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      collapsed: {
+        default: false,
+        keepOnSplit: false,
+        parseHTML: (element: HTMLElement) => element.getAttribute("data-collapsed") === "true",
+        renderHTML: (attrs: { collapsed?: unknown }) => attrs.collapsed === true ? { "data-collapsed": "true" } : {},
+      },
+    };
+  },
   parseMarkdown(token, helpers) {
     const first = token.tokens?.[0];
     // Tight list items use a nested "text" token and bypass Paragraph's

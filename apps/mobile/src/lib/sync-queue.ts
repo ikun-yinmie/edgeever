@@ -13,6 +13,7 @@ import {
   type SyncRunResult,
 } from "@edgeever/shared";
 import { readMobileMemoDraft } from "./mobile-drafts";
+import { beginMobileClientUpdateMutation } from "./mobile-update-safety";
 
 const LEGACY_SYNC_QUEUE_KEY = "edgeever.mobile.syncQueue.v1";
 const SYNC_QUEUE_KEY_PREFIX = "edgeever.mobile.syncQueue.v2";
@@ -425,8 +426,14 @@ const readMobileSyncQueue = async (scope: string): Promise<MobileSyncQueueItem[]
     const legacyValue = await AsyncStorage.getItem(LEGACY_SYNC_QUEUE_KEY);
     if (legacyValue) {
       rawValue = legacyValue;
-      await AsyncStorage.setItem(storageKey, legacyValue);
-      await AsyncStorage.removeItem(LEGACY_SYNC_QUEUE_KEY);
+      const mutation = beginMobileClientUpdateMutation();
+      mutation.changed();
+      try {
+        await AsyncStorage.setItem(storageKey, legacyValue);
+        await AsyncStorage.removeItem(LEGACY_SYNC_QUEUE_KEY);
+      } finally {
+        mutation.finish();
+      }
     }
   }
 
@@ -539,13 +546,26 @@ const promoteQueuedMemoCreate = async (
 };
 
 const mutateMobileSyncQueue = async (scope: string, mutate: (items: MobileSyncQueueItem[]) => MobileSyncQueueItem[]) => {
+  const mutation = beginMobileClientUpdateMutation();
   const operation = syncQueueWriteChain.then(async () => {
     const items = await readMobileSyncQueue(scope);
-    await writeMobileSyncQueue(scope, mutate(items));
+    const next = mutate(items);
+    // Empty force-sync/retry passes are not changes. Real changes revoke an
+    // authorization before their native write, even if persistence later fails.
+    if (JSON.stringify(items) !== JSON.stringify(next)) mutation.changed();
+    await writeMobileSyncQueue(scope, next);
   });
 
   syncQueueWriteChain = operation.catch(() => undefined);
-  await operation;
+  try {
+    await operation;
+  } catch (error) {
+    // A failed read/write is not proof that the user's queued intent vanished.
+    mutation.changed();
+    throw error;
+  } finally {
+    mutation.finish();
+  }
 };
 
 const getSyncQueueStorageKey = (scope: string) => `${SYNC_QUEUE_KEY_PREFIX}:${encodeURIComponent(scope.trim().toLowerCase())}`;

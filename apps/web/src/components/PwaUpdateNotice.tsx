@@ -1,141 +1,48 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { RefreshCw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
-import {
-  PWA_UPDATE_NOTICE_EVENT,
-  type PwaUpdateNoticeEvent,
-  type PwaUpdateNoticeKind,
-} from "@/lib/pwa-update-notice";
+import { PWA_UPDATE_NOTICE_EVENT, applyAvailableServiceWorker, type PwaUpdateNoticeEvent } from "@/lib/pwa-update-notice";
+import { RefreshBlockedError, safeRefreshRegistry } from "@/lib/safe-refresh";
+import { recordAnnouncementRefresh } from "@/lib/announcement-notice";
+import { getActiveSyncScope } from "@/lib/sync-preferences";
 
-type Notice = {
-  id: number;
-  kind: PwaUpdateNoticeKind;
-};
-
-const isStandaloneApp = () =>
-  window.matchMedia("(display-mode: standalone)").matches ||
-  window.matchMedia("(display-mode: fullscreen)").matches ||
-  Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
-
-const isDesktopViewport = () => window.matchMedia("(min-width: 1024px)").matches;
-
-const getDisplayMode = () => {
-  const isStandalone = isStandaloneApp();
-
-  return {
-    isDesktop: isDesktopViewport(),
-    visible: isStandalone,
-  };
-};
-
-const watchDisplayMode = (onChange: () => void) => {
-  const mediaQueries = [
-    window.matchMedia("(display-mode: standalone)"),
-    window.matchMedia("(display-mode: fullscreen)"),
-    window.matchMedia("(min-width: 1024px)"),
-  ];
-
-  for (const query of mediaQueries) {
-    query.addEventListener("change", onChange);
-  }
-
-  return () => {
-    for (const query of mediaQueries) {
-      query.removeEventListener("change", onChange);
-    }
-  };
-};
-
+/** Browser and installed PWA share the same consent and data-safety boundary. */
 export const PwaUpdateNotice = () => {
   const { t } = useTranslation();
-  const [displayMode, setDisplayMode] = useState(() => getDisplayMode());
-  const [notice, setNotice] = useState<Notice | null>(null);
-
+  const [visible, setVisible] = useState(false);
+  const [pending, setPending] = useState(false);
+  const pendingRef = useRef(false);
+  const [failure, setFailure] = useState<string | null>(null);
   useEffect(() => {
-    const syncDisplayMode = () => setDisplayMode(getDisplayMode());
-    return watchDisplayMode(syncDisplayMode);
-  }, []);
-
-  useEffect(() => {
-    if (!displayMode.visible) {
-      return;
-    }
-
-    const handleNotice = (event: Event) => {
-      const { kind } = (event as PwaUpdateNoticeEvent).detail;
-      setNotice({ id: Date.now(), kind });
+    const handle = (event: Event) => {
+      if ((event as PwaUpdateNoticeEvent).detail.kind === "reload-required") setVisible(true);
     };
-
-    window.addEventListener(PWA_UPDATE_NOTICE_EVENT, handleNotice);
-    return () => window.removeEventListener(PWA_UPDATE_NOTICE_EVENT, handleNotice);
-  }, [displayMode.visible]);
-
-  useEffect(() => {
-    if (!notice) {
-      return;
-    }
-
-    const timeout = window.setTimeout(() => setNotice(null), 8_000);
-    return () => window.clearTimeout(timeout);
-  }, [notice]);
-
-  const noticeCopy = useMemo<Record<PwaUpdateNoticeKind, { title: string; description: string }>>(
-    () => ({
-      checking: {
-        title: t("pwa.checkingTitle"),
-        description: t("pwa.checkingDescription"),
-      },
-      "reload-required": {
-        title: t("pwa.readyTitle"),
-        description: t("pwa.readyDescription"),
-      },
-    }),
-    [t]
-  );
-
-  const copy = useMemo(() => (notice ? noticeCopy[notice.kind] : null), [notice, noticeCopy]);
-
-  if (!displayMode.visible || !notice || !copy) {
-    return null;
-  }
-
-  const isReloadRequired = notice.kind === "reload-required";
-
-  return (
-    <div
-      className={cn(
-        "fixed z-[80] max-w-[calc(100vw-2rem)] rounded-lg border border-slate-200 bg-card/95 p-3 text-slate-900 shadow-[0_18px_48px_rgba(15,23,42,0.16)] backdrop-blur",
-        displayMode.isDesktop
-          ? "right-5 top-5 w-[22rem]"
-          : "inset-x-4 bottom-[calc(4rem+env(safe-area-inset-bottom))]"
-      )}
-      role="status"
-      aria-live="polite"
-    >
-      <div className="flex items-start gap-3">
-        <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600" aria-hidden="true">
-          <RefreshCw className="h-4 w-4" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-semibold leading-5">{copy.title}</div>
-          <div className="mt-0.5 text-xs leading-5 text-slate-500">{copy.description}</div>
-          {isReloadRequired ? (
-            <Button className="mt-2" size="sm" variant="solid" onClick={() => window.location.reload()}>
-              {t("pwa.refreshNow")}
-            </Button>
-          ) : null}
-        </div>
-        <button
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
-          type="button"
-          aria-label={t("pwa.closeNotice")}
-          onClick={() => setNotice(null)}
-        >
-          <X className="h-4 w-4" />
-        </button>
-      </div>
+    window.addEventListener(PWA_UPDATE_NOTICE_EVENT, handle);
+    return () => window.removeEventListener(PWA_UPDATE_NOTICE_EVENT, handle);
+  }, []);
+  const refresh = async () => {
+    if (pendingRef.current) return;
+    pendingRef.current = true; setPending(true); setFailure(null);
+    try {
+      await safeRefreshRegistry.run(async (assertSafe) => {
+        await applyAvailableServiceWorker();
+        await assertSafe();
+        recordAnnouncementRefresh(window.sessionStorage, getActiveSyncScope() ?? "web", { version: __EDGEEVER_APP_VERSION__, revision: null });
+        window.location.reload();
+      });
+    } catch (error) { setFailure(error instanceof RefreshBlockedError ? error.reason : "failed"); }
+    finally { pendingRef.current = false; setPending(false); }
+  };
+  if (!visible) return null;
+  return <section role="status" aria-label={t("pwa.readyTitle")} className="fixed inset-x-3 top-[max(1rem,env(safe-area-inset-top))] z-[80] rounded-lg border border-slate-200 bg-card p-4 text-slate-900 shadow-xl sm:left-auto sm:right-5 sm:w-96">
+    <div className="flex items-center gap-2">
+      <RefreshCw className="h-4 w-4" aria-hidden="true" />
+      <h2 className="flex-1 text-sm font-semibold">{t("pwa.readyTitle")}</h2>
+      <Button size="icon" variant="ghost" className="h-6 w-6 p-0" aria-label={t("pwa.closeNotice")} onClick={() => setVisible(false)} disabled={pending}><X className="h-4 w-4" /></Button>
     </div>
-  );
+    <p className="mt-2 text-xs text-slate-500">{t("announcement.refreshHint")}</p>
+    {failure ? <p className="mt-2 text-xs text-rose-700" role="alert">{t(`announcement.${failure}`)}</p> : null}
+    <Button className="mt-3" size="sm" disabled={pending} onClick={() => void refresh()}>{t(pending ? "announcement.refreshing" : failure ? "announcement.retry" : "announcement.refresh")}</Button>
+  </section>;
 };

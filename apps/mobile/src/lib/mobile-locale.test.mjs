@@ -21,6 +21,15 @@ describe("mobile locale translation", () => {
     expect(translateMobileText("无状态", "ja")).toBe("状態なし");
   });
 
+  test.each([
+    ["本地草稿版本冲突", "Local draft version conflict", "ローカル下書きのバージョンが競合しています"],
+    ["编辑器内容确认超时", "Editor content acknowledgement timed out", "エディター内容の確認がタイムアウトしました"],
+  ])("translates safe-update error %s through the production translator", (source, english, japanese) => {
+    expect(translateMobileText(source, "zh-CN")).toBe(source);
+    expect(translateMobileText(source, "en-US")).toBe(english);
+    expect(translateMobileText(source, "ja")).toBe(japanese);
+  });
+
   test("prefers specific mobile-only templates over broader templates", () => {
     expect(translateMobileText("已加载 12 / 40 条笔记", "en-US")).toBe("Loaded 12 of 40 notes");
     expect(translateMobileText("筛选：Pinned · 3 条", "en-US")).toBe("Filter: Pinned · 3 notes");

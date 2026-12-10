@@ -104,8 +104,16 @@ const env = {
   EDGE_EVER_ALLOW_UNAUTHENTICATED: runtimeEnvironment.EDGE_EVER_ALLOW_UNAUTHENTICATED,
 };
 
+const pendingTasks = new Set();
+const trackTask = (promise) => {
+  const task = Promise.resolve(promise);
+  pendingTasks.add(task);
+  const finished = () => pendingTasks.delete(task);
+  void task.then(finished, finished);
+  return task;
+};
 const executionContext = {
-  waitUntil: (promise) => Promise.resolve(promise).catch((error) => console.error("[self-hosted] background task failed", error)),
+  waitUntil: (promise) => trackTask(Promise.resolve(promise).catch((error) => console.error("[self-hosted] background task failed", error))),
   passThroughOnException: () => undefined,
 };
 
@@ -127,7 +135,19 @@ env.collabRestore = collaboration.restore;
 const COLLAB_SOCKET_PATH = /^\/api\/v1\/memos\/([^/]+)\/collab-ws$/;
 /** ws -> { memoId, connection, opened, ready, pending } */
 const collabSessions = new Map();
+// Keep transport lifetimes separate from sessions: room attachment can fail,
+// and a close callback can still be draining after its session was removed.
+const collabSockets = new Map();
+// Bounded wait for a peer's pong before starting the close handshake. The pong
+// is ordered behind every frame the peer already sent; a healthy peer answers
+// in well under a millisecond, and a silent one must not delay shutdown.
+const DRAIN_TIMEOUT_MS = 750;
 let collabConnectionSequence = 0;
+let shuttingDown = false;
+const shutdownResponse = () => new Response("Server is shutting down", {
+  status: 503,
+  headers: { Connection: "close" },
+});
 
 const authorizeCollabSocket = async (request, memoId) => {
   const sessionUrl = new URL(request.url);
@@ -225,6 +245,13 @@ const server = Bun.serve({
     // collabSessions so a socket only carries its note id and edit rights.
     perMessageDeflate: false,
     async open(ws) {
+      let finish;
+      const closed = new Promise((resolveClosed) => { finish = resolveClosed; });
+      collabSockets.set(ws, { closed, finish });
+      if (shuttingDown) {
+        ws.close(1001, "server_shutdown");
+        return;
+      }
       const connection = {
         id: ws.data.connectionId,
         canEdit: ws.data.canEdit,
@@ -272,6 +299,10 @@ const server = Bun.serve({
       for (const message of session.pending) session.room.receive(connection, message);
       session.pending.length = 0;
     },
+    pong(ws, data) {
+      const socket = collabSockets.get(ws);
+      if (socket && socket.drainNonce === Buffer.from(data).toString()) socket.finishDrain?.();
+    },
     message(ws, message) {
       const session = collabSessions.get(ws);
       if (!session) return;
@@ -288,52 +319,63 @@ const server = Bun.serve({
       session.room.receive(session.connection, bytes);
     },
     async close(ws) {
-      const session = collabSessions.get(ws);
-      collabSessions.delete(ws);
-      if (!session) return;
-      if (!session.ready) {
-        // The socket closed mid-attach; still detach once the room resolves.
-        try {
-          session.room = await session.opened;
-        } catch {
-          return;
+      try {
+        const session = collabSessions.get(ws);
+        collabSessions.delete(ws);
+        if (!session) return;
+        if (!session.ready) {
+          // The socket closed mid-attach; still detach once the room resolves.
+          try {
+            session.room = await session.opened;
+          } catch {
+            return;
+          }
         }
+        await collabRooms.close(session.memoId, session.connection);
+      } finally {
+        const socket = collabSockets.get(ws);
+        collabSockets.delete(ws);
+        socket?.finish();
       }
-      await collabRooms.close(session.memoId, session.connection);
     },
   },
   async fetch(request, server) {
-    const url = new URL(request.url);
-    if (process.env.EDGE_EVER_DEBUG_COLLAB) console.error("[debug] fetch", request.method, url.pathname, request.headers.get("upgrade"));
-    const collabMatch = COLLAB_SOCKET_PATH.exec(url.pathname);
-    if (collabMatch) {
-      if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
-        return new Response("Websocket upgrade required", { status: 426 });
+    if (shuttingDown) return shutdownResponse();
+    return trackTask((async () => {
+      const url = new URL(request.url);
+      if (process.env.EDGE_EVER_DEBUG_COLLAB) console.error("[debug] fetch", request.method, url.pathname, request.headers.get("upgrade"));
+      const collabMatch = COLLAB_SOCKET_PATH.exec(url.pathname);
+      if (collabMatch) {
+        if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+          return new Response("Websocket upgrade required", { status: 426 });
+        }
+        const memoId = decodeURIComponent(collabMatch[1]);
+        const authorization = await authorizeCollabSocket(request, memoId);
+        // Authorization can have been in flight when shutdown sealed intake.
+        if (shuttingDown) return shutdownResponse();
+        if (!authorization.ok) {
+          // A websocket client cannot read a response body, so the status is the
+          // whole contract: 401 signed out, 403 no write access, 404 not visible.
+          return new Response(authorization.message, { status: authorization.status });
+        }
+        if (process.env.EDGE_EVER_DEBUG_COLLAB) console.error("[debug] collab branch", JSON.stringify({ ua: request.headers.get("user-agent"), upgrade: request.headers.get("upgrade"), ext: request.headers.get("sec-websocket-extensions"), key: request.headers.get("sec-websocket-key"), origin: request.headers.get("origin"), cookie: Boolean(request.headers.get("cookie")) }));
+        const upgraded = server.upgrade(request, {
+          data: {
+            memoId,
+            canEdit: authorization.canEdit,
+            displayName: authorization.displayName,
+            actorLabel: authorization.actorLabel,
+            connectionId: `collab-${(collabConnectionSequence += 1)}`,
+          },
+        });
+        return upgraded ? undefined : new Response("Websocket upgrade failed", { status: 400 });
       }
-      const memoId = decodeURIComponent(collabMatch[1]);
-      const authorization = await authorizeCollabSocket(request, memoId);
-      if (!authorization.ok) {
-        // A websocket client cannot read a response body, so the status is the
-        // whole contract: 401 signed out, 403 no write access, 404 not visible.
-        return new Response(authorization.message, { status: authorization.status });
-      }
-      if (process.env.EDGE_EVER_DEBUG_COLLAB) console.error("[debug] collab branch", JSON.stringify({ ua: request.headers.get("user-agent"), upgrade: request.headers.get("upgrade"), ext: request.headers.get("sec-websocket-extensions"), key: request.headers.get("sec-websocket-key"), origin: request.headers.get("origin"), cookie: Boolean(request.headers.get("cookie")) }));
-      const upgraded = server.upgrade(request, {
-        data: {
-          memoId,
-          canEdit: authorization.canEdit,
-          displayName: authorization.displayName,
-          actorLabel: authorization.actorLabel,
-          connectionId: `collab-${(collabConnectionSequence += 1)}`,
-        },
-      });
-      return upgraded ? undefined : new Response("Websocket upgrade failed", { status: 400 });
-    }
 
-    if (url.pathname.startsWith("/api/") || url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) {
-      return fetchEdgeEverApp(request, env, executionContext);
-    }
-    return serveStatic(request);
+      if (url.pathname.startsWith("/api/") || url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) {
+        return fetchEdgeEverApp(request, env, executionContext);
+      }
+      return serveStatic(request);
+    })());
   },
 });
 
@@ -342,14 +384,67 @@ console.log(`[self-hosted] data directory: ${dataDirectory}`);
 console.log(`[self-hosted] storage backend: ${config.storageBackend}`);
 console.log(`[self-hosted] idle timeout: ${config.idleTimeout}s`);
 
-let shuttingDown = false;
 const shutdown = async (signal) => {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`[self-hosted] received ${signal}; shutting down`);
 
   try {
-    await server.stop();
+    // A client close event is not a server-side barrier, and a close frame can
+    // overtake application frames still in the pipe. A ping/pong round trip is
+    // ordered behind every byte the peer already sent, so drain it first (a
+    // short bound: a pong on a healthy peer is sub-millisecond), then run the
+    // close handlers before stopping HTTP. A peer that is already closing or
+    // silent must never extend shutdown beyond that bound.
+    while (collabSockets.size) {
+      await Promise.all([...collabSockets].map(async ([ws, socket]) => {
+        socket.drainNonce = crypto.randomUUID();
+        const drained = new Promise((resolveDrain) => { socket.finishDrain = resolveDrain; });
+        let timer;
+        try {
+          const expired = new Promise((resolveExpired) => {
+            timer = setTimeout(resolveExpired, DRAIN_TIMEOUT_MS);
+          });
+          try {
+            ws.ping(socket.drainNonce);
+          } catch {
+            // Already closing; the close callback below still completes.
+          }
+          await Promise.race([drained, socket.closed, expired]);
+        } finally {
+          clearTimeout(timer);
+          socket.finishDrain = null;
+        }
+        try {
+          ws.close(1001, "server_shutdown");
+        } catch {
+          // Already closing.
+        }
+      }));
+      await Promise.all([...collabSockets.values()].map((socket) => socket.closed));
+    }
+    // Bun 1.3.14 can retain pendingWebSockets after a server-side close and
+    // strand stop()'s promise even after every close callback has completed.
+    // Stop listening normally (never stop(true)), but use our handler/task
+    // barrier plus Bun's HTTP response count when that native counter is stale.
+    const nativeWebSocketsAtStop = server.pendingWebSockets;
+    const stopped = server.stop();
+    while (pendingTasks.size || server.pendingRequests) {
+      await Promise.allSettled([...pendingTasks]);
+      if (pendingTasks.size || server.pendingRequests) {
+        // Observe response-body completion on the next event-loop turn. This
+        // is a state barrier, not a time-based shutdown delay.
+        await new Promise((resolveTurn) => setImmediate(resolveTurn));
+      }
+    }
+    if (nativeWebSocketsAtStop === 0) {
+      await stopped;
+    } else {
+      void stopped.catch((error) => {
+        console.error("[self-hosted] server stop failed", error);
+        process.exitCode = 1;
+      });
+    }
     // Drain only accepted live edits. Historical collaboration cache rows may
     // be stale after successful HTTP/mobile saves and must never be replayed.
     await collaboration.shutdown();

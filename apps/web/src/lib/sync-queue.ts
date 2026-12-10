@@ -798,9 +798,11 @@ const acknowledgeClaimedQueueItem = (item: SyncQueueItem, result: SyncQueueResul
 
     if (current?.claimId === item.claimId && current.status === "syncing") {
       await localDb.syncQueue.delete(item.id);
-      if (item.kind !== "memo.create" && item.kind !== "memo.status") {
+      // Only a matching content-write acknowledgement may consume a draft.
+      // Restore, theme, metadata and other actions do not upload its body.
+      if (item.kind === "memo.update") {
         const draft = await localDb.drafts.get(item.memoId);
-        if (!draft || item.kind !== "memo.update" || isDraftCoveredByMemoUpdate(item, draft)) {
+        if (isDraftCoveredByMemoUpdate(item, draft)) {
           await localDb.drafts.delete(item.memoId);
         }
       }

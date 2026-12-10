@@ -5,6 +5,9 @@ import { runInNewContext } from "node:vm";
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
+import { createServer } from "node:http";
+import { fileURLToPath } from "node:url";
+import { randomUUID } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { normalizeDesktopUpdateProgress } from "./update-progress.mjs";
 import { UpdateDownloadPausedError } from "./update-resume.mjs";
@@ -189,6 +192,405 @@ const createUpdateHarness = ({ platform = "linux", env = {}, response = 1, verif
     ready: async () => { api.configureAutoUpdater(); await state.updateCheckInFlight; },
   };
 };
+
+// Exercise production main + preload + mounted guard. Only native IPC/storage
+// boundaries are replaced. A synchronous loopback request models sendSync:
+// the renderer cannot process another input between its checkpoint and commit.
+const createInstallHandoffHarness = async (platform) => {
+  const require = createRequire(import.meta.url);
+  const { chromium } = require("@playwright/test");
+  const web = fileURLToPath(new URL("../../../web/src/", import.meta.url));
+  const built = await Bun.build({ entrypoints: ["handoff-fixture"], target: "browser", format: "iife", write: false,
+    plugins: [{ name: "handoff-native-boundaries", setup(build) {
+      build.onResolve({ filter: /^react(?:-dom)?(?:\/|$)/ }, ({ path }) => ({ path: require.resolve(path) }));
+      build.onResolve({ filter: /^handoff-fixture$/ }, () => ({ path: "entry", namespace: "fixture" }));
+      build.onResolve({ filter: /^@\/lib\/api$/ }, ({ path }) => ({ path, namespace: "server" }));
+      build.onLoad({ filter: /.*/, namespace: "server" }, () => ({ loader: "js", contents:
+        `export class ApiRequestError extends Error{};export const getConfiguredDesktopApiBaseUrl=()=>"https://fixture.invalid";export const api={};` }));
+      build.onResolve({ filter: /^@\// }, ({ path }) => ({ path: `${web}${path.slice(2)}.ts` }));
+      build.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ loader: "tsx", resolveDir: web, contents: `
+        import React,{useEffect} from 'react';import {createRoot} from 'react-dom/client';
+        import {useDesktopUpdateInstallGuard} from '@/hooks/useDesktopUpdateInstallGuard';
+        import {localDb} from '@/lib/local-db';import {readWebRefreshState} from '@/lib/refresh-state';
+        import {registerEditorUpdateFlush,flushEditorForSafeUpdate} from '@/lib/update-install-flush';
+        import {setActiveSyncScope} from '@/lib/sync-preferences';
+        const h=window.__handoff;setActiveSyncScope('one');
+        const doc=text=>({type:'doc',content:[{type:'paragraph',content:[{type:'text',text}]}]});
+        const base={id:'note',notebookId:'inbox',title:'BASE',tags:[],contentJson:doc('BASE'),contentMarkdown:'BASE',contentText:'BASE',revision:3,contentHash:'base-hash',isDeleted:false,createdAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:00:00Z'};
+        h.sidecar=async(method,params)=>{
+          if(method==='memo.list')return {memos:params.trash?[]:[base],totalCount:params.trash?0:1};
+          if(method==='sync.status')return {pending:0,syncing:0,error:0,conflict:0};
+          throw Error('Unexpected native operation '+method);
+        };
+        h.read=async()=>({state:await readWebRefreshState('one'),draft:await localDb.drafts.get('note'),dirty:h.dirty,value:document.querySelector('input').value});
+        function App({scope='one'}){useDesktopUpdateInstallGuard(async()=>{},scope);useEffect(()=>{
+          h.stopEditor=registerEditorUpdateFlush(()=>flushEditorForSafeUpdate({isSaving:()=>false,isConflict:()=>false,isRealtime:()=>false,hasChanges:()=>h.dirty,save:async()=>{throw Error('New input must be saved separately')}}),()=>document.querySelector('input').value);
+          h.ready=true;return()=>h.stopEditor();
+        },[]);return <input id='editor' defaultValue='BASE' onChange={event=>{h.dirty=true;h.persisted=localDb.drafts.put({memoId:'note',expectedRevision:3,title:event.target.value,tagsText:'',contentJson:doc(event.target.value),updatedAt:'2026-01-02T00:00:00Z'});}}/>;}
+        const root=createRoot(document.getElementById('root'));h.changeScope=()=>root.render(<App scope='two'/>);h.unmount=()=>root.unmount();
+        h.transientEditor=()=>{h.stopEditor();const stop=registerEditorUpdateFlush(async()=>{});stop();};
+        root.render(<App/>);
+      ` }));
+    } }],
+  });
+  if (!built.success) throw new Error(built.logs.map(String).join("\n"));
+  const ipcMain = new EventEmitter();
+  const logging = deferred();
+  const releaseLog = deferred();
+  const installs = [];
+  const contents = new EventEmitter();
+  let destroyed = false;
+  contents.isDestroyed = () => destroyed;
+  let page;
+  const deliveries = new Set();
+  const deliveryErrors = [];
+  contents.send = (channel, payload) => {
+    const delivery = page.evaluate(({ channel, payload }) => window.__desktopIpc.emit(channel, {}, payload), { channel, payload });
+    deliveries.add(delivery);
+    delivery.then(() => deliveries.delete(delivery), (error) => { deliveries.delete(delivery); deliveryErrors.push(error); });
+  };
+  const server = createServer(async (request, response) => {
+    if (request.method !== "POST") { response.end('<div id="root"></div>'); return; }
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const { channel, payload } = JSON.parse(body);
+    const event = { sender: contents };
+    ipcMain.emit(channel, event, payload);
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify(event.returnValue ?? null));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const browser = await chromium.launch({ headless: true });
+  try {
+    page = await browser.newPage();
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.evaluate((preload) => {
+      const listeners = new Map();
+      const h = window.__handoff = { dirty: false, acknowledgements: 0, requests: [], commits: [], released: 0 };
+      const ipcRenderer = window.__desktopIpc = {
+        on(channel, listener) { const set = listeners.get(channel) ?? new Set(); set.add(listener); listeners.set(channel, set); },
+        removeListener(channel, listener) { listeners.get(channel)?.delete(listener); },
+        emit(channel, ...args) {
+          if (channel === 'desktop:update-install-prepare') h.requests.push(args[1]);
+          if (channel === 'desktop:update-install-finished') h.released++;
+          for (const listener of [...(listeners.get(channel) ?? [])]) listener(...args);
+        },
+        send(channel, payload) {
+          if (channel === 'desktop:update-install-prepared') h.acknowledgements++;
+          void fetch('/ipc', { method: 'POST', body: JSON.stringify({ channel, payload }) });
+        },
+        sendSync(channel, payload) {
+          if (channel !== 'desktop:update-install-commit') return false;
+          h.commits.push(payload);
+          const xhr = new XMLHttpRequest();xhr.open('POST', '/ipc', false);xhr.send(JSON.stringify({ channel, payload }));
+          return JSON.parse(xhr.responseText);
+        },
+        invoke(channel, method, params) { if(channel==='desktop:sidecar-request')return h.sidecar(method,params);throw Error(channel); },
+      };
+      new Function('require', preload)(() => ({ ipcRenderer, contextBridge: { exposeInMainWorld: (name, value) => { window[name] = value; } } }));
+    }, preloadSource);
+    await page.addScriptTag({ content: await built.outputs[0].text() });
+    await page.waitForFunction(() => window.__handoff.ready);
+    const state = {
+      ipcMain, randomUUID, setTimeout, clearTimeout, process: { platform },
+      mainWindow: { isDestroyed: () => false, webContents: contents },
+      updateState: "downloaded", windowsDownloadedUpdateVerified: true, updateInstallInProgress: false,
+      linuxUpdateTestMode: false, isQuitting: false,
+      writeDiagnostic: async (name) => { if (name === "update.install-sync-ready") { logging.resolve(); await releaseLog.promise; } },
+      showWindow: () => {}, app: { getLocale: () => "en-US", relaunch: () => installs.push("relaunch"), exit: () => installs.push("exit") },
+      dialog: { showMessageBox: async () => {} },
+      autoUpdater: { quitAndInstall: (...args) => { installs.push(args); } },
+    };
+    const api = runInNewContext(`${sourceBetween("const UPDATE_INSTALL_PREPARE_TIMEOUT_MS", "const trackDesktopUpdateDownload =")}\n({installDownloadedUpdate,relaunchDesktopApp});`, state);
+    return { ...api, page, state, installs, contents, ipcMain, logging: logging.promise, release: () => releaseLog.resolve(),
+      close: async () => {
+        destroyed = true;
+        contents.emit("destroyed");
+        releaseLog.resolve();
+        while (deliveries.size) await Promise.all([...deliveries]);
+        await browser.close();
+        await new Promise((resolve) => server.close(resolve));
+        if (deliveryErrors.length) throw new AggregateError(deliveryErrors, "Native IPC fixture delivery failed");
+      } };
+  } catch (error) {
+    await browser.close();await new Promise((resolve) => server.close(resolve));throw error;
+  }
+};
+
+const createMainHandoffHarness = ({ platform = "linux", canCommit = () => true, legacy = false, failDiagnostic = false, failNative = false } = {}) => {
+  const ipcMain = new EventEmitter();
+  const ipcRenderer = new EventEmitter();
+  const contents = new EventEmitter();
+  const sent = [];
+  const nativeCalls = [];
+  const replies = [];
+  const timers = new Set();
+  const logging = deferred();
+  const releaseLog = deferred();
+  contents.isDestroyed = () => false;
+  contents.send = (channel, payload) => { sent.push({ channel, payload }); ipcRenderer.emit(channel, {}, payload); };
+  ipcRenderer.send = (channel, payload) => ipcMain.emit(channel, { sender: contents }, payload);
+  ipcRenderer.sendSync = (channel, payload) => {
+    const event = { sender: contents };
+    // Electron sends the synchronous reply on the first setter invocation, not
+    // on return from the JS listener. Capture that exact point in the trace.
+    Object.defineProperty(event, "returnValue", { set: (value) => replies.push({ value, nativeCalls: [...nativeCalls] }) });
+    const first = replies.length;
+    ipcMain.emit(channel, event, payload);
+    return replies[first]?.value;
+  };
+  const from = preloadSource.indexOf("  onUpdateInstallPrepare:");
+  const to = preloadSource.indexOf("  sidecarRequest:", from);
+  const bridge = runInNewContext(`({${preloadSource.slice(from, to)}})`, { ipcRenderer });
+  const stop = bridge.onUpdateInstallPrepare(async () => ({ ok: true, pending: 0, ...(legacy ? {} : { canCommit }) }));
+  const state = {
+    ipcMain, randomUUID, process: { platform },
+    setTimeout: (callback) => { timers.add(callback);return callback; }, clearTimeout: (callback) => timers.delete(callback),
+    mainWindow: { isDestroyed: () => false, webContents: contents }, updateState: "downloaded",
+    windowsDownloadedUpdateVerified: true, updateInstallInProgress: false, linuxUpdateTestMode: false, isQuitting: false,
+    writeDiagnostic: async (name) => {
+      if (name !== "update.install-sync-ready") return;
+      logging.resolve();await releaseLog.promise;if (failDiagnostic) throw Error("diagnostic failure");
+    },
+    showWindow: () => {}, dialog: { showMessageBox: async () => {} },
+    app: { getLocale: () => "en-US", relaunch: () => nativeCalls.push("relaunch"), exit: () => nativeCalls.push("exit") },
+    autoUpdater: { quitAndInstall: () => { if (failNative) throw Error("native failure"); nativeCalls.push("install"); } },
+  };
+  const api = runInNewContext(`${sourceBetween("const UPDATE_INSTALL_PREPARE_TIMEOUT_MS", "const trackDesktopUpdateDownload =")}\n({installDownloadedUpdate,relaunchDesktopApp});`, state);
+  return { ...api, state, ipcMain, contents, sent, nativeCalls, replies, timers, logging: logging.promise,
+    release: () => releaseLog.resolve(), stop, setFailNative: (value) => { failNative = value; } };
+};
+
+describe("WEB-01 one-shot main/preload commit contract", () => {
+  test("synchronous IPC replies exactly once after the native commit", async () => {
+    const h = createMainHandoffHarness();
+    const pending = h.installDownloadedUpdate();
+    await h.logging;
+    h.release();
+    expect(await pending).toEqual({ started: true });
+    expect(h.replies).toEqual([{ value: { ok: true, reason: null, pending: 0 }, nativeCalls: ["install"] }]);
+    h.stop();
+  });
+
+  test("late commit cannot use an expired request and retry remains available", async () => {
+    const h = createMainHandoffHarness();
+    const pending = h.installDownloadedUpdate();
+    await h.logging;
+    for (const expire of [...h.timers]) expire();
+    expect(await pending).toMatchObject({ started: false, reason: "sync-timeout" });
+    expect(h.nativeCalls).toEqual([]);
+    h.release();
+    await Promise.resolve();
+    const requestId = h.sent.find(({ channel }) => channel === "desktop:update-install-prepare").payload.requestId;
+    const late = { sender: h.contents };
+    h.ipcMain.emit("desktop:update-install-commit", late, { requestId, ok: true });
+    expect(late.returnValue.ok).toBe(false);
+    expect(await h.installDownloadedUpdate()).toEqual({ started: true });
+    expect(h.nativeCalls).toEqual(["install"]);
+    expect(h.timers.size).toBe(0);
+    h.stop();
+  });
+
+  test("another sender cannot consume the real renderer's commit request", async () => {
+    const h = createMainHandoffHarness();
+    const pending = h.installDownloadedUpdate();
+    await h.logging;
+    const requestId = h.sent.find(({ channel }) => channel === "desktop:update-install-prepare").payload.requestId;
+    const forged = { sender: {} };
+    h.ipcMain.emit("desktop:update-install-commit", forged, { requestId, ok: true });
+    expect(forged.returnValue.ok).toBe(false);
+    expect(h.nativeCalls).toEqual([]);
+    h.release();
+    expect(await pending).toEqual({ started: true });
+    expect(h.nativeCalls).toEqual(["install"]);
+    h.stop();
+  });
+
+  test.each(["failDiagnostic", "failNative"])("%s cancels without leaving a quit flag or live authorization", async (failure) => {
+    const h = createMainHandoffHarness({ [failure]: true });
+    const pending = h.installDownloadedUpdate();
+    await h.logging;
+    h.release();
+    expect(await pending).toMatchObject({ started: false });
+    expect(h.nativeCalls).toEqual([]);
+    expect(h.state.isQuitting).toBe(false);
+    expect(h.state.updateInstallInProgress).toBe(false);
+    expect(h.timers.size).toBe(0);
+    expect(h.ipcMain.listenerCount("desktop:update-install-prepared")).toBe(0);
+    h.stop();
+  });
+
+  test("Windows trust revoked during preparation cannot reach native install", async () => {
+    const h = createMainHandoffHarness({ platform: "win32" });
+    const pending = h.installDownloadedUpdate();
+    await h.logging;
+    h.state.windowsDownloadedUpdateVerified = false;
+    h.release();
+    expect(await pending).toMatchObject({ started: false });
+    expect(h.nativeCalls).toEqual([]);
+    expect(h.state.isQuitting).toBe(false);
+    h.stop();
+  });
+
+  test("relaunch uses the same final synchronous checkpoint", async () => {
+    const allowed = createMainHandoffHarness();
+    expect(await allowed.relaunchDesktopApp()).toEqual({ started: true });
+    expect(allowed.nativeCalls).toEqual(["relaunch", "exit"]);
+    allowed.stop();
+    const blocked = createMainHandoffHarness({ canCommit: () => false });
+    expect(await blocked.relaunchDesktopApp()).toMatchObject({ started: false });
+    expect(blocked.nativeCalls).toEqual([]);
+    expect(blocked.state.isQuitting).toBe(false);
+    blocked.stop();
+  });
+});
+
+// WEB-01: a prepared acknowledgement must not authorize a later dirty editor.
+for (const platform of ["linux", "win32"]) {
+  test(`${platform} WEB-01 cancels install for input after the renderer acknowledgement`, async () => {
+    const h = await createInstallHandoffHarness(platform);
+    try {
+      const pending = h.installDownloadedUpdate();
+      await h.logging;
+      expect((await h.page.evaluate(() => window.__handoff.read())).state.unqueuedDrafts).toBe(0);
+      await h.page.locator("#editor").fill("NEW_AFTER_RENDERER_ACK");
+      await h.page.evaluate(() => window.__handoff.persisted);
+      h.release();
+      const result = await pending;
+      expect(h.installs).toEqual([]);
+      expect(result).toMatchObject({ started: false });
+      expect(h.state.isQuitting).toBe(false);
+      const after = await h.page.evaluate(() => window.__handoff.read());
+      expect(after.dirty).toBe(true);
+      expect(after.value).toBe("NEW_AFTER_RENDERER_ACK");
+      expect(after.draft.title).toBe("NEW_AFTER_RENDERER_ACK");
+      expect(after.state.unqueuedDrafts).toBe(1);
+    } finally { await h.close(); }
+  }, 30_000);
+
+  test(`${platform} WEB-01 unchanged renderer commits once through synchronous IPC`, async () => {
+    const h = await createInstallHandoffHarness(platform);
+    try {
+      const pending = h.installDownloadedUpdate();
+      await h.logging;
+      expect(await h.installDownloadedUpdate()).toMatchObject({ started: false, reason: "in-progress" });
+      h.release();
+      expect(await pending).toEqual({ started: true });
+      expect(h.installs).toEqual([[platform === "win32", true]]);
+      expect(h.state.isQuitting).toBe(true);
+      await h.page.waitForFunction(() => window.__handoff.released === 1);
+      const commits = await h.page.evaluate(() => window.__handoff.commits);
+      expect(commits).toHaveLength(1);
+      expect(commits[0].ok).toBe(true);
+      const replay = { sender: h.contents };
+      h.ipcMain.emit("desktop:update-install-commit", replay, commits[0]);
+      expect(replay.returnValue.ok).toBe(false);
+      expect(h.installs).toHaveLength(1);
+      expect(h.ipcMain.listenerCount("desktop:update-install-prepared")).toBe(0);
+      expect(h.ipcMain.listenerCount("desktop:update-install-cancel")).toBe(0);
+    } finally { await h.close(); }
+  }, 30_000);
+
+  for (const lifecycle of ["scope", "unmount", "transient-editor"]) {
+    test(`${platform} WEB-01 cancels post-ack ${lifecycle} lifecycle`, async () => {
+      const h = await createInstallHandoffHarness(platform);
+      try {
+        if (lifecycle === "transient-editor") await h.page.evaluate(() => window.__handoff.stopEditor());
+        const pending = h.installDownloadedUpdate();
+        await h.logging;
+        await h.page.evaluate((lifecycle) => {
+          if (lifecycle === "scope") window.__handoff.changeScope();
+          else if (lifecycle === "unmount") window.__handoff.unmount();
+          else window.__handoff.transientEditor();
+        }, lifecycle);
+        if (lifecycle === "scope") await h.page.waitForFunction(() => window.__handoff.released > 0);
+        h.release();
+        expect(await pending).toMatchObject({ started: false });
+        expect(h.installs).toEqual([]);
+        expect(h.state.isQuitting).toBe(false);
+        expect(h.state.updateInstallInProgress).toBe(false);
+      } finally { await h.close(); }
+    }, 30_000);
+  }
+}
+
+test("WEB-01 legacy preparation without commit capability fails closed", async () => {
+  const h = await createInstallHandoffHarness("linux");
+  try {
+    await h.page.evaluate(() => {
+      window.__handoff.unmount();
+      window.__handoff.stopLegacy = window.edgeeverDesktop.onUpdateInstallPrepare(async () => ({ ok: true, pending: 0 }));
+    });
+    h.release();
+    expect(await h.installDownloadedUpdate()).toMatchObject({ started: false });
+    expect(h.installs).toEqual([]);
+    expect(h.state.isQuitting).toBe(false);
+  } finally { await h.close(); }
+}, 30_000);
+
+describe("desktop relaunch safety", () => {
+  const createRelaunchHarness = (preparation) => {
+    const calls = [];
+    const state = {
+      isQuitting: false,
+      prepareRendererForUpdateInstall: async (commit) => {
+        const result = await (typeof preparation === "function" ? preparation() : preparation);
+        if (result.ok && result.pending === 0) commit();
+        return result;
+      },
+      showUpdateSyncBlockedDialog: async (result) => { calls.push({ blocked: result }); },
+      writeDiagnostic: async () => {},
+      app: { relaunch: () => { calls.push("relaunch"); }, exit: () => { calls.push("exit"); } },
+    };
+    const relaunch = runInNewContext(`
+      ${sourceBetween("const relaunchDesktopApp =", "const trackDesktopUpdateDownload =")}
+      relaunchDesktopApp;`, state);
+    return { state, calls, relaunch };
+  };
+
+  test.each([
+    { ok: false, reason: "sync-conflict", pending: 1 },
+    { ok: false, reason: "renderer-unavailable", pending: 0 },
+    { ok: true, reason: null, pending: 1 },
+  ])("blocks restart when preparation is not safe (%j)", async (preparation) => {
+    const harness = createRelaunchHarness(preparation);
+    await harness.relaunch();
+    expect(harness.calls).not.toContain("relaunch");
+    expect(harness.calls).not.toContain("exit");
+    expect(harness.calls).toContainEqual({ blocked: preparation });
+    expect(harness.state.isQuitting).toBe(false);
+  });
+
+  test("blocks restart when preparation throws", async () => {
+    const harness = createRelaunchHarness(async () => { throw new Error("unavailable"); });
+    await harness.relaunch();
+    expect(harness.calls).not.toContain("relaunch");
+    expect(harness.calls).not.toContain("exit");
+    expect(harness.state.isQuitting).toBe(false);
+  });
+
+  test("the relaunch IPC reports cancellation instead of success when sync is blocked", async () => {
+    let handler;
+    runInNewContext(sourceBetween('ipcMain.handle("desktop:relaunch"', 'ipcMain.handle("desktop:stage-resource-begin"'), {
+      ipcMain: { handle: (_channel, next) => { handler = next; } },
+      relaunchDesktopApp: async () => ({ started: false, reason: "sync-conflict", pending: 1 }),
+    });
+    expect(await handler()).toMatchObject({ scheduled: false });
+  });
+
+  test("waits for sync, then relaunches only after success", async () => {
+    const gate = deferred();
+    const harness = createRelaunchHarness(() => gate.promise);
+    const result = harness.relaunch();
+    await Promise.resolve();
+    expect(harness.state.isQuitting).toBe(false);
+    expect(harness.calls).toEqual([]);
+    gate.resolve({ ok: true, reason: null, pending: 0 });
+    await result;
+    expect(harness.state.isQuitting).toBe(true);
+    expect(harness.calls).toEqual(["relaunch", "exit"]);
+  });
+});
 
 describe("desktop update flow", () => {
   test("installs the macOS executor route and preserves pause state across upstream cancellation errors", async () => {

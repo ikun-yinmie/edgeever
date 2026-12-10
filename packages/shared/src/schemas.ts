@@ -333,6 +333,13 @@ export const InstanceAdminSettingsUpdateSchema = z
     registrationCodeRequired: z.boolean().optional(),
     siteName: z.string().trim().max(60).nullable().optional(),
     siteDescription: z.string().trim().max(300).nullable().optional(),
+    announcementEnabled: z.boolean().optional(),
+    announcementTitle: z.string().trim().max(120).optional(),
+    announcementContent: z.string().trim().max(5000).optional(),
+    announcementClientVersion: z.string().trim().refine(
+      (value) => !value || /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(value),
+      "Client version must use X.Y.Z without a prefix, suffix or leading zeros.",
+    ).transform((value) => value || null).nullable().optional(),
     siteIcon: z
       .string()
       .max(400_000)

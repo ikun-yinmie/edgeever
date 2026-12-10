@@ -25,7 +25,7 @@ import { DEFAULT_MEMO_TITLE, getNotebookDescendantIds, hasDiagramDocumentMarker,
 import type { MemoTask, MemoTaskMark } from "@edgeever/shared/memo-tasks";
 import { prepareMobileTaskUpdate } from "../lib/mobile-task-update";
 import { MOBILE_UI_METRICS, toggleMobileMemoFilterMode } from "@edgeever/shared/mobile-ui";
-import { clearMobileMemoDraft, readMobileMemoDraft, type MobileMemoDraft } from "../lib/mobile-drafts";
+import { clearMobileMemoDraft, hasMobileLocalDrafts, readMobileMemoDraft, type MobileMemoDraft } from "../lib/mobile-drafts";
 import {
   readMobileImageCompressionEnabled,
   readMobileMemoListDensity,
@@ -44,6 +44,7 @@ import {
   getMobileSyncErrorMessage,
   isMobileSyncConflictError,
   listMobileSyncQueueItems,
+  loadMobileSyncQueueSummary,
   markMobileMemoUpdateConflict,
   markMobileMemoUpdateError,
   queueMobileMemoUpdate,
@@ -84,6 +85,8 @@ import {
 } from "../lib/mobile-web-clip";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
 import { useMobileAutomaticSync } from "../hooks/useMobileAutomaticSync";
+import { useMobileClientUpdateGuard } from "../hooks/useMobileClientUpdateGuard";
+import { mobileClientUpdateSafety } from "../lib/mobile-update-safety";
 import { useMobileLocalMirrorSync } from "../hooks/useMobileLocalMirrorSync";
 import { useMobileWorkspaceSelection } from "../hooks/useMobileWorkspaceSelection";
 import {
@@ -221,6 +224,18 @@ export const WorkspaceScreen = ({
     dataScope,
     onMemoIdRemapped: handleMemoIdRemapped,
     syncQueueScope,
+  });
+  useMobileClientUpdateGuard({
+    hasActiveEditor: () => createOpen || Boolean(richEditingSession) || taskSavePendingRef.current
+      || queryClient.isMutating() > 0 || mobileClientUpdateSafety.hasActiveEditor(),
+    flushActiveEditor: () => mobileClientUpdateSafety.flushActiveEditors(),
+    hasLocalDrafts: () => hasMobileLocalDrafts(dataScope, async (memoId) => Boolean(await resolveLocalMemo(dataScope, memoId))),
+    verifyOnline: async () => {
+      if (!client) throw new Error("Client is not ready");
+      await client.getInstanceHealth();
+    },
+    syncAllPending: runForcedSync,
+    readSummary: () => loadMobileSyncQueueSummary(syncQueueScope),
   });
   const {
     initialSyncError: initialMirrorSyncError,

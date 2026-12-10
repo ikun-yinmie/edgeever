@@ -173,7 +173,7 @@ export default defineConfig({
     developmentServiceWorkerReset,
     react(),
     VitePWA({
-      registerType: "autoUpdate",
+      registerType: "prompt",
       includeAssets: [],
       includeManifestIcons: false,
       manifest: {

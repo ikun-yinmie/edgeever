@@ -88,17 +88,25 @@ contextBridge.exposeInMainWorld("edgeeverDesktop", Object.freeze({
     return () => ipcRenderer.removeListener("desktop:update-status-changed", listener);
   },
   onUpdateInstallPrepare: (callback) => {
+    const requests = new Map();
+    let active = true;
     const listener = async (_event, payload) => {
-      if (typeof payload?.requestId !== "string") return;
+      if (typeof payload?.requestId !== "string" || requests.has(payload.requestId)) return;
+      const request = {};
+      requests.set(payload.requestId, request);
       try {
         const result = await callback();
+        if (!active || requests.get(payload.requestId) !== request) return;
+        request.canCommit = result?.canCommit;
         ipcRenderer.send("desktop:update-install-prepared", {
           requestId: payload.requestId,
           ok: result?.ok === true,
           reason: typeof result?.reason === "string" ? result.reason : null,
           pending: Number.isFinite(result?.pending) ? result.pending : 0,
+          commitProtocol: payload.commitProtocol === 1 && typeof request.canCommit === "function" ? 1 : null,
         });
       } catch {
+        if (!active || requests.get(payload.requestId) !== request) return;
         ipcRenderer.send("desktop:update-install-prepared", {
           requestId: payload.requestId,
           ok: false,
@@ -107,8 +115,28 @@ contextBridge.exposeInMainWorld("edgeeverDesktop", Object.freeze({
         });
       }
     };
+    const commit = (_event, payload) => {
+      const request = requests.get(payload?.requestId);
+      if (!request) return;
+      requests.delete(payload.requestId);
+      let ok = false;
+      try { ok = active && request.canCommit?.() === true; } catch { /* fail closed */ }
+      // No Promise/await here: input and React lifecycle cannot run between the
+      // live checkpoint above and the main process's one-shot native commit.
+      ipcRenderer.sendSync("desktop:update-install-commit", { requestId: payload.requestId, ok });
+    };
+    const finished = (_event, payload) => { requests.delete(payload?.requestId); };
     ipcRenderer.on("desktop:update-install-prepare", listener);
-    return () => ipcRenderer.removeListener("desktop:update-install-prepare", listener);
+    ipcRenderer.on("desktop:update-install-commit", commit);
+    ipcRenderer.on("desktop:update-install-finished", finished);
+    return () => {
+      active = false;
+      ipcRenderer.removeListener("desktop:update-install-prepare", listener);
+      ipcRenderer.removeListener("desktop:update-install-commit", commit);
+      ipcRenderer.removeListener("desktop:update-install-finished", finished);
+      for (const requestId of requests.keys()) ipcRenderer.send("desktop:update-install-cancel", { requestId });
+      requests.clear();
+    };
   },
   sidecarRequest: (method, params = {}) => ipcRenderer.invoke("desktop:sidecar-request", method, params),
   beginStagedResource: (input) => ipcRenderer.invoke("desktop:stage-resource-begin", input),

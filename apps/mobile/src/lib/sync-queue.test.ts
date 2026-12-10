@@ -3,10 +3,11 @@ import { ApiRequestError } from "@edgeever/client";
 import type { MemoDetail } from "@edgeever/shared";
 
 const storage = new Map<string, string>();
+let beforeStorageRead: ((key: string) => Promise<void>) | undefined;
 
 mock.module("@react-native-async-storage/async-storage", () => ({
   default: {
-    getItem: async (key: string) => storage.get(key) ?? null,
+    getItem: async (key: string) => { await beforeStorageRead?.(key); return storage.get(key) ?? null; },
     removeItem: async (key: string) => {
       storage.delete(key);
     },
@@ -23,12 +24,14 @@ const {
   discardMobileMemoConflict,
   getMobileConflictDraftClipboardText,
   listMobileSyncQueueItems,
+  loadMobileSyncQueueSummary,
   markMobileMemoUpdateError,
   queueMobileMemoCreate,
   queueMobileMemoUpdate,
   syncMobileQueuedChanges,
 } = await import("./sync-queue");
 const { writeMobileMemoDraft, clearMobileMemoDraft } = await import("./mobile-drafts");
+const { createMobileClientUpdateSafety } = await import("./mobile-update-safety");
 
 const basePayload = {
   memoId: "memo-1",
@@ -42,6 +45,7 @@ const basePayload = {
 
 beforeEach(() => {
   storage.clear();
+  beforeStorageRead = undefined;
 });
 
 test("keeps pending updates isolated by instance", async () => {
@@ -50,6 +54,60 @@ test("keeps pending updates isolated by instance", async () => {
 
   expect((await listMobileSyncQueueItems("https://one.example"))[0]?.payload.title).toBe("First");
   expect((await listMobileSyncQueueItems("https://two.example"))[0]?.payload.title).toBe("Second instance");
+});
+
+test("queue intent revokes handoff while waiting for storage and preserves the eventual payload", async () => {
+  const safety = createMobileClientUpdateSafety();
+  safety.registerGuard(async () => null);
+  const isCurrent = safety.createHandoffCheckpoint();
+  expect(isCurrent()).toBe(true);
+  let entered!: () => void;
+  let resume!: () => void;
+  const paused = new Promise<void>((resolve) => { entered = resolve; });
+  const released = new Promise<void>((resolve) => { resume = resolve; });
+  beforeStorageRead = async () => { beforeStorageRead = undefined; entered(); await released; };
+  const save = queueMobileMemoUpdate("https://one.example", basePayload);
+  expect(isCurrent()).toBe(false);
+  await paused;
+  expect(isCurrent()).toBe(false);
+  resume();
+  await save;
+  expect(isCurrent()).toBe(false);
+  expect((await listMobileSyncQueueItems("https://one.example"))[0]?.payload).toEqual(basePayload);
+  expect(safety.createHandoffCheckpoint()()).toBe(true);
+});
+
+test("an unchanged empty force-sync does not revoke handoff", async () => {
+  const safety = createMobileClientUpdateSafety();
+  safety.registerGuard(async () => null);
+  const isCurrent = safety.createHandoffCheckpoint();
+  await syncMobileQueuedChanges({} as never, "https://one.example", { force: true });
+  expect(isCurrent()).toBe(true);
+});
+
+test("failed queue intent cannot restore the previous handoff authorization", async () => {
+  const safety = createMobileClientUpdateSafety();
+  safety.registerGuard(async () => null);
+  const isCurrent = safety.createHandoffCheckpoint();
+  beforeStorageRead = async () => { beforeStorageRead = undefined; throw new Error("native read failed"); };
+  await expect(queueMobileMemoUpdate("https://one.example", basePayload)).rejects.toThrow("native read failed");
+  expect(isCurrent()).toBe(false);
+  expect(safety.createHandoffCheckpoint()()).toBe(true);
+});
+
+test("legacy queue migration revokes an existing handoff checkpoint", async () => {
+  await queueMobileMemoUpdate("https://legacy.example", basePayload);
+  const legacy = storage.get("edgeever.mobile.syncQueue.v2:https%3A%2F%2Flegacy.example")!;
+  storage.clear();
+  storage.set("edgeever.mobile.syncQueue.v1", legacy);
+  const safety = createMobileClientUpdateSafety();
+  safety.registerGuard(async () => null);
+  const isCurrent = safety.createHandoffCheckpoint();
+  expect(isCurrent()).toBe(true);
+  expect((await loadMobileSyncQueueSummary("https://one.example")).pending).toBe(1);
+  expect(isCurrent()).toBe(false);
+  expect(storage.has("edgeever.mobile.syncQueue.v1")).toBe(false);
+  expect((await listMobileSyncQueueItems("https://one.example"))[0]?.payload).toEqual(basePayload);
 });
 
 test("keeps a stale mobile edit as an explicit conflict without overwriting the cloud note", async () => {

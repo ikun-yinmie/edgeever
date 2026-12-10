@@ -18,7 +18,7 @@ import {
   cancelMobileEditorUpload,
   flushMobileEditor,
 } from "../lib/mobile-editor-controller";
-import { clearMobileMemoDraft, writeMobileMemoDraft, type MobileMemoDraft } from "../lib/mobile-drafts";
+import { clearMobileMemoDraft, readMobileMemoDraft, writeMobileMemoDraft, type MobileMemoDraft } from "../lib/mobile-drafts";
 import { prepareUploadAsset } from "../lib/mobile-image-upload";
 import { useMobileLocale } from "../lib/mobile-locale";
 import { useSession } from "../lib/session";
@@ -31,6 +31,7 @@ import { resolveEditorCloseAction } from "./mobile-editor-close";
 import { useMobileEditorResourceActions } from "./useMobileEditorResourceActions";
 import { useMobileEditorUploadAsset } from "./useMobileEditorUploadAsset";
 import { useMobileSelectionAi } from "./useMobileSelectionAi";
+import { useMobileUpdateEditor } from "./useMobileClientUpdateGuard";
 import {
   createOnceProtectedResourceFailureNotifier,
   type ProtectedResourceLoadFailure,
@@ -125,6 +126,13 @@ export const useMobileRichEditor = ({
   const contentSnapshotRef = useRef(JSON.stringify(contentJsonRef.current));
   const dirtyRef = useRef(Boolean(restoredDraft));
   const flushResolverRef = useRef<(() => void) | null>(null);
+  const flushInFlightRef = useRef<Promise<boolean> | null>(null);
+  const flushAckRef = useRef(0);
+  const draftQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const draftErrorRef = useRef<unknown>(null);
+  const ownedDraftRef = useRef<string | null>(null);
+  const pendingDraftClearRef = useRef<string | null>(null);
+  const savedSnapshotRef = useRef<string | null>(null);
   const savingRef = useRef(false);
   const uploadingRef = useRef(false);
   const closingRef = useRef(false);
@@ -193,6 +201,9 @@ export const useMobileRichEditor = ({
     contentMarkdownRef.current = nextDraft?.contentMarkdown ?? memo.contentMarkdown ?? "";
     contentSnapshotRef.current = JSON.stringify(nextContentJson);
     dirtyRef.current = Boolean(nextDraft);
+    savedSnapshotRef.current = null;
+    ownedDraftRef.current = null;
+    pendingDraftClearRef.current = null;
     setTitle(resolveEditableMemoTitle(nextDraft?.title ?? memo.title));
     setTagsText(nextDraft?.tagsText ?? memo.tags.join(", ") ?? "");
     setNotebookId(nextDraft?.notebookId ?? memo.notebookId ?? "");
@@ -226,11 +237,42 @@ export const useMobileRichEditor = ({
     }
   }, [active, alreadyReady, editorRef, initialDraft, initialFocus, memo]);
 
+  const currentSnapshot = () => JSON.stringify([
+    contentSnapshotRef.current, titleRef.current.trim(), notebookIdRef.current, tagsTextRef.current,
+  ]);
+  const queueDraftOperation = (operation: () => Promise<void>) => {
+    const next = draftQueueRef.current.then(operation);
+    draftQueueRef.current = next.then(
+      () => { draftErrorRef.current = null; },
+      (error: unknown) => { draftErrorRef.current = error; },
+    );
+    return next;
+  };
+  const persistCurrentDraft = () => {
+    if (!dirtyRef.current || currentSnapshot() === savedSnapshotRef.current) return Promise.resolve();
+    return queueDraftOperation(async () => {
+      const currentMemo = memoBaseRef.current;
+      // Recheck after earlier native puts/deletes have acknowledged completion.
+      if (!currentMemo || !dirtyRef.current || currentSnapshot() === savedSnapshotRef.current) return;
+      const existing = await readMobileMemoDraft(currentMemo.id);
+      if (existing && existing.expectedRevision !== currentMemo.revision && JSON.stringify(existing) !== ownedDraftRef.current) {
+        throw Error("本地草稿版本冲突");
+      }
+      const draft = {
+        memoId: currentMemo.id, expectedRevision: currentMemo.revision,
+        title: titleRef.current.trim(), contentMarkdown: contentMarkdownRef.current,
+        notebookId: notebookIdRef.current, tagsText: tagsTextRef.current, updatedAt: new Date().toISOString(),
+      };
+      await writeMobileMemoDraft(draft);
+      ownedDraftRef.current = JSON.stringify(draft);
+    });
+  };
   const persistDraft = async (contentJson: TiptapDoc) => {
     const currentMemo = memoBaseRef.current;
     if (!active || !currentMemo) {
       return;
     }
+    flushAckRef.current++;
     const contentSnapshot = JSON.stringify(contentJson);
     if (contentSnapshot === contentSnapshotRef.current) {
       flushResolverRef.current?.();
@@ -245,14 +287,8 @@ export const useMobileRichEditor = ({
     setError(null);
     flushResolverRef.current?.();
     flushResolverRef.current = null;
-    await writeMobileMemoDraft({
-      memoId: currentMemo.id,
-      expectedRevision: currentMemo.revision,
-      title: titleRef.current.trim(),
-      contentMarkdown: contentMarkdownRef.current,
-      notebookId: notebookIdRef.current,
-      tagsText: tagsTextRef.current,
-      updatedAt: new Date().toISOString(),
+    await persistCurrentDraft().catch((error: unknown) => {
+      setError(error instanceof Error ? error.message : "保存失败");
     });
   };
 
@@ -264,12 +300,18 @@ export const useMobileRichEditor = ({
     if (!dirtyRef.current) {
       return currentMemo;
     }
-    const dirtyGenerationAtStart = contentSnapshotRef.current;
     savingRef.current = true;
     setSaving(true);
     setError(null);
 
     try {
+      await draftQueueRef.current;
+      if (draftErrorRef.current) throw draftErrorRef.current;
+      const dirtyGenerationAtStart = currentSnapshot();
+      const submittedDraft = {
+        title: titleRef.current.trim(), contentMarkdown: contentMarkdownRef.current,
+        notebookId: notebookIdRef.current, tagsText: tagsTextRef.current,
+      };
       const savedMemo = await updateMutation.mutateAsync({
         memo: currentMemo,
         payload: {
@@ -281,17 +323,29 @@ export const useMobileRichEditor = ({
         },
       });
       memoBaseRef.current = savedMemo;
-      await clearMobileMemoDraft(currentMemo.id);
-      if (contentSnapshotRef.current === dirtyGenerationAtStart) {
-        dirtyRef.current = false;
-        setDirty(false);
-      } else {
-        dirtyRef.current = true;
-        setDirty(true);
-      }
+      savedSnapshotRef.current = dirtyGenerationAtStart;
+      await queueDraftOperation(async () => {
+        const draft = await readMobileMemoDraft(currentMemo.id);
+        // A failed native delete may retain this exact submitted draft after
+        // the server revision advances. Never extend that permission to a replacement.
+        if (draft && (draft.expectedRevision === currentMemo.revision || JSON.stringify(draft) === pendingDraftClearRef.current) &&
+          Object.entries(submittedDraft).every(([key, value]) => draft[key as keyof MobileMemoDraft] === value)) {
+          pendingDraftClearRef.current = JSON.stringify(draft);
+          await clearMobileMemoDraft(currentMemo.id);
+          pendingDraftClearRef.current = null;
+        }
+      });
+      // A DOM edit may not have crossed the bridge during the native delete.
+      if (!await flushEditor()) throw Error("编辑器内容确认超时");
+      const hasNewInput = currentSnapshot() !== dirtyGenerationAtStart;
+      dirtyRef.current = hasNewInput;
+      setDirty(hasNewInput);
+      if (hasNewInput) await persistCurrentDraft();
       setDraftRestored(false);
-      return savedMemo;
+      return hasNewInput ? null : savedMemo;
     } catch (saveError) {
+      // Surface this attempt's failure without poisoning a later user retry.
+      draftErrorRef.current = null;
       closingRef.current = false;
       setError(saveError instanceof Error ? saveError.message : "保存失败");
       return null;
@@ -305,7 +359,19 @@ export const useMobileRichEditor = ({
     }
   };
 
-  const flushEditor = () => flushMobileEditor(editorRef, flushResolverRef);
+  const flushEditor = () => {
+    if (flushInFlightRef.current) return flushInFlightRef.current;
+    const previousAck = flushAckRef.current;
+    const pending = flushMobileEditor(editorRef, flushResolverRef)
+      .then(() => flushAckRef.current !== previousAck)
+      .finally(() => { flushInFlightRef.current = null; });
+    flushInFlightRef.current = pending;
+    return pending;
+  };
+  useMobileUpdateEditor(active, async () => {
+    await flushEditor();
+    await persistCurrentDraft();
+  });
   const { aiPromptsJson, cancelSelectionAi, requestSelectionAi } = useMobileSelectionAi({
     client,
     editorRef,
@@ -334,7 +400,11 @@ export const useMobileRichEditor = ({
       initialFocusTimerRef.current = null;
     }
     try {
-      await flushEditor();
+      if (!await flushEditor()) {
+        closingRef.current = false;
+        setError("编辑器内容确认超时");
+        return;
+      }
       if (!closingRef.current) {
         return;
       }
@@ -437,14 +507,8 @@ export const useMobileRichEditor = ({
       return;
     }
     const timeout = setTimeout(() => {
-      void writeMobileMemoDraft({
-        memoId: currentMemo.id,
-        expectedRevision: currentMemo.revision,
-        title: titleRef.current.trim(),
-        contentMarkdown: contentMarkdownRef.current,
-        notebookId: notebookIdRef.current,
-        tagsText: tagsTextRef.current,
-        updatedAt: new Date().toISOString(),
+      void persistCurrentDraft().catch((error: unknown) => {
+        setError(error instanceof Error ? error.message : "保存失败");
       });
     }, 350);
     return () => clearTimeout(timeout);
@@ -490,12 +554,12 @@ export const useMobileRichEditor = ({
     saveResourceAs,
     saving,
     selectResource,
-    setNotebookId,
+    setNotebookId: (value: string) => { notebookIdRef.current = value; setNotebookId(value); },
     setNotebookPickerOpen,
     setResourceTarget,
     setTagPickerOpen,
-    setTagsText,
-    setTitle,
+    setTagsText: (value: string) => { tagsTextRef.current = value; setTagsText(value); },
+    setTitle: (value: string) => { titleRef.current = value; setTitle(value); },
     tagPickerOpen,
     tagsText,
     title,

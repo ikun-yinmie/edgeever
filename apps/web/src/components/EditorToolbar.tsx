@@ -661,7 +661,7 @@ export const EditorToolbar = ({
           <EditorToolbarButton
             title={`${t("editorToolbar.taskList")} · ${t("editorToolbar.listIndentHint")}`}
             active={isActive("taskList")}
-            disabled={!canRun((current) => current.can().chain().focus().toggleTaskList().run())}
+            disabled={disabled}
             onClick={() => run((current) => toggleListAtSelection(current, "taskList"))}
           >
             <ListTodo className="h-4 w-4" />

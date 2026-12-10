@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowLeft, BookUser, Database, Globe, Keyboard, KeyRound, Mail, MessageSquareText, MonitorSmartphone, Share2, ShieldCheck, UserPlus, Users, UsersRound } from "lucide-react";
+import { ArrowLeft, BookUser, Database, Globe, Keyboard, KeyRound, Mail, Megaphone, MessageSquareText, MonitorSmartphone, Share2, ShieldCheck, UserPlus, Users, UsersRound } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Navigate, useNavigate } from "react-router";
 import { GroupManagementCard } from "@/components/settings/GroupManagementCard";
@@ -10,6 +10,7 @@ import { AppShortcutsAdminCard } from "@/components/settings/AppShortcutsAdminCa
 import { ObjectStorageCard } from "@/components/settings/ObjectStorageCard";
 import { EmailSettingsCard } from "@/components/settings/EmailSettingsCard";
 import { MemberNotesAccessCard } from "@/components/settings/MemberNotesAccessCard";
+import { AnnouncementSettingsCard } from "@/components/settings/AnnouncementSettingsCard";
 import { MessagesSettingsCard } from "@/components/settings/MessagesSettingsCard";
 import { RegistrationInvitesCard } from "@/components/settings/RegistrationInvitesCard";
 import { RegistrationSettingsCard } from "@/components/settings/RegistrationSettingsCard";
@@ -30,6 +31,7 @@ type AdminTabKey =
   | "registration"
   | "email"
   | "messages"
+  | "announcement"
   | "storage"
   | "shortcuts";
 
@@ -60,6 +62,7 @@ export const AdminConsolePane = ({ user }: { user: AuthUser | null }) => {
     : [];
   const tabs: AdminTab[] = [
     { key: "site", label: t("adminConsole.navSite"), icon: Globe },
+    { key: "announcement", label: t("adminConsole.navAnnouncement"), icon: Megaphone },
     { key: "client", label: t("adminConsole.navClient"), icon: MonitorSmartphone },
     { key: "share", label: t("adminConsole.navShare"), icon: Share2 },
     { key: "members", label: t("adminConsole.navMembers"), icon: Users },
@@ -95,6 +98,8 @@ export const AdminConsolePane = ({ user }: { user: AuthUser | null }) => {
         return <RegistrationSettingsCard />;
       case "email":
         return <EmailSettingsCard />;
+      case "announcement":
+        return <AnnouncementSettingsCard />;
       case "messages":
         return <MessagesSettingsCard />;
       case "storage":

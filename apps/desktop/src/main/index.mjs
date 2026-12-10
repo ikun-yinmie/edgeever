@@ -1605,39 +1605,100 @@ const publishDesktopUpdateStatus = () => {
 };
 
 const UPDATE_INSTALL_PREPARE_TIMEOUT_MS = 60_000;
+const updateInstallCommitRequests = new Map();
+
+// Always answer even an expired/replayed sync request. The renderer remains
+// blocked from processing input until this handler has made the native commit.
+ipcMain.on("desktop:update-install-commit", (event, payload) => {
+  const request = updateInstallCommitRequests.get(payload?.requestId);
+  // Assign only once, after commit: Electron's returnValue setter immediately
+  // unblocks sendSync, even if this listener still has synchronous work to do.
+  event.returnValue = request && event.sender === request.sender
+    ? request.commit(payload)
+    : { ok: false, reason: "sync-pending", pending: 0 };
+});
 
 /**
- * Ask the renderer to flush the active editor and push every queued local
- * change to the server. Installation only proceeds when it reports success, so
- * a restart can never strand unsynced notes in the local sidecar.
+ * Preparation is revocable, not permission to quit later. After every async
+ * main-process step, ask the renderer for a fresh synchronous checkpoint. Its
+ * sendSync keeps input/lifecycle events out until commitNative runs, with no
+ * further await between the checkpoint and the destructive native call.
  */
-const prepareRendererForUpdateInstall = () => {
+const prepareRendererForUpdateInstall = (commitNative, beforeCommit = async () => {}) => {
   if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) {
     return Promise.resolve({ ok: false, reason: "renderer-unavailable", pending: 0 });
   }
+  const contents = mainWindow.webContents;
   return new Promise((resolve) => {
     const requestId = randomUUID();
     let settled = false;
+    let prepared = false;
+    let awaitingCommit = false;
+    const blocked = { ok: false, reason: "sync-pending", pending: 0 };
     const finish = (result) => {
-      if (settled) return;
+      if (settled) return result;
       settled = true;
       clearTimeout(timeout);
+      updateInstallCommitRequests.delete(requestId);
       ipcMain.removeListener("desktop:update-install-prepared", listener);
+      ipcMain.removeListener("desktop:update-install-cancel", cancel);
+      contents.removeListener("destroyed", unavailable);
+      contents.removeListener("render-process-gone", unavailable);
+      contents.removeListener("did-start-navigation", unavailable);
+      if (!contents.isDestroyed()) {
+        try { contents.send("desktop:update-install-finished", { requestId }); } catch { /* renderer exited */ }
+      }
       resolve(result);
+      return result;
     };
-    const listener = (_event, payload) => {
-      if (payload?.requestId !== requestId) return;
-      finish({
-        ok: payload?.ok === true,
-        reason: typeof payload?.reason === "string" ? payload.reason : null,
-        pending: Number.isFinite(payload?.pending) ? payload.pending : 0,
-      });
+    const unavailable = () => finish({ ok: false, reason: "renderer-unavailable", pending: 0 });
+    const cancel = (event, payload) => {
+      if (event.sender === contents && payload?.requestId === requestId) finish(blocked);
+    };
+    const listener = async (event, payload) => {
+      if (event.sender !== contents || payload?.requestId !== requestId || prepared || settled) return;
+      prepared = true;
+      if (payload.ok !== true || payload.pending !== 0 || payload.commitProtocol !== 1) {
+        finish({ ok: false,
+          reason: typeof payload.reason === "string" ? payload.reason : "renderer-unavailable",
+          pending: Number.isFinite(payload.pending) && payload.pending > 0 ? payload.pending : 0 });
+        return;
+      }
+      try {
+        await beforeCommit();
+        if (settled) return;
+        if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents !== contents || contents.isDestroyed()) {
+          unavailable();
+          return;
+        }
+        awaitingCommit = true;
+        contents.send("desktop:update-install-commit", { requestId });
+      } catch {
+        finish({ ok: false, reason: "sync-failed", pending: 0 });
+      }
     };
     const timeout = setTimeout(() => {
       finish({ ok: false, reason: "sync-timeout", pending: 0 });
     }, UPDATE_INSTALL_PREPARE_TIMEOUT_MS);
+    updateInstallCommitRequests.set(requestId, { sender: contents, commit: (payload) => {
+      if (settled || !awaitingCommit || payload.ok !== true) return finish(blocked);
+      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents !== contents || contents.isDestroyed()) return finish(blocked);
+      // Consume before invoking native code; replay/reentrancy must not commit twice.
+      awaitingCommit = false;
+      updateInstallCommitRequests.delete(requestId);
+      try {
+        return finish(commitNative() === true ? { ok: true, reason: null, pending: 0 } : blocked);
+      } catch {
+        return finish({ ok: false, reason: "sync-failed", pending: 0 });
+      }
+    } });
     ipcMain.on("desktop:update-install-prepared", listener);
-    mainWindow.webContents.send("desktop:update-install-prepare", { requestId });
+    ipcMain.on("desktop:update-install-cancel", cancel);
+    contents.on("destroyed", unavailable);
+    contents.on("render-process-gone", unavailable);
+    contents.on("did-start-navigation", unavailable);
+    try { contents.send("desktop:update-install-prepare", { requestId, commitProtocol: 1 }); }
+    catch { unavailable(); }
   });
 };
 
@@ -1670,12 +1731,28 @@ const installDownloadedUpdate = async () => {
   ) return { started: false, reason: "not-ready" };
   if (updateInstallInProgress) return { started: false, reason: "in-progress" };
   updateInstallInProgress = true;
+  const commitInstall = () => {
+    if (updateState !== "downloaded" || (process.platform === "win32" && !windowsDownloadedUpdateVerified)) return false;
+    isQuitting = true;
+    try {
+      // Keep Windows updates silent and reuse the registered installation directory.
+      autoUpdater.quitAndInstall(process.platform === "win32", true);
+      return true;
+    } catch (error) {
+      isQuitting = false;
+      throw error;
+    }
+  };
   try {
     // The Linux AppImage verification harness has no signed-in workspace to
     // sync; production installs always pass through the renderer gate.
-    const preparation = linuxUpdateTestMode
-      ? { ok: true, pending: 0, reason: null }
-      : await prepareRendererForUpdateInstall();
+    let preparation;
+    if (linuxUpdateTestMode) {
+      await writeDiagnostic("update.install-sync-ready");
+      preparation = { ok: commitInstall(), pending: 0, reason: null };
+    } else {
+      preparation = await prepareRendererForUpdateInstall(commitInstall, () => writeDiagnostic("update.install-sync-ready"));
+    }
     if (!preparation.ok || preparation.pending > 0) {
       await writeDiagnostic("update.install-sync-blocked", {
         reason: preparation.reason,
@@ -1688,12 +1765,6 @@ const installDownloadedUpdate = async () => {
         pending: preparation.pending,
       };
     }
-    await writeDiagnostic("update.install-sync-ready");
-    // The normal window close handler hides the app. Mark this as a real quit
-    // before electron-updater closes windows so installation can proceed.
-    isQuitting = true;
-    // Keep Windows updates silent and reuse the registered installation directory.
-    autoUpdater.quitAndInstall(process.platform === "win32", true);
     return { started: true };
   } finally {
     updateInstallInProgress = false;
@@ -1701,14 +1772,28 @@ const installDownloadedUpdate = async () => {
 };
 
 const relaunchDesktopApp = async () => {
-  isQuitting = true;
+  let preparation;
   try {
-    await prepareRendererForUpdateInstall();
+    preparation = await prepareRendererForUpdateInstall(() => {
+      isQuitting = true;
+      try {
+        app.relaunch();
+        app.exit(0);
+        return true;
+      } catch (error) {
+        isQuitting = false;
+        throw error;
+      }
+    });
   } catch {
-    // Non-critical sync preparation failure should not block restart
+    preparation = { ok: false, reason: "sync-failed", pending: 0 };
   }
-  app.relaunch();
-  app.exit(0);
+  if (!preparation.ok || preparation.pending > 0) {
+    await writeDiagnostic("app.relaunch-sync-blocked", preparation);
+    await showUpdateSyncBlockedDialog(preparation).catch(() => undefined);
+    return { started: false, reason: preparation.reason ?? "sync-blocked", pending: preparation.pending };
+  }
+  return { started: true };
 };
 
 const trackDesktopUpdateDownload = (downloadPromise, reason) => {
@@ -3120,8 +3205,8 @@ const startApplication = async () => {
   ipcMain.handle("desktop:pause-update-download", () => pauseDesktopUpdateDownload());
   ipcMain.handle("desktop:install-update", () => installDownloadedUpdate());
   ipcMain.handle("desktop:relaunch", async () => {
-    await relaunchDesktopApp();
-    return { scheduled: true };
+    const result = await relaunchDesktopApp();
+    return { scheduled: result.started };
   });
   ipcMain.handle("desktop:stage-resource-begin", async (_event, input) => {
     const { memoId, name, type, size } = normalizeStagedResourceMetadataInput(input);

@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Constants from "expo-constants";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { enUS, ja, zhCN } from "@edgeever/shared/i18n";
 import { AppState, Linking, Platform, type AppStateStatus } from "react-native";
 import * as Updates from "expo-updates";
 import { Alert } from "../components/LocalizedText";
@@ -7,9 +9,12 @@ import { useMobileLocale } from "./mobile-locale";
 import { getAndroidInstallUpdateSources, type MobileInstallUpdateSource, type MobileRelease } from "./mobile-release";
 import { openMobileInstallUpdateSource } from "./mobile-update-destination";
 import { createMobileUpdateController, type MobileUpdateFeedback, type MobileUpdateKind, type MobileUpdateStatus } from "./mobile-update-flow";
+import { mobileClientUpdateSafety, type MobileClientUpdateBlock } from "./mobile-update-safety";
+import { createMobileUpdateReceipt } from "./mobile-update-receipt";
 export type { MobileUpdateKind } from "./mobile-update-flow";
 
 const FOREGROUND_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const updateReceipt = createMobileUpdateReceipt(AsyncStorage);
 
 const UPDATE_COPY = {
   "en-US": {
@@ -24,6 +29,11 @@ const UPDATE_COPY = {
     linkErrorTitle: "Could not open link",
     linkErrorMessage: "Check your browser settings and try again.",
     later: "Later",
+    blocked: "Update paused. Your notes are kept.",
+    pending: "Finish editing and syncing all local drafts, then try again. You will stay on this screen.",
+    conflict: "Resolve your note sync conflicts, then try the update again.",
+    offline: "Reconnect and sync all notes before trying the update again.",
+    failed: "Saving or syncing did not finish. Your app has not been closed. Check and try again.",
   },
   "zh-CN": {
     availableTitle: "发现新版本",
@@ -37,6 +47,11 @@ const UPDATE_COPY = {
     linkErrorTitle: "无法打开链接",
     linkErrorMessage: "请检查浏览器设置后重试。",
     later: "稍后",
+    blocked: "更新已暂停，笔记仍然保留。",
+    pending: "请先完成编辑并同步全部本地草稿，再重试更新。当前界面不会关闭。",
+    conflict: "请先处理笔记同步冲突，再重试更新。",
+    offline: "请恢复网络并完成全部笔记同步，再重试更新。",
+    failed: "保存或同步尚未完成，应用未关闭。请检查后重试。",
   },
   ja: {
     availableTitle: "アップデートがあります",
@@ -50,6 +65,11 @@ const UPDATE_COPY = {
     linkErrorTitle: "リンクを開けませんでした",
     linkErrorMessage: "ブラウザーの設定を確認して再試行してください。",
     later: "後で",
+    blocked: "更新を一時停止しました。ノートは保持されます。",
+    pending: "編集中の内容とすべてのローカル下書きを保存・同期してから再試行してください。現在の画面は閉じません。",
+    conflict: "ノートの同期競合を解決してから更新を再試行してください。",
+    offline: "接続を回復してすべてのノートを同期してから更新を再試行してください。",
+    failed: "保存または同期が完了していません。アプリは閉じていません。確認して再試行してください。",
   },
 } as const;
 
@@ -80,22 +100,58 @@ export const MobileUpdateProvider = ({ children }: { children: ReactNode }) => {
   const [status, setStatus] = useState<MobileUpdateStatus>("idle");
   const [updateKind, setUpdateKind] = useState<MobileUpdateKind | null>(null);
   const lastAutomaticCheckRef = useRef(0);
+  const handoffRef = useRef(false);
   const english = resolvedLocale !== "zh-CN";
   const copy = UPDATE_COPY[resolvedLocale];
   const installedVersion = Updates.runtimeVersion ?? Constants.expoConfig?.version ?? null;
   const isExpoGo = Constants.executionEnvironment === "storeClient";
+  const copyRef = useRef(copy);
+  copyRef.current = copy;
+
+  const prepareUpdate = useCallback(async () => {
+    if (Platform.OS !== "android") return true;
+    const block: MobileClientUpdateBlock | null = await mobileClientUpdateSafety.prepare();
+    if (!block) return true;
+    Alert.alert(copyRef.current.blocked, copyRef.current[block]);
+    return false;
+  }, []);
+
+  const announcementCopy = ({ "en-US": enUS, "zh-CN": zhCN, ja } as const)[resolvedLocale].announcement;
+  const announcementCopyRef = useRef(announcementCopy);
+  announcementCopyRef.current = announcementCopy;
+  useEffect(() => {
+    if (Platform.OS !== "android" || __DEV__ || isExpoGo) return;
+    let active = true;
+    void updateReceipt.consume(installedVersion).then((version) => {
+      if (active && version) Alert.alert(announcementCopyRef.current.upgraded.replace("{{version}}", version));
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [installedVersion, isExpoGo]);
 
   const showLinkError = useCallback(() => {
     Alert.alert(copy.linkErrorTitle, copy.linkErrorMessage);
   }, [copy]);
 
   const openManualUpdateSource = useCallback(async (source: MobileInstallUpdateSource) => {
+    if (handoffRef.current) return;
+    handoffRef.current = true;
     try {
+      const isHandoffCurrent = mobileClientUpdateSafety.createHandoffCheckpoint();
+      if (!await prepareUpdate()) return;
+      await updateReceipt.record(installedVersion);
+      // Receipt persistence yields to editor/workspace lifecycle changes. Keep
+      // this synchronous checkpoint adjacent to the external handoff, not a rescan.
+      if (!isHandoffCurrent()) {
+        Alert.alert(copyRef.current.blocked, copyRef.current.pending);
+        return;
+      }
       await openMobileInstallUpdateSource(source, { linking: Linking });
     } catch {
       showLinkError();
+    } finally {
+      handoffRef.current = false;
     }
-  }, [showLinkError]);
+  }, [installedVersion, prepareUpdate, showLinkError]);
 
   const openInstallUpdateOptions = useCallback((release: MobileRelease) => {
     const [github] = getAndroidInstallUpdateSources(release);
@@ -105,7 +161,7 @@ export const MobileUpdateProvider = ({ children }: { children: ReactNode }) => {
       {
         icon: "github",
         text: resolvedLocale === "zh-CN" ? github.labelZh : resolvedLocale === "ja" ? github.labelJa : github.labelEn,
-        onPress: () => { void openManualUpdateSource(github); },
+        onPress: () => openManualUpdateSource(github),
       },
     ]);
   }, [copy, openManualUpdateSource, resolvedLocale]);
@@ -167,6 +223,7 @@ export const MobileUpdateProvider = ({ children }: { children: ReactNode }) => {
       if (Platform.OS !== "android" || !installRelease) {
         return;
       }
+      if (!await prepareUpdate()) return;
       openInstallUpdateOptions(installRelease);
       return;
     }
@@ -220,12 +277,13 @@ export const MobileUpdateProvider = ({ children }: { children: ReactNode }) => {
           : "无法下载应用内更新，请稍后再试。"
       );
     }
-  }, [english, installRelease, isSupported, openInstallUpdateOptions, status, updateKind]);
+  }, [english, installRelease, isSupported, openInstallUpdateOptions, prepareUpdate, status, updateKind]);
 
   const hasUpdate = status === "available" || status === "ready" || status === "downloading";
   const value = useMemo<MobileUpdateContextValue>(
     () => ({
-      checkForUpdate: () => {
+      checkForUpdate: async () => {
+        if (isSupported && !await prepareUpdate()) return;
         return runCheck(true);
       },
       hasUpdate,
@@ -235,7 +293,7 @@ export const MobileUpdateProvider = ({ children }: { children: ReactNode }) => {
       status,
       updateKind,
     }),
-    [hasUpdate, installedVersion, isSupported, openUpdate, runCheck, status, updateKind]
+    [hasUpdate, installedVersion, isSupported, openUpdate, prepareUpdate, runCheck, status, updateKind]
   );
 
   return (

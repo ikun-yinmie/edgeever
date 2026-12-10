@@ -1,26 +1,20 @@
 {
-  "version": "1.119.0",
+  "version": "1.120.0",
   "changes": {
     "en-US": [
-      "Export publicly shared notes as PDF, HTML, Markdown or an image from a responsive sharing page.",
-      "Sort notes by created or updated time in either direction, with consistent ordering across online and local lists.",
-      "Choose current-line, selection or whole-note paragraph alignment and label alignment, and add child tasks directly from the toolbar.",
-      "Improve note-tab reload feedback, inline arithmetic hints and nested-task layout.",
-      "Prevent hidden source blocks from leaking through legacy public-share recovery and export paths."
+      "Administrators can publish and hide instance announcements across web, desktop and Android clients.",
+      "Sync all pending notes before refreshing or installing updates, retain drafts when sync is blocked, and confirm completion only after the client has actually refreshed or upgraded.",
+      "Improve mixed ordinary and task lists with nested tasks, reliable indentation and collapsible parent items."
     ],
     "zh-CN": [
-      "公开分享页适配不同屏幕，支持将分享笔记导出为 PDF、HTML、Markdown 或图片。",
-      "笔记支持按创建或更新时间升序、降序排列，线上列表与本地列表保持排序一致。",
-      "段落与标签对齐可选择当前行、选区或整篇范围，并可从工具栏直接添加子任务。",
-      "改进笔记标签重新加载反馈、行内算式提示和嵌套任务排版。",
-      "修复公开分享的兼容内容恢复绕过隐藏设置，防止隐藏源码从分享内容或导出中泄漏。"
+      "管理员可发布或隐藏实例公告，网页端、桌面端与安卓端统一展示。",
+      "刷新页面或安装更新前先同步待保存笔记；同步受阻时保留草稿，实际刷新或升级后再反馈完成状态。",
+      "改进普通列表与任务列表的混合嵌套、缩进及父列表项折叠体验。"
     ],
     "ja": [
-      "公開共有ページを画面サイズに合わせ、共有ノートをPDF、HTML、Markdownまたは画像としてエクスポートできます。",
-      "作成日時と更新日時を昇順・降順で並べ替え、オンラインとローカルの一覧で順序を統一します。",
-      "段落とラベルの整列範囲を現在行・選択範囲・ノート全体から選び、ツールバーから子タスクを追加できます。",
-      "ノートタブの再読み込みフィードバック、インライン計算のヒントと入れ子タスクの表示を改善します。",
-      "公開共有の旧形式復元が非公開設定を迂回する問題を修正し、非公開ソースの漏えいを防ぎます。"
+      "管理者がインスタンスのお知らせを公開・非表示にでき、Web・デスクトップ・Androidで表示します。",
+      "再読み込みや更新の前に保留中のノートを同期し、同期できない場合は下書きを保持します。実際の再読み込み・アップグレード後に完了を通知します。",
+      "通常リストとタスクリストの混在、入れ子、インデント、親項目の折りたたみを改善します。"
     ]
   }
 }

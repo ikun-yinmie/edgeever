@@ -20,5 +20,5 @@ test("matches the root release version while preserving Android identity and EAS
 });
 
 test("increments Android build code for this rebuilt native release", () => {
-  expect(expo.android.versionCode).toBe(208);
+  expect(expo.android.versionCode).toBe(209);
 });

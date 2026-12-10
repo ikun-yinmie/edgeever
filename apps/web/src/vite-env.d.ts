@@ -253,6 +253,8 @@ type DesktopUpdateInstallPreparation = {
   ok: boolean;
   reason?: string | null;
   pending?: number;
+  /** Synchronous, revocable checkpoint used only for the native commit IPC. */
+  canCommit?: () => boolean;
 };
 
 type DesktopUpdateInstallResult = {

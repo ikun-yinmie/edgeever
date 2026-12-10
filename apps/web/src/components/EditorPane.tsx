@@ -219,7 +219,8 @@ import {
 } from "@/lib/app-helpers";
 import { isPaperEditorTheme, publishEditorCssVars, resolvePaperEditorTheme } from "@/lib/publish-layout";
 import { resolveEditorShortcutSettings } from "@/lib/editor-shortcuts-settings";
-import { registerEditorUpdateFlush } from "@/lib/update-install-flush";
+import { flushEditorForSafeUpdate, registerEditorUpdateFlush } from "@/lib/update-install-flush";
+import { reconcileEditorSaveStateAfterSync } from "@/lib/editor-save-state";
 import { createEditorShortcutExtension } from "@edgeever/shared";
 import { ThemeBlock } from "./ThemeBlock";
 import { EditorPhonePreview, PhonePreviewGlyph } from "./EditorPhonePreview";
@@ -3031,6 +3032,13 @@ const RichEditorPane = ({
         editingMemoIdRef.current = memo.id;
         appliedEditorSourceKeyRef.current = sourceKey;
         publishEditorDocument(currentEditor, memo.id);
+        if (!queuedUpdate) {
+          setSaveState((current) => {
+            const reconciled = reconcileEditorSaveStateAfterSync({ current });
+            if (reconciled !== current) setSaveConflictInfo(null);
+            return reconciled;
+          });
+        }
         if (queuedUpdate) {
           const nextState = syncStatusToSaveState(queuedUpdate.status);
           setSaveState(nextState);
@@ -3263,6 +3271,11 @@ const RichEditorPane = ({
           return;
         }
         setSaveState((current) => {
+          const reconciled = reconcileEditorSaveStateAfterSync({ current });
+          if (reconciled !== current) {
+            setSaveConflictInfo(null);
+            return reconciled;
+          }
           if (current !== "queued") {
             return current;
           }
@@ -3724,19 +3737,22 @@ const RichEditorPane = ({
   const saveMutationPendingRef = useRef(saveMutationPending);
   saveMutationPendingRef.current = saveMutationPending;
 
-  // A desktop update restart asks the renderer to persist the live draft
-  // before reporting that all local notes are safely synced. Wait out an
-  // autosave already in flight so the two writes never race on the revision.
+  const updateSnapshotRef = useRef(currentSnapshot);
+  updateSnapshotRef.current = currentSnapshot;
+  const updateConflictRef = useRef(false);
+  updateConflictRef.current = saveState === "conflict";
+  // Read live refs after every await, and never turn a conflicted draft into a
+  // fresh queue write just because the user asked for a page refresh.
   useEffect(() => registerEditorUpdateFlush(async () => {
     persistEditorScrollRef.current();
-    const deadline = Date.now() + 10_000;
-    while (saveMutationPendingRef.current && Date.now() < deadline) {
-      await new Promise((resolve) => window.setTimeout(resolve, 50));
-    }
-    if (saveMutationPendingRef.current) throw new Error("The note is still being saved.");
-    if (!hasUnsavedChangesRef.current) return;
-    await mutateSaveAsync();
-  }), [mutateSaveAsync]);
+    await flushEditorForSafeUpdate({
+      isSaving: () => saveMutationPendingRef.current,
+      isConflict: () => updateConflictRef.current,
+      hasChanges: () => hasUnsavedChangesRef.current,
+      isRealtime: () => collabRealtimeBoundRef.current,
+      save: mutateSaveAsync,
+    });
+  }, () => updateSnapshotRef.current()), [mutateSaveAsync]);
 
   const editorShortcutBlocked = Boolean(
     historyOpen ||

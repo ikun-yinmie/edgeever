@@ -31,6 +31,55 @@ afterEach(async () => {
 });
 
 describe("web sync conflict recovery", () => {
+  test("restore acknowledgement preserves an inactive draft and blocks refresh until its content syncs", async () => {
+    const previousWindow = globalThis.window;
+    const previousOnline = globalThis.navigator?.onLine;
+    if (!globalThis.window) globalThis.window = Object.assign(new EventTarget(), { setTimeout, clearTimeout });
+    if (globalThis.navigator) Object.defineProperty(globalThis.navigator, "onLine", { configurable: true, value: true });
+    const { createWebRepository } = await import("./repository.ts");
+    const { promoteRefreshDrafts } = await import("./refresh-drafts.ts");
+    const { readWebRefreshState } = await import("./refresh-state.ts");
+    const { createSafeRefreshRegistry, prepareSafeRefresh } = await import("./safe-refresh.ts");
+    const scope = createLocalDataScope("https://demo.edgeever.org", "restore-user");
+    const local = await createLocalMemo(scope, { notebookId: "inbox", title: "Base" });
+    const memo = { ...local, id: "memo-restore-draft", revision: 3, contentHash: "base-hash", isDeleted: true };
+    const draft = { memoId: memo.id, expectedRevision: 3, title: "Unuploaded draft", tagsText: "important",
+      contentJson: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "UNSAVED_SENTINEL" }] }] }, updatedAt: "2099-01-01T00:00:00.000Z" };
+    const original = { restoreMemo: api.restoreMemo, createMemoEditSession: api.createMemoEditSession, updateMemo: api.updateMemo };
+    const uploads = [];
+    let remote = { ...memo, isDeleted: false };
+    api.restoreMemo = async () => ({ memo: remote });
+    api.createMemoEditSession = async () => ({ editSession: { id: "restore-edit", baseRevision: 3, baseContentHash: "base-hash" } });
+    api.updateMemo = async (_id, payload) => { uploads.push(payload); remote = { ...remote, ...payload, revision: 4, contentHash: "saved-hash" }; return { memo: remote }; };
+    let reloads = 0;
+    const registry = createSafeRefreshRegistry();
+    registry.register(() => prepareSafeRefresh({ flush: async () => {}, captureEditor: () => () => {}, isOffline: () => false,
+      sync: async () => {
+        const acknowledge = await promoteRefreshDrafts(scope);
+        await syncQueuedChanges({ scope, onSynced: (saved) => putLocalMemo(scope, saved) });
+        await acknowledge();
+      }, readState: () => readWebRefreshState(scope) }));
+    try {
+      await putLocalMemo(scope, memo);
+      await createWebRepository(scope).restoreMemo(memo.id);
+      await localDb.drafts.put(draft);
+      await expect(registry.run(() => { reloads++; })).rejects.toMatchObject({ reason: "pending" });
+      expect(reloads).toBe(0);
+      expect(await localDb.syncQueue.count()).toBe(0);
+      expect(await localDb.drafts.get(memo.id)).toEqual(draft);
+      expect(uploads).toEqual([]);
+      await registry.run(() => { reloads++; });
+      expect(reloads).toBe(1);
+      expect(uploads).toHaveLength(1);
+      expect(remote.contentJson).toEqual(draft.contentJson);
+      expect(await localDb.drafts.get(memo.id)).toBeUndefined();
+    } finally {
+      Object.assign(api, original);
+      globalThis.window = previousWindow;
+      if (globalThis.navigator) Object.defineProperty(globalThis.navigator, "onLine", { configurable: true, value: previousOnline });
+    }
+  });
+
   test("reuses the local creation id after a response is lost", async () => {
     const scope = createLocalDataScope("https://demo.edgeever.org", "user-1");
     const local = await createLocalMemo(scope, { notebookId: "inbox" });

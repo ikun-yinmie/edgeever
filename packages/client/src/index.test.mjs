@@ -111,6 +111,29 @@ describe("EdgeEver client HTTP contract", () => {
     expect(release.version).toBe("1.47.0");
   });
 
+  test("reads the public instance announcement through the configured base URL", async () => {
+    const calls = [];
+    const client = createEdgeEverClient({
+      baseUrl: "https://notes.example///",
+      fetch: async (input, init) => {
+        calls.push({ input: String(input), init });
+        return jsonResponse({ announcement: {
+          revision: "ann_0123456789abcdef0123456789abcdef",
+          title: "Release notice",
+          content: "Please update.",
+          clientVersion: "1.2.3",
+          updatedAt: "2026-12-09T00:00:00.000Z",
+        } });
+      },
+    });
+
+    const response = await client.getInstanceAnnouncement();
+    expect(response.announcement.title).toBe("Release notice");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].input).toBe("https://notes.example/api/v1/public/announcement");
+    expect(calls[0].init.credentials).toBe("include");
+  });
+
   test("normalizes the base URL and sends backup pagination with auth", async () => {
     const calls = [];
     const client = createEdgeEverClient({

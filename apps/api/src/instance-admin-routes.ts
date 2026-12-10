@@ -11,7 +11,7 @@ import type { Hono } from "hono";
 import { audit, auditStatement } from "./audit";
 import type { AppContext, AppEnv, AuthContext } from "./api-context";
 import { hashPassword } from "./auth-crypto";
-import { capDesktopSessionsToRetention } from "./auth-service";
+import { planDesktopSessionRetention } from "./auth-service";
 import { evaluateEmailPolicy, parseEmailPolicyEntries } from "./email-policy";
 import { createId, isoNow } from "./entity-utils";
 import { apiError, badRequest, conflict, forbidden, tooManyRequests, unauthorized } from "./http-errors";
@@ -22,6 +22,7 @@ import {
   getEditorShortcutsDefault,
   getAppShortcutsDefault,
   getInstanceSettingsRow,
+  getPublicInstanceAnnouncement,
   getPublicSiteBranding,
   getSiteIconDataUrl,
   getSmtpPassword,
@@ -254,6 +255,12 @@ export const registerInstanceAdminRoutes = (
   });
 
   // --- Public endpoints (no auth): site branding for the browser shell ---
+
+  app.get("/api/v1/public/announcement", async (context) => {
+    const announcement = await getPublicInstanceAnnouncement(context.env.storage.db);
+    context.header("cache-control", "no-store");
+    return context.json({ announcement });
+  });
 
   app.get("/api/v1/public/site", async (context) => {
     const site = await getPublicSiteBranding(context.env.storage.db);
@@ -672,6 +679,16 @@ export const registerInstanceAdminRoutes = (
       }
       const database = context.env.storage.db;
       const currentSettings = await getInstanceSettingsRow(database);
+      const announcementEnabled = input.announcementEnabled ?? Boolean(currentSettings.announcement_enabled);
+      const requestedAnnouncementContent = input.announcementContent;
+      const announcementContent = requestedAnnouncementContent === undefined
+        ? currentSettings.announcement_content
+        : (!announcementEnabled && !requestedAnnouncementContent.trim()
+          ? currentSettings.announcement_content
+          : requestedAnnouncementContent);
+      if (announcementEnabled && !announcementContent.trim()) {
+        return apiError(context, "announcement_content_required", "Provide announcement content before publishing.", 400);
+      }
       const feedbackDeliveryChanged = [
         input.feedbackEnabled, input.feedbackRecipientEmail, input.smtpHost, input.smtpPort,
         input.smtpSecure, input.smtpUsername, input.smtpPassword, input.smtpFromAddress,
@@ -699,6 +716,24 @@ export const registerInstanceAdminRoutes = (
         binds.push(value);
         auditPayload[key] = value;
       };
+
+      const announcementFields = [
+        ["announcementEnabled", "announcement_enabled", input.announcementEnabled === undefined ? undefined : input.announcementEnabled ? 1 : 0],
+        ["announcementTitle", "announcement_title", input.announcementTitle],
+        ["announcementContent", "announcement_content", input.announcementContent === undefined ? undefined : announcementContent],
+        ["announcementClientVersion", "announcement_client_version", input.announcementClientVersion],
+      ] as const;
+      const announcementRequested = announcementFields.some(([, , value]) => value !== undefined);
+      let announcementChanged = false;
+      for (const [key, column, value] of announcementFields) {
+        if (value === undefined) continue;
+        setColumn(column, value, key);
+        if (currentSettings[column] !== value) announcementChanged = true;
+      }
+      if (announcementChanged) {
+        setColumn("announcement_revision", createId("ann"), "announcementRevision");
+        setColumn("announcement_updated_at", isoNow(), "announcementUpdatedAt");
+      }
 
       if (input.shareServers !== undefined || input.defaultShareServerUrl !== undefined) {
         const configuredServers = input.shareServers !== undefined
@@ -807,22 +842,47 @@ export const registerInstanceAdminRoutes = (
 
       updates.push("updated_at = ?");
       binds.push(isoNow(), INSTANCE_SETTINGS_ID);
+      // Compare at the write boundary, not just the earlier validation read.
+      // A stale partial edit must not overwrite a newer publication/revision.
+      const announcementCondition = announcementRequested ? " AND announcement_revision IS ?" : "";
+      if (announcementRequested) binds.push(currentSettings.announcement_revision);
 
-      // Lowering the desktop lifetime also trims desktop sessions that would
-      // outlive it, instead of only applying to future sign-ins.
+      // Plan without writing. Each cap shares the settings CAS predicate and
+      // runs BEFORE its revision changes, in the same atomic D1/SQLite batch.
+      // Stale requests therefore write nothing; any SQL failure rolls it all back.
+      const desktopSessionCaps: PreparedStatementAdapter[] = [];
       if (typeof input.desktopSessionTtlDays === "number") {
-        auditPayload.cappedDesktopSessions = await capDesktopSessionsToRetention(
+        const { cappedExpiry, sessionIds } = await planDesktopSessionRetention(
           database,
           input.desktopSessionTtlDays,
         );
+        for (const id of sessionIds) {
+          desktopSessionCaps.push(database.prepare(
+            `UPDATE sessions SET expires_at = ? WHERE id = ? AND revoked_at IS NULL AND expires_at > ?
+             AND EXISTS (SELECT 1 FROM instance_settings WHERE id = ?${announcementCondition})`,
+          ).bind(cappedExpiry, id, cappedExpiry, INSTANCE_SETTINGS_ID,
+            ...(announcementRequested ? [currentSettings.announcement_revision] : [])));
+        }
+        auditPayload.cappedDesktopSessions = sessionIds.length;
       }
 
-      await database.batch([
+      const results = await database.batch([
+        ...desktopSessionCaps,
         database.prepare(
-          `UPDATE instance_settings SET ${updates.join(", ")} WHERE id = ?`,
+          `UPDATE instance_settings SET ${updates.join(", ")} WHERE id = ?${announcementCondition}`,
         ).bind(...binds),
-        auditStatement(database, "user", context.get("auth")!.actorId, "instance_settings.update", "instance_settings", INSTANCE_SETTINGS_ID, auditPayload),
+        announcementRequested
+          ? database.prepare(`INSERT INTO audit_events (
+              id, actor_type, actor_id, action, entity_type, entity_id, metadata_json, created_at
+            ) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0`).bind(
+              createId("audit"), "user", context.get("auth")!.actorId, "instance_settings.update",
+              "instance_settings", INSTANCE_SETTINGS_ID, JSON.stringify(auditPayload), isoNow(),
+            )
+          : auditStatement(database, "user", context.get("auth")!.actorId, "instance_settings.update", "instance_settings", INSTANCE_SETTINGS_ID, auditPayload),
       ]);
+      if (announcementRequested && Number(results[desktopSessionCaps.length]?.meta?.changes) === 0) {
+        return conflict(context, "announcement_changed", "The announcement changed. Reload its settings and try again.");
+      }
 
       const settings = await getInstanceSettingsRow(database);
       return context.json({ settings: mapInstanceSettingsRow(settings) });

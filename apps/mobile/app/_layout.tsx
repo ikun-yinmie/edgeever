@@ -15,6 +15,7 @@ import { MobileThemeProvider, useMobileTheme } from "../src/lib/mobile-theme";
 import { MobileLocaleProvider } from "../src/lib/mobile-locale";
 import { AppDialogProvider } from "../src/components/AppDialogProvider";
 import { MobileUpdateProvider } from "../src/lib/mobile-update";
+import { MobileAnnouncement } from "../src/components/MobileAnnouncement";
 
 void SplashScreen.preventAutoHideAsync();
 SplashScreen.setOptions({ duration: 300, fade: true });
@@ -93,6 +94,7 @@ export default function RootLayout() {
                   >
                     <SessionProvider>
                       <Stack screenOptions={{ headerShown: false }} />
+                      <MobileAnnouncement />
                     </SessionProvider>
                   </PersistQueryClientProvider>
                 </MobileUpdateProvider>

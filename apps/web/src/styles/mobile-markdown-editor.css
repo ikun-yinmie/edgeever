@@ -10,10 +10,14 @@
   box-sizing: border-box;
 }
 
+/* The shared announcement styles include the workspace's fixed-height shell.
+ * This standalone editor must keep scrolling the document, not a clipped body. */
 html,
 body,
 #mobile-editor-root {
+  height: auto;
   min-height: 100%;
+  overflow: visible;
 }
 
 body {

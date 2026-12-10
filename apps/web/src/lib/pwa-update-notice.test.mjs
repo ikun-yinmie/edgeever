@@ -1,9 +1,12 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { hasUnseenDeployedUpdate, markDeployedUpdateSeen } from "./pwa-update-notice";
 
 const values = new Map();
+let originalWindow;
 
 beforeEach(() => {
+  originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   values.clear();
   globalThis.window = {
     dispatchEvent: () => true,
@@ -14,6 +17,29 @@ beforeEach(() => {
   };
 });
 
+afterEach(() => {
+  if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+  else delete globalThis.window;
+});
+
+test("PWA activation waits for controller handoff and never reloads on its own", async () => {
+  const { activateWaitingServiceWorker } = await import("./pwa-update-notice");
+  const events = new EventTarget();
+  const messages = [];
+  const waiting = {postMessage: message => {messages.push(message); queueMicrotask(() => events.dispatchEvent(new Event("controllerchange")));}};
+  await activateWaitingServiceWorker({waiting}, events, 100);
+  expect(messages).toEqual([{type:"SKIP_WAITING"}]);
+  await expect(activateWaitingServiceWorker({waiting:{postMessage:()=>{}}}, events, 5)).rejects.toThrow();
+});
+test("all reload-capable entry points join the safe guard", () => {
+  const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
+  const config = readFileSync(new URL("../../vite.config.ts", import.meta.url), "utf8");
+  expect(config).toContain('registerType: "prompt"');
+  expect(main.match(/onNeedReload\(\) \{([\s\S]*?)\n    \}/)?.[1]).not.toContain("location.reload");
+  expect(readFileSync(new URL("../mobile-edit.tsx", import.meta.url), "utf8")).toContain("InstanceAnnouncementNotice");
+  expect(readFileSync(new URL("../components/MobileStandaloneTiptapEditor.tsx", import.meta.url), "utf8")).toContain("registerEditorUpdateFlush");
+  expect(readFileSync(new URL("../components/DiagramEditorPane.tsx", import.meta.url), "utf8")).toContain("registerEditorUpdateFlush");
+});
 describe("deployed update notice", () => {
   test("uses the first observed release as a read baseline", () => {
     expect(hasUnseenDeployedUpdate("v1.0.0")).toBe(false);

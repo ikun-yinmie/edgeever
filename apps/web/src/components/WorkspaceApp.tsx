@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { LoadingSurface } from "@/components/ui/LoadingSurface";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { MemoListPane, MemoSelectionActionBar } from "./MemoListPane";
+import { InstanceAnnouncementNotice } from "./InstanceAnnouncementNotice";
 import { MemoTabsBar } from "./MemoTabsBar";
 import { MobileBottomNav, MobileNotebookPicker } from "./WorkspaceMobileChrome";
 import { QuickMemoSwitcher } from "./QuickMemoSwitcher";
@@ -149,6 +150,7 @@ import { useWorkspacePreferences } from "@/hooks/useWorkspacePreferences";
 import { useWorkspaceSelection } from "@/hooks/useWorkspaceSelection";
 import { useWorkspaceQueuedSync } from "@/hooks/useWorkspaceQueuedSync";
 import { useSyncPreferences } from "@/hooks/useSyncPreferences";
+import { useSafeWorkspaceRefresh } from "@/hooks/useSafeWorkspaceRefresh";
 import { useDesktopUpdateInstallGuard } from "@/hooks/useDesktopUpdateInstallGuard";
 import { EdgeEverPluginHost, type RegisteredPluginPanel } from "@/lib/plugins/plugin-host";
 import { loadResolvedPluginMarketplace } from "@/lib/plugins/plugin-marketplace";
@@ -803,7 +805,8 @@ const WorkspaceAppForUser = ({
 
   // A desktop update restart is only allowed after this renderer flushed the
   // live draft and emptied the local sync queue.
-  useDesktopUpdateInstallGuard(runQueuedSync);
+  useDesktopUpdateInstallGuard(runQueuedSync, localDataScope);
+  useSafeWorkspaceRefresh(localDataScope, runQueuedSync);
 
   const invalidateWorkspaceQueries = useCallback(async () => {
     await Promise.all([
@@ -3926,6 +3929,7 @@ const WorkspaceAppForUser = ({
         : t("workspace.pullToRefresh.pullPage");
   return (
     <WorkspaceMotionProvider>
+      <InstanceAnnouncementNotice scope={localDataScope} />
       <div className="edgeever-workspace-shell flex h-[100dvh] overflow-hidden text-slate-950">
       {pullToRefreshVisible && (
         <div

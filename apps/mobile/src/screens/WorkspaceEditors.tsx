@@ -19,6 +19,7 @@ import {
 import {
   clearMobileMemoDraft,
   clearMobileNewMemoDraft,
+  readMobileMemoDraft,
   writeMobileMemoDraft,
   type MobileMemoDraft,
 } from "../lib/mobile-drafts";
@@ -46,6 +47,7 @@ import {
 import { useMobileEditorResourceActions } from "../hooks/useMobileEditorResourceActions";
 import { useMobileEditorUploadAsset } from "../hooks/useMobileEditorUploadAsset";
 import { useMobileSelectionAi } from "../hooks/useMobileSelectionAi";
+import { useMobileUpdateEditor } from "../hooks/useMobileClientUpdateGuard";
 import { parseTags } from "./workspace-utils";
 import { createOptimisticMemo, type MobileMemoUpdatePayload } from "./workspace-memo-cache";
 import { styles } from "./workspace-styles";
@@ -587,6 +589,11 @@ export const CreateMemoModal = ({
 
   const flushEditor = () => flushMobileEditor(editorRef, flushResolverRef);
 
+  useMobileUpdateEditor(true, async () => {
+    await flushEditor();
+    await persistCurrentDraft();
+  });
+
   const submitCreateMemo = async () => {
     if (submitStartedRef.current || createPendingRef.current || imageOperationRef.current !== "idle") {
       return;
@@ -849,6 +856,13 @@ export const RichEditorModal = ({
   const contentSnapshotRef = useRef(JSON.stringify(contentJsonRef.current));
   const dirtyRef = useRef(Boolean(restoredDraft));
   const flushResolverRef = useRef<(() => void) | null>(null);
+  const flushInFlightRef = useRef<Promise<boolean> | null>(null);
+  const flushAckRef = useRef(0);
+  const draftQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const draftErrorRef = useRef<unknown>(null);
+  const ownedDraftRef = useRef<string | null>(null);
+  const pendingDraftClearRef = useRef<string | null>(null);
+  const savedSnapshotRef = useRef<string | null>(null);
   const savingRef = useRef(false);
   const uploadingRef = useRef(false);
   const memoBaseRef = useRef(memo);
@@ -894,11 +908,42 @@ export const RichEditorModal = ({
     editorStartup.restart();
   }, [editorStartup.restart]);
 
+  const currentSnapshot = () => JSON.stringify([
+    contentSnapshotRef.current, titleRef.current.trim(), notebookIdRef.current, tagsTextRef.current,
+  ]);
+  const queueDraftOperation = (operation: () => Promise<void>) => {
+    const next = draftQueueRef.current.then(operation);
+    draftQueueRef.current = next.then(
+      () => { draftErrorRef.current = null; },
+      (error: unknown) => { draftErrorRef.current = error; },
+    );
+    return next;
+  };
+  const persistCurrentDraft = () => {
+    if (!dirtyRef.current || currentSnapshot() === savedSnapshotRef.current) return Promise.resolve();
+    return queueDraftOperation(async () => {
+      const currentMemo = memoBaseRef.current;
+      // Recheck after earlier native puts/deletes have acknowledged completion.
+      if (!currentMemo || !dirtyRef.current || currentSnapshot() === savedSnapshotRef.current) return;
+      const existing = await readMobileMemoDraft(currentMemo.id);
+      if (existing && existing.expectedRevision !== currentMemo.revision && JSON.stringify(existing) !== ownedDraftRef.current) {
+        throw Error("本地草稿版本冲突");
+      }
+      const draft = {
+        memoId: currentMemo.id, expectedRevision: currentMemo.revision,
+        title: titleRef.current.trim(), contentMarkdown: contentMarkdownRef.current,
+        notebookId: notebookIdRef.current, tagsText: tagsTextRef.current, updatedAt: new Date().toISOString(),
+      };
+      await writeMobileMemoDraft(draft);
+      ownedDraftRef.current = JSON.stringify(draft);
+    });
+  };
   const persistDraft = async (contentJson: TiptapDoc) => {
     const currentMemo = memoBaseRef.current;
     if (!currentMemo) {
       return;
     }
+    flushAckRef.current++;
     const contentSnapshot = JSON.stringify(contentJson);
     if (contentSnapshot === contentSnapshotRef.current) {
       flushResolverRef.current?.();
@@ -913,14 +958,8 @@ export const RichEditorModal = ({
     setError(null);
     flushResolverRef.current?.();
     flushResolverRef.current = null;
-    await writeMobileMemoDraft({
-      memoId: currentMemo.id,
-      expectedRevision: currentMemo.revision,
-      title: titleRef.current.trim(),
-      contentMarkdown: contentMarkdownRef.current,
-      notebookId: notebookIdRef.current,
-      tagsText: tagsTextRef.current,
-      updatedAt: new Date().toISOString(),
+    await persistCurrentDraft().catch((error: unknown) => {
+      setError(error instanceof Error ? error.message : "保存失败");
     });
   };
 
@@ -932,14 +971,18 @@ export const RichEditorModal = ({
     if (!dirtyRef.current) {
       return currentMemo;
     }
-    // Capture whether the user kept typing while this save is in flight so we
-    // do not clear the dirty flag and drop their next autosave.
-    const dirtyGenerationAtStart = contentSnapshotRef.current;
     savingRef.current = true;
     setSaving(true);
     setError(null);
 
     try {
+      await draftQueueRef.current;
+      if (draftErrorRef.current) throw draftErrorRef.current;
+      const dirtyGenerationAtStart = currentSnapshot();
+      const submittedDraft = {
+        title: titleRef.current.trim(), contentMarkdown: contentMarkdownRef.current,
+        notebookId: notebookIdRef.current, tagsText: tagsTextRef.current,
+      };
       const savedMemo = await updateMutation.mutateAsync({
         memo: currentMemo,
         payload: {
@@ -951,18 +994,28 @@ export const RichEditorModal = ({
         },
       });
       memoBaseRef.current = savedMemo;
-      await clearMobileMemoDraft(currentMemo.id);
-      if (contentSnapshotRef.current === dirtyGenerationAtStart) {
-        dirtyRef.current = false;
-        setDirty(false);
-      } else {
-        // Newer local edits arrived during the save; keep dirty so the next pass uploads them.
-        dirtyRef.current = true;
-        setDirty(true);
-      }
+      savedSnapshotRef.current = dirtyGenerationAtStart;
+      await queueDraftOperation(async () => {
+        const draft = await readMobileMemoDraft(currentMemo.id);
+        // A failed native delete may retain this exact submitted draft after
+        // the server revision advances. Never extend that permission to a replacement.
+        if (draft && (draft.expectedRevision === currentMemo.revision || JSON.stringify(draft) === pendingDraftClearRef.current) &&
+          Object.entries(submittedDraft).every(([key, value]) => draft[key as keyof MobileMemoDraft] === value)) {
+          pendingDraftClearRef.current = JSON.stringify(draft);
+          await clearMobileMemoDraft(currentMemo.id);
+          pendingDraftClearRef.current = null;
+        }
+      });
+      if (!await flushEditor()) throw Error("编辑器内容确认超时");
+      const hasNewInput = currentSnapshot() !== dirtyGenerationAtStart;
+      dirtyRef.current = hasNewInput;
+      setDirty(hasNewInput);
+      if (hasNewInput) await persistCurrentDraft();
       setDraftRestored(false);
-      return savedMemo;
+      return hasNewInput ? null : savedMemo;
     } catch (saveError) {
+      // Surface this attempt's failure without poisoning a later user retry.
+      draftErrorRef.current = null;
       setError(saveError instanceof Error ? saveError.message : "保存失败");
       return null;
     } finally {
@@ -971,7 +1024,19 @@ export const RichEditorModal = ({
     }
   };
 
-  const flushEditor = () => flushMobileEditor(editorRef, flushResolverRef);
+  const flushEditor = () => {
+    if (flushInFlightRef.current) return flushInFlightRef.current;
+    const previousAck = flushAckRef.current;
+    const pending = flushMobileEditor(editorRef, flushResolverRef)
+      .then(() => flushAckRef.current !== previousAck)
+      .finally(() => { flushInFlightRef.current = null; });
+    flushInFlightRef.current = pending;
+    return pending;
+  };
+  useMobileUpdateEditor(Boolean(memo), async () => {
+    await flushEditor();
+    await persistCurrentDraft();
+  });
   const { aiPromptsJson, cancelSelectionAi, requestSelectionAi } = useMobileSelectionAi({
     client,
     editorRef,
@@ -987,7 +1052,10 @@ export const RichEditorModal = ({
       clearTimeout(initialFocusTimerRef.current);
       initialFocusTimerRef.current = null;
     }
-    await flushEditor();
+    if (!await flushEditor()) {
+      setError("编辑器内容确认超时");
+      return;
+    }
     const savedMemo = await save();
     if (savedMemo) {
       onClose();
@@ -1117,14 +1185,8 @@ export const RichEditorModal = ({
       return;
     }
     const timeout = setTimeout(() => {
-      void writeMobileMemoDraft({
-        memoId: currentMemo.id,
-        expectedRevision: currentMemo.revision,
-        title: titleRef.current.trim(),
-        contentMarkdown: contentMarkdownRef.current,
-        notebookId: notebookIdRef.current,
-        tagsText: tagsTextRef.current,
-        updatedAt: new Date().toISOString(),
+      void persistCurrentDraft().catch((error: unknown) => {
+        setError(error instanceof Error ? error.message : "保存失败");
       });
     }, 350);
     return () => clearTimeout(timeout);
@@ -1170,6 +1232,7 @@ export const RichEditorModal = ({
             <TextInput
               autoFocus={initialFocus === "title"}
               onChangeText={(value) => {
+                titleRef.current = value;
                 setTitle(value);
                 dirtyRef.current = true;
                 setDirty(true);
@@ -1196,6 +1259,7 @@ export const RichEditorModal = ({
                 contentMarkdown={contentMarkdownRef.current}
                 disabled={saving || uploading}
                 onChange={(nextTags) => {
+                  tagsTextRef.current = nextTags.join(", ");
                   setTagsText(nextTags.join(", "));
                   dirtyRef.current = true;
                   setDirty(true);
@@ -1227,6 +1291,7 @@ export const RichEditorModal = ({
               setNotebookPickerOpen(false);
               return;
             }
+            notebookIdRef.current = nextNotebookId;
             setNotebookId(nextNotebookId);
             setNotebookPickerOpen(false);
             dirtyRef.current = true;
@@ -1237,6 +1302,7 @@ export const RichEditorModal = ({
         <TagPickerModal
           dataScope={createMobileDataScope(session?.baseUrl ?? baseUrl, session?.user?.id)}
           onChange={(nextTags) => {
+            tagsTextRef.current = nextTags.join(", ");
             setTagsText(nextTags.join(", "));
             dirtyRef.current = true;
             setDirty(true);

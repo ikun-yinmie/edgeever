@@ -17,6 +17,7 @@ import { createEdgeEverCodeBlock } from "./code-block-meta";
 import { HandwritingCanvas, type HandwritingCanvasOptions } from "./handwriting";
 import { ParagraphFormat } from "./paragraph-format";
 import { LabelAlignment } from "./label-alignment";
+import { ListItemCollapse } from "./list-item-collapse";
 import {
   EdgeEverAlignedListItem,
   EdgeEverAlignedTableKit,
@@ -217,7 +218,10 @@ export const createEdgeEverDocumentExtensions = (
     StarterKit.configure(starterKitConfig),
     ...(options.starterKit?.paragraph === false ? [] : [EdgeEverParagraph.configure(options.starterKit?.paragraph)]),
     ...(options.starterKit?.heading === false ? [] : [EdgeEverHeading.configure(options.starterKit?.heading)]),
-    ...(options.starterKit?.listItem === false ? [] : [EdgeEverAlignedListItem.configure(options.starterKit?.listItem)]),
+    ...(options.starterKit?.listItem === false ? [] : [
+      EdgeEverAlignedListItem.configure(options.starterKit?.listItem),
+      ListItemCollapse,
+    ]),
     EdgeEverAlignmentTextStyle,
     ParagraphFormat,
     LabelAlignment,

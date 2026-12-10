@@ -22,6 +22,10 @@ import {
 } from "@/components/MobileStandaloneEditorParts";
 import { EDITOR_LOCAL_SAVE_DELAY_MS, getEditableMemoTitle, getNotebookMoveOptions } from "@/lib/app-helpers";
 import { defaultLocale, normalizeLocale } from "@/i18n/locales";
+import { useSafeWorkspaceRefresh } from "@/hooks/useSafeWorkspaceRefresh";
+import { registerEditorUpdateFlush } from "@/lib/update-install-flush";
+import { RefreshBlockedError } from "@/lib/safe-refresh";
+import { syncQueuedChanges } from "@/lib/sync-queue";
 import { compressImageForUpload } from "@/lib/image-compression";
 import { localDb, type LocalDraft, type MemoUpdateSyncPayload } from "@/lib/local-db";
 import {
@@ -606,6 +610,19 @@ export const MobileStandaloneTiptapEditor = ({
   useEffect(() => {
     saveNowRef.current = saveNow;
   }, [saveNow]);
+
+  const announcementScope = getStandaloneMobileEditorScope();
+  const syncForAnnouncement = useCallback(async () => {
+    if (!announcementScope) throw new RefreshBlockedError("blocked");
+    await syncQueuedChanges({ scope: announcementScope });
+  }, [announcementScope]);
+  useSafeWorkspaceRefresh(announcementScope ?? "standalone", syncForAnnouncement);
+  useEffect(() => registerEditorUpdateFlush(async () => {
+    if (!memoRef.current || saveStateRef.current === "loading") throw new RefreshBlockedError("pending");
+    if (saveStateRef.current === "error") throw new RefreshBlockedError("conflict");
+    const saved = await saveNowRef.current();
+    if (!saved || dirtyRef.current || currentSnapshot() !== lastSavedSnapshotRef.current) throw new RefreshBlockedError("pending");
+  }, currentSnapshot), [currentSnapshot]);
 
   const scheduleMetadataSave = useCallback(() => {
     dirtyRef.current = true;

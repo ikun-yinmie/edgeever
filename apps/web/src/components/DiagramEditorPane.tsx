@@ -1,3 +1,5 @@
+import { registerEditorUpdateFlush } from "@/lib/update-install-flush";
+import { RefreshBlockedError } from "@/lib/safe-refresh";
 import { diagramEditorSnapshot } from "@/lib/diagram-editor-snapshot";
 import { MemoTitleInput } from "@/components/MemoTitleInput";
 import { MemoStatusBadge } from "@/components/MemoStatusBadge";
@@ -2930,6 +2932,28 @@ export const DiagramEditorPane = ({
     }
   };
   saveRef.current = () => { void save(); };
+  const safeUpdateRef = useRef({ save, saving, saveFailed, readOnly, editorDirty });
+  safeUpdateRef.current = { save, saving, saveFailed, readOnly, editorDirty };
+  const updateDiagramSnapshotRef = useRef<() => string>(() => "");
+  updateDiagramSnapshotRef.current = () => JSON.stringify({
+    memoId: memoRef.current.id, title: titleRef.current, tags: tagsRef.current,
+    document: graphRef.current && document ? graphToDocument(graphRef.current, document.kind, themeRef.current, structureRef.current) : null,
+    nodeEditor: nodeEditorRef.current,
+  });
+  useEffect(() => registerEditorUpdateFlush(async () => {
+    if (safeUpdateRef.current.readOnly) return;
+    // Commit a node label before serializing the canvas, just as clicking
+    // away from its inline editor would do. Never cancel it during refresh.
+    finishNodeEdit();
+    const deadline = Date.now() + 10_000;
+    while (safeUpdateRef.current.saving && Date.now() < deadline) await new Promise((resolve) => window.setTimeout(resolve, 50));
+    if (safeUpdateRef.current.saving) throw new RefreshBlockedError("pending");
+    if (safeUpdateRef.current.saveFailed) throw new RefreshBlockedError("conflict");
+    if (!(await safeUpdateRef.current.save())) throw new RefreshBlockedError("pending");
+    const graph = graphRef.current;
+    if (!graph || !document || savedSnapshotRef.current !== diagramEditorSnapshot(titleRef.current, graphToDocument(graph, document.kind, themeRef.current, structureRef.current))
+      || parseTagsText(tagsRef.current).join("\u0000") !== memoRef.current.tags.join("\u0000")) throw new RefreshBlockedError("pending");
+  }, () => updateDiagramSnapshotRef.current()), [memo.id]);
 
   useEffect(() => {
     if (readOnly || !editorDirty || nodeEditor !== null || saving || !editSessionReady || saveFailed) return;

@@ -5,7 +5,7 @@ import { history, undo } from "@tiptap/pm/history";
 import { Editor, getSchema } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { TaskItem } from "@tiptap/extension-list";
-import { EdgeEverTaskList, EdgeEverTaskItem, createEdgeEverCodeBlock } from "@edgeever/shared";
+import { EdgeEverTaskList, EdgeEverTaskItem, createEdgeEverCodeBlock, createEdgeEverDocumentExtensions } from "@edgeever/shared";
 import * as sharedListShortcuts from "@edgeever/shared";
 import {
   applyPlainTextTab,
@@ -353,6 +353,48 @@ describe("editor shortcut actions", () => {
     expect(restored.doc.eq(doc)).toBe(true);
     expect(restored.selection.eq(selection)).toBe(true);
   });
+
+  for (const listType of ["bulletList", "orderedList"]) {
+    test.each([false, true])(`Backspace reveals the new sub-paragraph inside a collapsed ${listType} (nested: %s)`, (nested) => {
+      const productionSchema = getSchema(createEdgeEverDocumentExtensions({ mathematics: [] }));
+      const paragraph = (text = "") => productionSchema.nodes.paragraph.create(null, text ? productionSchema.text(text) : null);
+      const item = (text, attrs = null, children = []) => productionSchema.nodes.listItem.create(attrs, [paragraph(text), ...children]);
+      const makeList = (items) => productionSchema.nodes[listType].create(listType === "orderedList" ? { start: 4 } : null, items);
+      const children = productionSchema.nodes.taskList.create({ numbered: true }, [
+        productionSchema.nodes.taskItem.create({ checked: true }, paragraph("Existing child")),
+      ]);
+      const parent = item("Parent", { collapsed: true }, [children]);
+      const following = item("Following sibling");
+      const list = makeList([parent, item(""), following]);
+      const doc = productionSchema.nodes.doc.create(null, [
+        paragraph("Before"), nested ? makeList([item("Outer", null, [list])]) : list, paragraph("After"),
+      ]);
+      let emptyPosition;
+      doc.descendants((node, pos) => { if (node.type.name === "paragraph" && node.content.size === 0) emptyPosition = pos + 1; });
+      const selection = TextSelection.create(doc, emptyPosition);
+      const state = EditorState.create({ doc, selection, plugins: [history()] });
+      expect(preserveEmptyListIndentOnBackspace(state, undefined)).toBe(true);
+      expect(state.doc.eq(doc)).toBe(true);
+      expect(state.selection.eq(selection)).toBe(true);
+
+      const { handled, state: next } = runListBackspace(state);
+      expect(handled).toBe(true);
+      const updatedParent = next.selection.$from.node(-1);
+      expect(updatedParent.attrs.collapsed).toBe(false);
+      expect(updatedParent.eq(item("Parent", { collapsed: false }, [children, paragraph()]))).toBe(true);
+      expect(next.selection.$from.parent.eq(updatedParent.lastChild)).toBe(true);
+      expect(next.selection.$from.parentOffset).toBe(0);
+      expect(next.selection.$from.node(-2).lastChild.eq(following)).toBe(true);
+      expect(next.doc.firstChild.eq(doc.firstChild)).toBe(true);
+      expect(next.doc.lastChild.eq(doc.lastChild)).toBe(true);
+      next.doc.check();
+
+      let restored;
+      expect(undo(next, transaction => { restored = next.apply(transaction); })).toBe(true);
+      expect(restored.doc.eq(doc)).toBe(true);
+      expect(restored.selection.eq(selection)).toBe(true);
+    });
+  }
 
   test("adds a child task to the selected ordered task and preserves existing descendants", () => {
     const addChildTask = sharedListShortcuts.addChildTaskItemAtSelection;
