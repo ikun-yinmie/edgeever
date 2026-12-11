@@ -31,6 +31,27 @@ test("PWA activation waits for controller handoff and never reloads on its own",
   expect(messages).toEqual([{type:"SKIP_WAITING"}]);
   await expect(activateWaitingServiceWorker({waiting:{postMessage:()=>{}}}, events, 5)).rejects.toThrow();
 });
+test("an already downloaded waiting worker is applied without another network update check", async () => {
+  const { activateWaitingServiceWorker } = await import("./pwa-update-notice");
+  const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
+  const body = main.match(/registerServiceWorkerApplication\(async \(\) => \{([\s\S]*?)\n      \}\);/)?.[1];
+  expect(body).toBeDefined();
+  const events = new EventTarget();
+  let checks = 0, applications = 0;
+  const registration = {
+    update: async () => { checks++; throw new Error("Network check unavailable"); },
+    installing: null,
+    waiting: { postMessage: () => { applications++; queueMicrotask(() => events.dispatchEvent(new Event("controllerchange"))); } },
+  };
+  // Execute the actual registered production callback, with only browser and
+  // network boundaries replaced. A ready worker must not require the network.
+  const callback = new Bun.Transpiler({ loader: "ts" }).transformSync(`async function apply() {${body}}`);
+  const apply = new Function("registration", "navigator", "window", "activateWaitingServiceWorker", `${callback}; return apply();`);
+  await apply(registration, { serviceWorker: events }, globalThis, activateWaitingServiceWorker);
+  expect(checks).toBe(0);
+  expect(applications).toBe(1);
+});
+
 test("all reload-capable entry points join the safe guard", () => {
   const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
   const config = readFileSync(new URL("../../vite.config.ts", import.meta.url), "utf8");

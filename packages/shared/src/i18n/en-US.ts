@@ -3077,6 +3077,8 @@ export const enUS = {
     checkingDescription: "Applying the update. The app will refresh shortly.",
     readyTitle: "New version ready",
     readyDescription: "Refresh to use the latest features.",
+    versionUnavailable: "Temporarily unavailable",
+    updateFailed: "The update could not finish. Check your connection and try again.",
     refreshNow: "Refresh now",
     closeNotice: "Close update notice",
     sidebarDownloads: "Download clients",

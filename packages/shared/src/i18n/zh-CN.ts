@@ -3075,6 +3075,8 @@ export const zhCN = {
     checkingDescription: "正在应用更新，稍后会自动刷新。",
     readyTitle: "新版本已就绪",
     readyDescription: "刷新后即可使用最新功能。",
+    versionUnavailable: "暂时无法获取",
+    updateFailed: "更新未能完成，请检查网络后重试。",
     refreshNow: "立即刷新",
     closeNotice: "关闭更新通知",
     sidebarDownloads: "下载客户端",

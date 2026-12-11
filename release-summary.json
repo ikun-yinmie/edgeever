@@ -1,20 +1,17 @@
 {
-  "version": "1.120.0",
+  "version": "1.120.1",
   "changes": {
     "en-US": [
-      "Administrators can publish and hide instance announcements across web, desktop and Android clients.",
-      "Sync all pending notes before refreshing or installing updates, retain drafts when sync is blocked, and confirm completion only after the client has actually refreshed or upgraded.",
-      "Improve mixed ordinary and task lists with nested tasks, reliable indentation and collapsible parent items."
+      "Show both the current client version and the connected instance's latest version in the web update notice.",
+      "Fix refreshes on read-only shared notes and apply already-downloaded updates without requiring another network check; keep save and sync safeguards in editable workspaces."
     ],
     "zh-CN": [
-      "管理员可发布或隐藏实例公告，网页端、桌面端与安卓端统一展示。",
-      "刷新页面或安装更新前先同步待保存笔记；同步受阻时保留草稿，实际刷新或升级后再反馈完成状态。",
-      "改进普通列表与任务列表的混合嵌套、缩进及父列表项折叠体验。"
+      "网页更新提示同时显示当前客户端版本与所连接实例的最新版本。",
+      "修复只读分享页面的刷新，并让已下载的更新无需再次联网检查即可应用；可编辑工作区仍保留保存与同步保护。"
     ],
     "ja": [
-      "管理者がインスタンスのお知らせを公開・非表示にでき、Web・デスクトップ・Androidで表示します。",
-      "再読み込みや更新の前に保留中のノートを同期し、同期できない場合は下書きを保持します。実際の再読み込み・アップグレード後に完了を通知します。",
-      "通常リストとタスクリストの混在、入れ子、インデント、親項目の折りたたみを改善します。"
+      "Webの更新通知に、現在のクライアントと接続先インスタンスの最新バージョンを表示します。",
+      "読み取り専用の共有ノートの再読み込みを修正し、ダウンロード済みの更新は再度ネットワーク確認をせずに適用します。編集可能なワークスペースでは保存と同期の保護を維持します。"
     ]
   }
 }

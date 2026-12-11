@@ -3077,6 +3077,8 @@ export const ja = {
     checkingDescription: "更新を適用しています。まもなくアプリが再読み込みされます。",
     readyTitle: "新しいバージョンの準備ができました",
     readyDescription: "更新すると最新の機能を使えます。",
+    versionUnavailable: "一時的に取得できません",
+    updateFailed: "更新を完了できませんでした。接続を確認してもう一度お試しください。",
     refreshNow: "今すぐ更新",
     closeNotice: "更新のお知らせを閉じる",
     sidebarDownloads: "クライアントをダウンロード",

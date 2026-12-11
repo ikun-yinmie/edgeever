@@ -80,6 +80,12 @@ const registerProductionServiceWorker = () => {
       }
 
       registerServiceWorkerApplication(async () => {
+        // A ready worker is already downloaded. Applying it must not depend on
+        // a second network request that can fail and leave the update stuck.
+        if (registration.waiting) {
+          await activateWaitingServiceWorker(registration, navigator.serviceWorker);
+          return;
+        }
         await registration.update();
         const installing = registration.installing;
         if (installing) await new Promise<void>((resolve, reject) => {
