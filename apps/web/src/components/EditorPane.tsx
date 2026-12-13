@@ -30,6 +30,7 @@ import {
   Share2,
   Copy,
   ClipboardCopy,
+  ClipboardType,
   ClipboardPaste,
   Scissors,
   Lock,
@@ -5375,6 +5376,13 @@ const RichEditorPane = ({
                     >
                       <ClipboardCopy className="mr-2 h-4 w-4" />
                       {t("editorToolbar.copyPlainText")}
+                    </ContextMenuItem>
+                    <ContextMenuItem
+                      disabled={!editor || editor.state.selection.empty}
+                      onSelect={() => editor && void copySelectionAsPlainText(editor, "singleLine")}
+                    >
+                      <ClipboardType className="mr-2 h-4 w-4" />
+                      {t("editorToolbar.copyPlainTextSingleLine")}
                     </ContextMenuItem>
                     {!effectiveReadOnly && (
                       <>

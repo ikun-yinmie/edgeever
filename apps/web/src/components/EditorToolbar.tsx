@@ -34,6 +34,7 @@ import {
   Paintbrush,
   Copy,
   ClipboardCopy,
+  ClipboardType,
   ClipboardPaste,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -604,6 +605,10 @@ export const EditorToolbar = ({
               <DropdownMenuItem onSelect={() => editor && void copySelectionAsPlainText(editor)}>
                 <ClipboardCopy className="mr-2 h-4 w-4" />
                 {t("editorToolbar.copyPlainText")}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => editor && void copySelectionAsPlainText(editor, "singleLine")}>
+                <ClipboardType className="mr-2 h-4 w-4" />
+                {t("editorToolbar.copyPlainTextSingleLine")}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => editor && void pasteClipboardAsPlainText(editor)}>

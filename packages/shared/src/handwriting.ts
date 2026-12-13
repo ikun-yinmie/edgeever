@@ -8,6 +8,7 @@ export const HANDWRITING_CANVAS_MARKDOWN_LANGUAGE = "edgeever-handwriting-canvas
 export const HANDWRITING_CANVAS_LABEL = "Handwriting canvas" as const;
 export const HANDWRITING_CANVAS_WIDTH = 1024;
 export const HANDWRITING_CANVAS_HEIGHT = 512;
+export const MAX_HANDWRITING_CANVAS_WIDTH = 8192;
 export const MAX_HANDWRITING_CANVAS_HEIGHT = 8192;
 export const MIN_HANDWRITING_WINDOW_WIDTH = 240;
 export const MIN_HANDWRITING_WINDOW_HEIGHT = 180;
@@ -29,7 +30,10 @@ export type HandwritingCanvasAttributes = {
   id: string;
   strokesJson: string;
   layout: HandwritingCanvasLayout;
+  width?: number;
   height: number;
+  originX?: number;
+  originY?: number;
   windowWidth: number | null;
   windowHeight: number | null;
 };
@@ -131,12 +135,41 @@ export const normalizeHandwritingWidth = (value: unknown, fallback = 3): number 
 export const normalizeHandwritingCanvasLayout = (value: unknown): HandwritingCanvasLayout =>
   value === "page" ? "page" : "window";
 
-export const normalizeHandwritingCanvasHeight = (value: unknown): number => {
+const canvasDimension = (value: unknown, minimum: number, maximum: number) => {
   const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
-  return Number.isFinite(number)
-    ? Math.ceil(clamp(number, HANDWRITING_CANVAS_HEIGHT, MAX_HANDWRITING_CANVAS_HEIGHT))
-    : HANDWRITING_CANVAS_HEIGHT;
+  return Number.isFinite(number) ? Math.ceil(clamp(number, minimum, maximum)) : minimum;
 };
+
+export const normalizeHandwritingCanvasWidth = (value: unknown) =>
+  canvasDimension(value, HANDWRITING_CANVAS_WIDTH, MAX_HANDWRITING_CANVAS_WIDTH);
+export const normalizeHandwritingCanvasHeight = (value: unknown) =>
+  canvasDimension(value, HANDWRITING_CANVAS_HEIGHT, MAX_HANDWRITING_CANVAS_HEIGHT);
+
+// Expanding left/up moves the SVG origin, never the stored ink. The original
+// 1024 × 512 sheet must remain inside even an imported canvas's bounds.
+const canvasOrigin = (value: unknown, minimum: number) => {
+  const number = typeof value === "string" ? Number(value) : value;
+  return typeof number === "number" && Number.isFinite(number) ? Math.round(clamp(number, minimum, 0)) : 0;
+};
+const canvasBounds = (attrs: Record<string, unknown>) => {
+  const width = normalizeHandwritingCanvasWidth(attrs.width);
+  const height = normalizeHandwritingCanvasHeight(attrs.height);
+  return {
+    width, height,
+    originX: canvasOrigin(attrs.originX, HANDWRITING_CANVAS_WIDTH - width),
+    originY: canvasOrigin(attrs.originY, HANDWRITING_CANVAS_HEIGHT - height),
+  };
+};
+type CanvasBounds = ReturnType<typeof canvasBounds>;
+const canvasViewBox = ({ originX, originY, width, height }: CanvasBounds) => `${originX} ${originY} ${width} ${height}`;
+
+// Keep legacy Markdown unchanged until a canvas is actually extended.
+const storedBounds = ({ width, height, originX, originY }: CanvasBounds) => ({
+  height,
+  ...(width !== HANDWRITING_CANVAS_WIDTH && { width }),
+  ...(originX !== 0 && { originX }),
+  ...(originY !== 0 && { originY }),
+});
 
 /** Window pixels are presentation only; logical ink coordinates never shrink. */
 const normalizeWindowSize = (value: unknown, minimum: number): number | null => {
@@ -150,7 +183,7 @@ export const normalizeHandwritingWindowWidth = (value: unknown): number | null =
 export const normalizeHandwritingWindowHeight = (value: unknown): number | null =>
   normalizeWindowSize(value, MIN_HANDWRITING_WINDOW_HEIGHT);
 
-const normalizePoint = (value: unknown, height = HANDWRITING_CANVAS_HEIGHT): HandwritingPoint | null => {
+const normalizePoint = (value: unknown, bounds: CanvasBounds): HandwritingPoint | null => {
   if (!isRecord(value)) return null;
   const { x, y, pressure } = value;
   if (typeof x !== "number" || !Number.isFinite(x) || typeof y !== "number" || !Number.isFinite(y)) {
@@ -158,8 +191,8 @@ const normalizePoint = (value: unknown, height = HANDWRITING_CANVAS_HEIGHT): Han
   }
   const finitePressure = typeof pressure === "number" && Number.isFinite(pressure) ? pressure : 0.5;
   return {
-    x: round(clamp(x, 0, HANDWRITING_CANVAS_WIDTH)),
-    y: round(clamp(y, 0, height)),
+    x: round(clamp(x, bounds.originX, bounds.originX + bounds.width)),
+    y: round(clamp(y, bounds.originY, bounds.originY + bounds.height)),
     pressure: round(clamp(finitePressure, 0, 1)),
   };
 };
@@ -175,8 +208,10 @@ const parseUnknownStrokes = (value: unknown): unknown => {
 };
 
 /** Validate and bound untrusted stroke data before it reaches a DOM or SVG attribute. */
-export const normalizeHandwritingStrokes = (value: unknown, height = HANDWRITING_CANVAS_HEIGHT): HandwritingStroke[] => {
-  const canvasHeight = normalizeHandwritingCanvasHeight(height);
+export const normalizeHandwritingStrokes = (
+  value: unknown, extent: number | Record<string, unknown> = HANDWRITING_CANVAS_HEIGHT,
+): HandwritingStroke[] => {
+  const bounds = canvasBounds(isRecord(extent) ? extent : { height: extent });
   const parsed = parseUnknownStrokes(value);
   if (!Array.isArray(parsed)) return [];
   const strokes: HandwritingStroke[] = [];
@@ -192,7 +227,7 @@ export const normalizeHandwritingStrokes = (value: unknown, height = HANDWRITING
     if (remaining <= 0) break;
     const points: HandwritingPoint[] = [];
     for (const point of candidate.points.slice(0, Math.min(MAX_HANDWRITING_POINTS_PER_STROKE, remaining))) {
-      const normalized = normalizePoint(point, canvasHeight);
+      const normalized = normalizePoint(point, bounds);
       if (normalized) points.push(normalized);
     }
     if (!points.length) continue;
@@ -217,11 +252,12 @@ export const normalizeHandwritingCanvasAttributes = (value: unknown): Handwritin
   if (typeof rawStrokes === "string" && rawStrokes.length > MAX_HANDWRITING_JSON_LENGTH) return null;
   const parsed = parseUnknownStrokes(rawStrokes);
   if (!Array.isArray(parsed)) return null;
+  const bounds = canvasBounds(value);
   return {
     id,
-    strokesJson: JSON.stringify(normalizeHandwritingStrokes(parsed, normalizeHandwritingCanvasHeight(value.height))),
+    strokesJson: JSON.stringify(normalizeHandwritingStrokes(parsed, bounds)),
     layout: normalizeHandwritingCanvasLayout(value.layout),
-    height: normalizeHandwritingCanvasHeight(value.height),
+    ...storedBounds(bounds),
     windowWidth: normalizeHandwritingWindowWidth(value.windowWidth),
     windowHeight: normalizeHandwritingWindowHeight(value.windowHeight),
   };
@@ -240,7 +276,7 @@ export const handwritingCanvasToMarkdown = (attributes: HandwritingCanvasAttribu
     id: normalized.id,
     strokes: JSON.parse(normalized.strokesJson),
     layout: normalized.layout,
-    height: normalized.height,
+    ...storedBounds(canvasBounds(normalized)),
     windowWidth: normalized.windowWidth,
     windowHeight: normalized.windowHeight,
   })}\n\`\`\``;
@@ -280,10 +316,10 @@ const strokeShapes = (stroke: HandwritingStroke): StrokeShape[] => {
   return shapes;
 };
 
-const svgFallbackMarkup = (strokes: HandwritingStroke[], height = HANDWRITING_CANVAS_HEIGHT) => {
+const svgFallbackMarkup = (strokes: HandwritingStroke[], bounds = canvasBounds({})) => {
   const shapes = strokes.flatMap(strokeShapes).map(({ tag, attrs }) =>
     `<${tag} ${Object.entries(attrs).map(([key, value]) => `${key}="${escapeHtmlAttribute(String(value))}"`).join(" ")}/>`).join("");
-  return `<svg xmlns="${SVG_NAMESPACE}" viewBox="0 0 ${HANDWRITING_CANVAS_WIDTH} ${height}" role="img" aria-label="${HANDWRITING_CANVAS_LABEL}" style="display:block;width:100%;height:auto">${shapes}</svg>`;
+  return `<svg xmlns="${SVG_NAMESPACE}" viewBox="${canvasViewBox(bounds)}" role="img" aria-label="${HANDWRITING_CANVAS_LABEL}" style="display:block;width:100%;height:auto">${shapes}</svg>`;
 };
 
 const labelsForLanguage = (language: string): HandwritingCanvasLabels => {
@@ -306,12 +342,12 @@ const createId = () => {
 /** Build fresh node attributes (including a unique canvas ID) for insertion. */
 export const createHandwritingCanvasAttributes = (
   strokes: unknown = [],
-  options: { layout?: HandwritingCanvasLayout; height?: number; windowWidth?: number | null; windowHeight?: number | null } = {},
+  options: Partial<Omit<HandwritingCanvasAttributes, "id" | "strokesJson">> = {},
 ): HandwritingCanvasAttributes => ({
   id: createId(),
-  strokesJson: JSON.stringify(normalizeHandwritingStrokes(strokes, options.height)),
+  strokesJson: JSON.stringify(normalizeHandwritingStrokes(strokes, options)),
   layout: normalizeHandwritingCanvasLayout(options.layout),
-  height: normalizeHandwritingCanvasHeight(options.height),
+  ...storedBounds(canvasBounds(options)),
   windowWidth: normalizeHandwritingWindowWidth(options.windowWidth),
   windowHeight: normalizeHandwritingWindowHeight(options.windowHeight),
 });
@@ -505,8 +541,8 @@ const handwritingViewUpdates = new WeakMap<Editor, Set<() => void>>();
 
 const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer => ({ editor, node, view, getPos }) => {
   let current = node;
-  let strokes = normalizeHandwritingStrokes(node.attrs.strokesJson, node.attrs.height);
-  let displayHeight = normalizeHandwritingCanvasHeight(node.attrs.height);
+  let strokes = normalizeHandwritingStrokes(node.attrs.strokesJson, node.attrs);
+  let displayBounds = canvasBounds(node.attrs);
   let mode: "pen" | "eraser" | "pan" = "pen";
   let color = normalizeHandwritingColor(options.initialColor);
   let width = normalizeHandwritingWidth(options.initialWidth);
@@ -517,7 +553,11 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
   let active: Draft | null = null;
   let eraserPreview: { draft: Draft; source: HandwritingStroke[]; strokes: HandwritingStroke[]; processed: number; limited: boolean } | null = null;
   let destroyed = false;
-  let panning: { pointerId: number; x: number; y: number; left: number; top: number } | null = null;
+  let panning: {
+    pointerId: number; x: number; y: number; left: number; top: number;
+    maxLeft: number; maxTop: number; scale: number; bounds: CanvasBounds;
+    pendingTouch: boolean;
+  } | null = null;
   let widthDrag: { pointerId: number; draggable: boolean } | null = null;
   let resizing: {
     pointerId: number; x: number; y: number; width: number; height: number;
@@ -538,14 +578,16 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
   toolbar.style.cssText = "display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;";
   const surface = document.createElement("div");
   surface.className = "edgeever-handwriting-surface";
-  surface.style.cssText = "position:relative;box-sizing:border-box;width:100%;min-height:180px;aspect-ratio:2/1;overflow-x:hidden;overflow-y:auto;border:1px solid #8884;border-radius:8px;background:transparent;touch-action:none;user-select:none;-webkit-user-select:none;";
+  // Keep the drawable width stable when ink first overflows. Only reserve space
+  // for an actual vertical scrollbar, including on systems with overlay scrollbars.
+  surface.style.cssText = "position:relative;box-sizing:border-box;width:100%;min-height:180px;aspect-ratio:2/1;overflow-x:auto;overflow-y:scroll;overflow-anchor:none;border:1px solid #8884;border-radius:8px;background:transparent;touch-action:none;user-select:none;-webkit-user-select:none;";
   const svg = document.createElementNS(SVG_NAMESPACE, "svg");
   svg.setAttribute("viewBox", `0 0 ${HANDWRITING_CANVAS_WIDTH} ${HANDWRITING_CANVAS_HEIGHT}`);
   svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
   svg.setAttribute("aria-hidden", "true");
-  // Keep the logical aspect ratio at full width. A short window scrolls over
-  // tall ink instead of shrinking it into a centered, narrow drawing strip.
-  svg.style.cssText = "display:block;width:100%;height:auto;overflow:hidden;touch-action:none;";
+  // One original sheet always spans the viewport. Extra paper scrolls at the
+  // same scale as the ink already under the pointer.
+  svg.style.cssText = "display:block;max-width:none;height:auto;overflow:hidden;touch-action:none;";
   surface.appendChild(svg);
   // A separate, non-interactive overlay never becomes ink or exported content.
   const cursorLayer = document.createElement("div");
@@ -580,7 +622,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     if (visible) {
       const size = active?.mode === "eraser" ? active.width : eraserWidth;
       // Keep tiny erasers recognizable without changing their actual cut size.
-      const scale = svg.getBoundingClientRect().width / HANDWRITING_CANVAS_WIDTH;
+      const scale = svg.getBoundingClientRect().width / displayBounds.width;
       const iconWidth = Math.max(size, scale > 0 ? 18 / scale : 24);
       eraserCursor.setAttribute("data-eraser-width", String(size));
       eraserCursor.setAttribute("transform", `translate(${cursorPoint!.x} ${cursorPoint!.y}) scale(${iconWidth / 24})`);
@@ -795,6 +837,16 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     }
   };
 
+  const displayPaper = (bounds: CanvasBounds) => {
+    displayBounds = bounds;
+    const viewBox = canvasViewBox(bounds);
+    const paperWidth = `${100 * bounds.width / HANDWRITING_CANVAS_WIDTH}%`;
+    svg.style.width = paperWidth;
+    cursorLayer.style.width = paperWidth;
+    svg.setAttribute("viewBox", viewBox);
+    cursorSvg.setAttribute("viewBox", viewBox);
+  };
+
   const updateLayout = (page: boolean) => {
     dom.dataset.layout = page ? "page" : "window";
     dom.style.margin = page ? "0" : "1em 0";
@@ -802,12 +854,16 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     const windowHeight = resizing?.nextHeight ?? normalizeHandwritingWindowHeight(current.attrs.windowHeight);
     dom.style.width = !page && windowWidth !== null ? `${windowWidth}px` : "";
     surface.style.aspectRatio = page || windowHeight !== null ? "auto" : "2/1";
-    surface.style.height = !page && windowHeight !== null ? `${windowHeight}px` : "";
-    let height = normalizeHandwritingCanvasHeight(current.attrs.height);
+    // Clearing a page's height even briefly expands it to the SVG's full height
+    // and resets scrollTop when the host is measured during a transaction.
+    if (!page) surface.style.height = windowHeight !== null ? `${windowHeight}px` : "";
     if (page) {
       const host = view.dom.closest<HTMLElement>("[data-handwriting-host]");
-      const hostRect = host?.getBoundingClientRect();
       const viewport = dom.ownerDocument.defaultView;
+      // A content-sized, non-scrolling host follows its children. Measuring it
+      // as a viewport would shrink the canvas again on every editor update.
+      const hostRect = host && viewport?.getComputedStyle(host).overflowY !== "visible"
+        ? host.getBoundingClientRect() : null;
       const visualViewport = viewport?.visualViewport;
       const viewportBottom = visualViewport
         ? visualViewport.offsetTop + visualViewport.height
@@ -816,22 +872,19 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
       const hintHeight = pageHint.getBoundingClientRect().height + 8;
       const availableHeight = Math.max(240, bottom - surface.getBoundingClientRect().top - hintHeight - 16);
       surface.style.height = `${Math.floor(availableHeight)}px`;
-      const rect = surface.getBoundingClientRect();
-      if (rect.width > 2) {
-        height = Math.max(height, normalizeHandwritingCanvasHeight(availableHeight / (rect.width - 2) * HANDWRITING_CANVAS_WIDTH));
-      }
     }
-    if (!page && windowHeight !== null) {
-      const rect = surface.getBoundingClientRect();
-      if (rect.width > 2) {
-        height = Math.max(height, normalizeHandwritingCanvasHeight((windowHeight - 2) / (rect.width - 2) * HANDWRITING_CANVAS_WIDTH));
+    const rect = surface.getBoundingClientRect();
+    if (!panning) {
+      const bounds = canvasBounds(current.attrs);
+      // Account for the minimum window height and space reserved for a scrollbar.
+      const drawableWidth = surface.clientWidth || rect.width - 2;
+      if (drawableWidth > 0) {
+        const visibleHeight = (rect.height - 2) / drawableWidth * HANDWRITING_CANVAS_WIDTH;
+        bounds.height = Math.max(bounds.height, normalizeHandwritingCanvasHeight(visibleHeight));
       }
+      displayPaper(bounds);
     }
-    displayHeight = height;
-    svg.setAttribute("viewBox", `0 0 ${HANDWRITING_CANVAS_WIDTH} ${displayHeight}`);
-    cursorSvg.setAttribute("viewBox", `0 0 ${HANDWRITING_CANVAS_WIDTH} ${displayHeight}`);
-    const rect = dom.getBoundingClientRect();
-    resizeSize.textContent = `${Math.round(rect.width)} × ${Math.round(surface.getBoundingClientRect().height)}`;
+    resizeSize.textContent = `${Math.round(dom.getBoundingClientRect().width)} × ${Math.round(rect.height)}`;
   };
 
   const pointCount = (items: HandwritingStroke[]) => items.reduce((sum, stroke) => sum + stroke.points.length, 0);
@@ -849,13 +902,15 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
       showLimit();
       return false;
     }
-    const normalized = normalizeHandwritingStrokes(next, Math.max(displayHeight, normalizeHandwritingCanvasHeight(fresh.node.attrs.height)));
+    const bounds = canvasBounds(fresh.node.attrs);
+    bounds.height = Math.max(displayBounds.height, bounds.height);
+    const normalized = normalizeHandwritingStrokes(next, bounds);
     const strokesJson = JSON.stringify(normalized);
     if (strokesJson.length > MAX_HANDWRITING_JSON_LENGTH) {
       showLimit();
       return false;
     }
-    const before = normalizeHandwritingStrokes(fresh.node.attrs.strokesJson, fresh.node.attrs.height);
+    const before = normalizeHandwritingStrokes(fresh.node.attrs.strokesJson, fresh.node.attrs);
     const beforeJson = JSON.stringify(before);
     if (undoHistory.length && undoHistory[undoHistory.length - 1]!.after !== beforeJson) undoHistory.length = 0;
     if (strokesJson === beforeJson) return false;
@@ -870,7 +925,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     editor.view.dispatch(editor.state.tr.setNodeMarkup(fresh.pos, undefined, {
       ...fresh.node.attrs,
       strokesJson,
-      height: Math.max(displayHeight, normalizeHandwritingCanvasHeight(fresh.node.attrs.height)),
+      height: bounds.height,
     }));
     if (!destroyed) {
       renderStrokes();
@@ -879,13 +934,21 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     return true;
   };
 
-  const finishPan = () => {
+  const takePan = () => {
     const draft = panning;
     panning = null;
     if (draft) {
       try { surface.releasePointerCapture(draft.pointerId); } catch { /* capture may already be lost */ }
+      surface.style.cursor = !destroyed && editor.isEditable && mode === "pan" ? "grab" : "";
     }
-    surface.style.cursor = !destroyed && editor.isEditable && mode === "pan" ? "grab" : "";
+    return draft;
+  };
+  const finishPan = () => {
+    const draft = takePan();
+    if (!draft || destroyed) return;
+    displayPaper(draft.bounds);
+    surface.scrollLeft = draft.left;
+    surface.scrollTop = draft.top;
   };
 
   const updateControls = () => {
@@ -1066,7 +1129,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     const latest = freshNode();
     if (!latest || !editor.isEditable) return;
     const history = undoHistory[undoHistory.length - 1];
-    if (!history || history.after !== JSON.stringify(normalizeHandwritingStrokes(latest.node.attrs.strokesJson, latest.node.attrs.height))) {
+    if (!history || history.after !== JSON.stringify(normalizeHandwritingStrokes(latest.node.attrs.strokesJson, latest.node.attrs))) {
       undoHistory.length = 0;
     } else if (commitStrokes(history.before, false)) {
       undoHistory.pop();
@@ -1083,14 +1146,15 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
   const eventPoint = (event: PointerEvent, rect = svg.getBoundingClientRect()): HandwritingPoint | null => {
     if (rect.width <= 0 || rect.height <= 0) return null;
     const rawPressure = event.pointerType === "mouse" && event.pressure === 0 ? 0.5 : event.pressure;
-    const scale = Math.min(rect.width / HANDWRITING_CANVAS_WIDTH, rect.height / displayHeight);
-    const left = rect.left + (rect.width - HANDWRITING_CANVAS_WIDTH * scale) / 2;
-    const top = rect.top + (rect.height - displayHeight * scale) / 2;
+    const { width, height, originX, originY } = displayBounds;
+    const scale = Math.min(rect.width / width, rect.height / height);
+    const left = rect.left + (rect.width - width * scale) / 2;
+    const top = rect.top + (rect.height - height * scale) / 2;
     return normalizePoint({
-      x: (event.clientX - left) / scale,
-      y: (event.clientY - top) / scale,
+      x: originX + (event.clientX - left) / scale,
+      y: originY + (event.clientY - top) / scale,
       pressure: rawPressure,
-    }, displayHeight);
+    }, displayBounds);
   };
   const takeDraft = () => {
     const draft = active;
@@ -1107,7 +1171,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     if (draft.mode === "pen" && draft.points.length) {
       const latest = freshNode();
       if (latest && editor.isEditable) {
-        const remoteStrokes = normalizeHandwritingStrokes(latest.node.attrs.strokesJson, latest.node.attrs.height);
+        const remoteStrokes = normalizeHandwritingStrokes(latest.node.attrs.strokesJson, latest.node.attrs);
         const newStroke: HandwritingStroke = {
           id: createId(),
           points: draft.points,
@@ -1119,7 +1183,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
     } else if (draft.mode === "eraser" && draft.points.length) {
       const latest = freshNode();
       if (latest && editor.isEditable) {
-        const currentStrokes = normalizeHandwritingStrokes(latest.node.attrs.strokesJson, latest.node.attrs.height);
+        const currentStrokes = normalizeHandwritingStrokes(latest.node.attrs.strokesJson, latest.node.attrs);
         const remaining = erasedDraft(draft, currentStrokes);
         if (remaining.limited) showLimit();
         else commitStrokes(remaining.strokes);
@@ -1240,32 +1304,94 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
   resizeWindow?.addEventListener("keydown", resizeKey, true);
   resizeWindow?.addEventListener("blur", cancelResize);
 
-  // Touch keeps native scrolling/inertia; mouse and stylus need explicit grab scrolling.
+  const windowChanged = (next: ProseMirrorNode) => next.attrs.id !== current.attrs.id
+    || next.attrs.layout !== current.attrs.layout || next.attrs.windowWidth !== current.attrs.windowWidth
+    || next.attrs.windowHeight !== current.attrs.windowHeight;
+  const panGeometryChanged = (next: ProseMirrorNode) => windowChanged(next)
+    || next.attrs.width !== current.attrs.width || next.attrs.height !== current.attrs.height
+    || next.attrs.originX !== current.attrs.originX || next.attrs.originY !== current.attrs.originY;
+
   const panDown = (event: PointerEvent) => {
-    if (destroyed || !editor.isEditable || mode !== "pan" || event.pointerType === "touch"
+    if (destroyed || !editor.isEditable || mode !== "pan"
       || panning || active || resizing || event.button !== 0 || event.isPrimary === false) return;
-    event.preventDefault();
+    const scale = svg.getBoundingClientRect().width / displayBounds.width;
+    if (!(scale > 0)) return;
+    const pendingTouch = event.pointerType === "touch";
+    if (!pendingTouch) event.preventDefault();
     event.stopPropagation();
-    panning = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: surface.scrollLeft, top: surface.scrollTop };
+    panning = {
+      pendingTouch, pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+      left: surface.scrollLeft, top: surface.scrollTop, scale, bounds: displayBounds,
+      maxLeft: surface.scrollWidth - surface.clientWidth,
+      maxTop: surface.scrollHeight - surface.clientHeight,
+    };
+    if (pendingTouch) return;
     surface.style.cursor = "grabbing";
     try { surface.setPointerCapture(event.pointerId); } catch { /* window listeners cover capture failures */ }
   };
+  // Keep native vertical scrolling and inertia while there is paper to scroll.
+  // Claim horizontal grabs and outward swipes starting at a vertical edge
+  // before the browser cancels pointer events.
+  const panTouchMove = (event: TouchEvent) => {
+    if (!panning || !editor.isEditable) return;
+    if (event.touches.length !== 1 || !event.cancelable) { finishPan(); return; }
+    if (panning.pendingTouch) {
+      const touch = event.touches[0]!;
+      const dy = touch.clientY - panning.y;
+      const room = dy > 0 ? panning.top : panning.maxTop - panning.top;
+      if (Math.abs(dy) > Math.abs(touch.clientX - panning.x) && room > 1) {
+        takePan();
+        return;
+      }
+      panning.pendingTouch = false;
+    }
+    event.preventDefault();
+  };
   const panMove = (event: PointerEvent) => {
-    if (!panning || panning.pointerId !== event.pointerId) return;
+    if (!panning || panning.pointerId !== event.pointerId || panning.pendingTouch) return;
     if (destroyed || !editor.isEditable || mode !== "pan") { finishPan(); return; }
     event.preventDefault();
     event.stopPropagation();
-    surface.scrollLeft = panning.left + panning.x - event.clientX;
-    surface.scrollTop = panning.top + panning.y - event.clientY;
+    // Measure overshoot against the original scroll range, not the growing
+    // preview. Reversing a grab before release can then undo its expansion.
+    const { bounds, scale, maxLeft, maxTop } = panning;
+    const left = panning.left + panning.x - event.clientX;
+    const top = panning.top + panning.y - event.clientY;
+    const grow = (pixels: number, room: number) => pixels > 0 ? Math.min(room, Math.ceil(pixels / scale)) : 0;
+    const addLeft = grow(-left, MAX_HANDWRITING_CANVAS_WIDTH - bounds.width);
+    const addTop = grow(-top, MAX_HANDWRITING_CANVAS_HEIGHT - bounds.height);
+    const width = bounds.width + addLeft + grow(left - maxLeft, MAX_HANDWRITING_CANVAS_WIDTH - bounds.width);
+    const height = bounds.height + addTop + grow(top - maxTop, MAX_HANDWRITING_CANVAS_HEIGHT - bounds.height);
+    const originX = bounds.originX - addLeft;
+    const originY = bounds.originY - addTop;
+    if (width !== displayBounds.width || height !== displayBounds.height
+      || originX !== displayBounds.originX || originY !== displayBounds.originY) {
+      displayPaper({ width, height, originX, originY });
+    }
+    surface.scrollLeft = left + addLeft * scale;
+    surface.scrollTop = top + addTop * scale;
   };
   const panUp = (event: PointerEvent) => {
     if (panning?.pointerId !== event.pointerId) return;
     panMove(event);
-    finishPan();
+    const latest = freshNode();
+    if (!latest || !editor.isEditable || panGeometryChanged(latest.node)) { finishPan(); return; }
+    const draft = takePan();
+    if (!draft) return;
+    const horizontal = displayBounds.width !== draft.bounds.width;
+    const vertical = displayBounds.height !== draft.bounds.height;
+    if (!horizontal && !vertical) return;
+    // Keep viewport-only motion out of the document and commit growth once.
+    editor.view.dispatch(editor.state.tr.setNodeMarkup(latest.pos, undefined, {
+      ...latest.node.attrs,
+      ...(horizontal && { width: displayBounds.width, originX: displayBounds.originX }),
+      ...(vertical && { height: displayBounds.height, originY: displayBounds.originY }),
+    }));
   };
   const panCancel = (event: PointerEvent) => {
     if (panning?.pointerId === event.pointerId) finishPan();
   };
+  surface.addEventListener("touchmove", panTouchMove, { passive: false });
   surface.addEventListener("pointerdown", panDown, { passive: false });
   surface.addEventListener("pointermove", panMove, { passive: false });
   surface.addEventListener("pointerup", panUp, { passive: false });
@@ -1388,11 +1514,9 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
   editor.on("update", syncEditable);
   const update = (next: ProseMirrorNode) => {
     if (destroyed || next.type !== current.type) return false;
-    const nextStrokes = normalizeHandwritingStrokes(next.attrs.strokesJson, next.attrs.height);
-    if (resizing && (next.attrs.id !== current.attrs.id || next.attrs.layout !== current.attrs.layout
-      || next.attrs.windowWidth !== current.attrs.windowWidth || next.attrs.windowHeight !== current.attrs.windowHeight)) takeResize();
-    if (panning && (next.attrs.id !== current.attrs.id || next.attrs.layout !== current.attrs.layout
-      || next.attrs.windowWidth !== current.attrs.windowWidth || next.attrs.windowHeight !== current.attrs.windowHeight)) finishPan();
+    const nextStrokes = normalizeHandwritingStrokes(next.attrs.strokesJson, next.attrs);
+    if (resizing && windowChanged(next)) takeResize();
+    if (panning && panGeometryChanged(next)) finishPan();
     if (next.attrs.id !== current.attrs.id) takeDraft();
     // External history or remote ink invalidates local snapshots. Never undo a
     // local action by restoring stale strokes over newly received remote ink.
@@ -1429,6 +1553,7 @@ const handwritingView = (options: HandwritingCanvasOptions): NodeViewRenderer =>
       widthWindow?.removeEventListener("pointercancel", endWidthDrag, true);
       widthWindow?.removeEventListener("blur", finishWidthDrag);
       finishPan();
+      surface.removeEventListener("touchmove", panTouchMove);
       surface.removeEventListener("pointerdown", panDown);
       surface.removeEventListener("pointermove", panMove);
       surface.removeEventListener("pointerup", panUp);
@@ -1498,6 +1623,23 @@ export const HandwritingCanvas = Node.create<HandwritingCanvasOptions>({
         parseHTML: (element: HTMLElement) => normalizeHandwritingCanvasLayout(element.getAttribute("data-layout")),
         renderHTML: (attributes: { layout?: unknown }) => ({ "data-layout": normalizeHandwritingCanvasLayout(attributes.layout) }),
       },
+      width: {
+        default: HANDWRITING_CANVAS_WIDTH,
+        parseHTML: (element: HTMLElement) => normalizeHandwritingCanvasWidth(element.getAttribute("data-canvas-width")),
+        renderHTML: (attrs) => ({ "data-canvas-width": normalizeHandwritingCanvasWidth(attrs.width) }),
+      },
+      originX: {
+        default: 0,
+        parseHTML: (element: HTMLElement) => canvasOrigin(element.getAttribute("data-canvas-x"),
+          HANDWRITING_CANVAS_WIDTH - normalizeHandwritingCanvasWidth(element.getAttribute("data-canvas-width"))),
+        renderHTML: (attrs) => ({ "data-canvas-x": canvasBounds(attrs).originX }),
+      },
+      originY: {
+        default: 0,
+        parseHTML: (element: HTMLElement) => canvasOrigin(element.getAttribute("data-canvas-y"),
+          HANDWRITING_CANVAS_HEIGHT - normalizeHandwritingCanvasHeight(element.getAttribute("data-canvas-height"))),
+        renderHTML: (attrs) => ({ "data-canvas-y": canvasBounds(attrs).originY }),
+      },
       height: {
         default: HANDWRITING_CANVAS_HEIGHT,
         parseHTML: (element: HTMLElement) => normalizeHandwritingCanvasHeight(element.getAttribute("data-canvas-height")),
@@ -1522,12 +1664,8 @@ export const HandwritingCanvas = Node.create<HandwritingCanvasOptions>({
       strokesJson: {
         default: "[]",
         parseHTML: (element: HTMLElement) => element.getAttribute("data-strokes") ?? "[]",
-        renderHTML: (attributes: { strokesJson?: unknown; height?: unknown }) => {
-          const normalized = normalizeHandwritingCanvasAttributes({
-            id: "html-canvas",
-            strokesJson: attributes.strokesJson,
-            height: attributes.height,
-          });
+        renderHTML: (attributes) => {
+          const normalized = normalizeHandwritingCanvasAttributes({ ...attributes, id: "html-canvas" });
           return normalized ? { "data-strokes": normalized.strokesJson } : { "data-strokes": "[]" };
         },
       },
@@ -1540,7 +1678,7 @@ export const HandwritingCanvas = Node.create<HandwritingCanvasOptions>({
 
   renderHTML({ node, HTMLAttributes }) {
     const normalized = normalizeHandwritingCanvasAttributes({ ...node.attrs, id: node.attrs.id || "html-canvas" });
-    const strokes = normalized ? normalizeHandwritingStrokes(normalized.strokesJson, normalized.height) : [];
+    const strokes: HandwritingStroke[] = normalized ? JSON.parse(normalized.strokesJson) : [];
     const shapes = strokes.flatMap(strokeShapes).map(({ tag, attrs }) => [`${SVG_NAMESPACE} ${tag}`, attrs]);
     // The inner SVG elements are emitted as a DOMOutputSpec so serializers don't
     // have to parse string HTML; all stroke data is validated before use.
@@ -1551,7 +1689,7 @@ export const HandwritingCanvas = Node.create<HandwritingCanvasOptions>({
       style: `max-width:100%;${normalized?.layout === "window" && normalized.windowWidth !== null ? `width:${normalized.windowWidth}px;` : ""}`,
     }), ["figcaption", {}, HANDWRITING_CANVAS_LABEL], [`${SVG_NAMESPACE} svg`, {
       xmlns: SVG_NAMESPACE,
-      viewBox: `0 0 ${HANDWRITING_CANVAS_WIDTH} ${normalized?.height ?? HANDWRITING_CANVAS_HEIGHT}`,
+      viewBox: canvasViewBox(canvasBounds(normalized ?? {})),
       preserveAspectRatio: "xMidYMid meet",
       role: "img",
       "aria-label": HANDWRITING_CANVAS_LABEL,
@@ -1647,7 +1785,7 @@ export const isHandwritingCanvasNode = (node: unknown): node is { type: typeof H
 /** Render a safe, standalone SVG fallback for HTML consumers that do not load a NodeView. */
 export const handwritingCanvasToSvg = (value: unknown): string => {
   const attributes = normalizeHandwritingCanvasAttributes(value);
-  return attributes ? svgFallbackMarkup(normalizeHandwritingStrokes(attributes.strokesJson, attributes.height), attributes.height) : svgFallbackMarkup([]);
+  return attributes ? svgFallbackMarkup(JSON.parse(attributes.strokesJson), canvasBounds(attributes)) : svgFallbackMarkup([]);
 };
 
 /** Stable helper for callers that want to normalize a single stroke before insertion. */

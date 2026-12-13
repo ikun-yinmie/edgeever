@@ -2442,6 +2442,7 @@ export const ja = {
     cut: "切り取り",
     copy: "コピー",
     copyPlainText: "プレーンテキストとしてコピー",
+    copyPlainTextSingleLine: "プレーンテキストを1行でコピー",
     copySuccess: "クリップボードにコピーしました",
     copyPlainTextSuccess: "プレーンテキストをコピーしました",
     paste: "貼り付け",

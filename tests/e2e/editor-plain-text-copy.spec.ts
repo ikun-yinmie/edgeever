@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
-const expectedPlainText = "Alpha BETA Gamma Delta epsilon Final words";
+const expectedPlainText = "Alpha BETA Gamma\nDelta epsilon\nFinal words";
+const expectedSingleLine = "Alpha BETA Gamma Delta epsilon Final words";
 
 const documentContent = {
   type: "doc",
@@ -43,7 +44,7 @@ const readClipboard = async (page: Page) => page.evaluate(async () => {
   };
 });
 
-test("right-click copies selected editor text as one whitespace-normalized plain-text line", async ({ page }) => {
+test("context menu and toolbar copy nonblank lines separately or as one line", async ({ page }) => {
   test.setTimeout(120_000);
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -108,21 +109,36 @@ test("right-click copies selected editor text as one whitespace-normalized plain
         };
       });
       expect(selection.from).toBeLessThan(selection.to);
-      expect(selection.text.replace(/\s+/g, " ").trim()).toBe(expectedPlainText);
+      expect(selection.text.replace(/\s+/g, " ").trim()).toBe(expectedSingleLine);
     };
 
-    await selectWholeDocument();
-    await editor.locator("strong").filter({ hasText: "BETA" }).click({ button: "right" });
-    const plainTextMenuItem = page.getByRole("menuitem", { name: "复制纯文本", exact: true });
-    await expect(plainTextMenuItem).toBeVisible();
-    await plainTextMenuItem.click();
+    const copyPlainText = async (source: "context" | "toolbar", name: string, expected: string) => {
+      await selectWholeDocument();
+      if (source === "context") {
+        await editor.locator("strong").filter({ hasText: "BETA" }).click({ button: "right" });
+      } else {
+        const toolbar = page.getByRole("toolbar", { name: "编辑器工具栏" });
+        const copy = toolbar.getByRole("button", { name: "复制", exact: true });
+        if (!await copy.isVisible()) {
+          await toolbar.getByRole("button", { name: "显示更多编辑工具", exact: true }).click();
+        }
+        await copy.click();
+      }
+      const menuItem = page.getByRole("menuitem", { name, exact: true });
+      await expect(menuItem).toBeVisible();
+      await menuItem.click();
 
-    await expect.poll(async () => (await readClipboard(page)).text, { timeout: 10_000 })
-      .toBe(expectedPlainText);
-    const plainClipboard = await readClipboard(page);
-    expect(plainClipboard.types).toContain("text/plain");
-    expect(plainClipboard.types).not.toContain("text/html");
-    expect(plainClipboard.html).toBeNull();
+      await expect.poll(async () => (await readClipboard(page)).text, { timeout: 10_000 }).toBe(expected);
+      const clipboard = await readClipboard(page);
+      expect(clipboard.types).toContain("text/plain");
+      expect(clipboard.types).not.toContain("text/html");
+      expect(clipboard.html).toBeNull();
+    };
+
+    for (const source of ["context", "toolbar"] as const) {
+      await copyPlainText(source, "复制纯文本", expectedPlainText);
+      await copyPlainText(source, "复制为单行纯文本", expectedSingleLine);
+    }
 
     const afterPlainCopy = await editor.evaluate((element) => {
       const instance = (element as any).editor;

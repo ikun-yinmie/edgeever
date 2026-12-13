@@ -30,10 +30,11 @@ afterEach(() => {
 });
 
 describe("copySelectionAsPlainText", () => {
-  test("copies paragraphs as one trimmed line without blank lines or excess whitespace", async () => {
+  test("keeps paragraph and CRLF breaks while dropping empty and whitespace-only lines", async () => {
     const doc = schema.nodes.doc.create(null, [
       paragraph("  第一段\t  words  "),
       paragraph(),
+      paragraph(" \t\u00a0\u3000 "),
       paragraph("\u00a0第二段\r\n\t final\u3000text  "),
     ]);
     const editor = makeEditor(doc);
@@ -41,12 +42,12 @@ describe("copySelectionAsPlainText", () => {
     const selection = editor.state.selection;
 
     await expect(copySelectionAsPlainText(editor)).resolves.toBe(true);
-    expect(writes).toEqual(["第一段 words 第二段 final text"]);
+    expect(writes).toEqual(["第一段 words\n第二段\nfinal text"]);
     expect(editor.state.doc.toJSON()).toEqual(before);
     expect(editor.state.selection.eq(selection)).toBe(true);
   });
 
-  test("flattens soft line breaks without joining neighboring words", async () => {
+  test("keeps one newline between text separated by consecutive soft breaks", async () => {
     const doc = schema.nodes.doc.create(null, schema.nodes.paragraph.create(null, [
       schema.text("Hello"),
       schema.nodes.hardBreak.create(),
@@ -55,7 +56,26 @@ describe("copySelectionAsPlainText", () => {
     ]));
 
     await expect(copySelectionAsPlainText(makeEditor(doc))).resolves.toBe(true);
-    expect(writes).toEqual(["Hello world"]);
+    expect(writes).toEqual(["Hello\nworld"]);
+  });
+
+  test("can still copy as a single line without blank lines or excess whitespace", async () => {
+    const doc = schema.nodes.doc.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("  A"), schema.nodes.hardBreak.create(), schema.text("B  ")]),
+      paragraph(),
+      paragraph("\tC\r\nD\u2028E  "),
+    ]);
+
+    await expect(copySelectionAsPlainText(makeEditor(doc), "singleLine")).resolves.toBe(true);
+    expect(writes).toEqual(["A B C D E"]);
+  });
+
+  test("removes blank lines at the edges of a partial selection", async () => {
+    const doc = schema.nodes.doc.create(null, [paragraph("前"), paragraph("选中"), paragraph("后")]);
+    const editor = makeEditor(doc, 2, doc.content.size - 2);
+
+    await expect(copySelectionAsPlainText(editor)).resolves.toBe(true);
+    expect(writes).toEqual(["选中"]);
   });
 
   test("copies only the selected range without changing text marks or paragraph spacing", async () => {
@@ -78,7 +98,7 @@ describe("copySelectionAsPlainText", () => {
     expect(editor.state.doc.eq(doc)).toBe(true);
   });
 
-  test("flattens headings, lists, tasks, table cells and code blocks in reading order", async () => {
+  test("copies headings, lists, tasks, table cells and code blocks on separate lines", async () => {
     const item = (text) => schema.nodes.listItem.create(null, paragraph(text));
     const cell = (text) => schema.nodes.tableCell.create(null, paragraph(text));
     const doc = schema.nodes.doc.create(null, [
@@ -91,14 +111,14 @@ describe("copySelectionAsPlainText", () => {
     doc.check();
 
     await expect(copySelectionAsPlainText(makeEditor(doc))).resolves.toBe(true);
-    expect(writes).toEqual(["Heading First item Second item Task text Cell one Cell two const a = 1; const b = 2;"]);
+    expect(writes).toEqual(["Heading\nFirst item\nSecond item\nTask text\nCell one\nCell two\nconst a = 1;\nconst b = 2;"]);
   });
 
-  test("normalizes Unicode line separators and spacing to ordinary single spaces", async () => {
+  test("keeps Unicode line separators as line breaks and normalizes horizontal spaces", async () => {
     const doc = schema.nodes.doc.create(null, paragraph("\u2002one\u2028two\u2029\u2003three\u202ffour\ufeff"));
 
     await expect(copySelectionAsPlainText(makeEditor(doc))).resolves.toBe(true);
-    expect(writes).toEqual(["one two three four"]);
+    expect(writes).toEqual(["one\ntwo\nthree four"]);
   });
 
   test("preserves existing leaf text serializers while omitting media formatting", async () => {
@@ -118,7 +138,7 @@ describe("copySelectionAsPlainText", () => {
     doc.check();
 
     await expect(copySelectionAsPlainText(makeEditor(doc))).resolves.toBe(true);
-    expect(writes).toEqual(["Before leaf label after"]);
+    expect(writes).toEqual(["Before leaf\nlabel after"]);
   });
 
   test("does not overwrite the clipboard for a collapsed selection", async () => {

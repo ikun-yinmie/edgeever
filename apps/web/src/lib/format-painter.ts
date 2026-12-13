@@ -103,18 +103,23 @@ export const applyFormatToEditor = (
 };
 
 /**
- * Copies the current text selection as a single line without formatting or excess whitespace.
+ * Copies nonblank lines as plain text, separated by a newline or a single space.
  */
-export const copySelectionAsPlainText = async (editor: Editor): Promise<boolean> => {
+export const copySelectionAsPlainText = async (
+  editor: Editor,
+  mode: "preserveLines" | "singleLine" = "preserveLines",
+): Promise<boolean> => {
   const { state } = editor;
   const { from, to } = state.selection;
   if (from >= to) return false;
   const text = state.doc
-    .textBetween(from, to, " ", (node) => (
-      node.type.name === "hardBreak" ? " " : node.type.spec.leafText?.(node) ?? ""
+    .textBetween(from, to, "\n", (node) => (
+      node.type.name === "hardBreak" ? "\n" : node.type.spec.leafText?.(node) ?? ""
     ))
-    .replace(/\s+/g, " ")
-    .trim();
+    .split(/\r\n|[\r\n\u2028\u2029]/)
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join(mode === "singleLine" ? " " : "\n");
   if (!text) return false;
   try {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {

@@ -2440,6 +2440,7 @@ export const zhCN = {
     cut: "剪切",
     copy: "复制",
     copyPlainText: "复制纯文本",
+    copyPlainTextSingleLine: "复制为单行纯文本",
     copySuccess: "已复制到剪贴板",
     copyPlainTextSuccess: "纯文本已复制到剪贴板",
     paste: "粘贴",

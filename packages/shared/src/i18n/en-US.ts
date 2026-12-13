@@ -2442,6 +2442,7 @@ export const enUS = {
     cut: "Cut",
     copy: "Copy",
     copyPlainText: "Copy plain text",
+    copyPlainTextSingleLine: "Copy plain text as one line",
     copySuccess: "Copied to clipboard",
     copyPlainTextSuccess: "Plain text copied to clipboard",
     paste: "Paste",

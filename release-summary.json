@@ -1,20 +1,17 @@
 {
-  "version": "1.120.2",
+  "version": "1.121.0",
   "changes": {
     "en-US": [
-      "Switch between plain and numbered subtasks without changing the parent list or moving the subtasks up a level.",
-      "Use the fold arrow and block menu separately on bulleted and numbered lists.",
-      "Double-click an image in a shared note to preview the image you clicked, including the last image and images in a gallery."
+      "Use Pan canvas and drag past any edge to make more room for handwriting. Existing strokes keep their size and position on the page.",
+      "In the web and desktop editors, Copy plain text keeps line breaks and skips blank lines. Choose Copy plain text as one line from the toolbar or context menu to join the lines with spaces."
     ],
     "zh-CN": [
-      "切换子任务的编号样式时，保留父级列表的编号和子任务原有的层级。",
-      "修复有序和无序列表的折叠箭头与块菜单相互遮挡的问题。",
-      "在分享笔记中双击图片时，预览会打开点中的那张图，包括文末和图集中的图片。"
+      "选择“移动画布”，向任意方向拖过边缘即可扩展手写区域，已有笔迹在纸上的位置和大小保持不变。",
+      "网页和桌面编辑器的“复制纯文本”会保留换行、去掉空行。想把多行合成一行，可在工具栏或右键菜单选择“复制为单行纯文本”。"
     ],
     "ja": [
-      "子タスクの番号の有無を切り替えても、親リストの番号と子タスクの階層が維持されます。",
-      "箇条書きと番号付きリストで、折りたたみボタンとブロックメニューが重なる問題を修正しました。",
-      "共有ノートの末尾やギャラリー内でも、ダブルクリックした画像がプレビューに表示されるようになりました。"
+      "「キャンバスを移動」で上下左右の端を越えてドラッグすると、書き込める範囲が広がります。書いた線の大きさや紙面上の位置は変わりません。",
+      "ウェブ版とデスクトップ版の「プレーンテキストとしてコピー」は改行を残し、空行を取り除きます。ツールバーや右クリックメニューの「プレーンテキストを1行でコピー」を選ぶと、各行がスペースでつながります。"
     ]
   }
 }

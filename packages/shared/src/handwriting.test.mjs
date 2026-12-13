@@ -65,6 +65,46 @@ describe("handwriting canvas", () => {
     expect(markdownToDoc(docToMarkdown(doc))).toEqual(doc);
   });
 
+  test("wide ink keeps its coordinates through Markdown, HTML and SVG independently of the window", () => {
+    const ink = [dotStroke("right", 1200, 620)];
+    const attrs = { ...createHandwritingCanvasAttributes([], { height: 782, windowWidth: 380 }), width: 1460, strokesJson: JSON.stringify(ink) };
+    const doc = { type: "doc", content: [{ type: HANDWRITING_CANVAS_NODE_TYPE, attrs }] };
+    const reloaded = markdownToDoc(docToMarkdown(doc)).content[0].attrs;
+    expect(JSON.parse(reloaded.strokesJson)).toEqual(ink);
+    expect(reloaded).toMatchObject({ width: 1460, height: 782, windowWidth: 380 });
+    expect(JSON.parse(createHandwritingCanvasAttributes(ink, { width: 1460, height: 782 }).strokesJson)).toEqual(ink);
+    expect(handwritingCanvasToSvg(attrs)).toContain('viewBox="0 0 1460 782"');
+    expect(handwritingCanvasToSvg(attrs)).toContain('cx="1200"');
+    const schema = getSchema([StarterKit, HandwritingCanvas]);
+    const figure = DOMSerializer.fromSchema(schema).serializeNode(schema.nodes[HANDWRITING_CANVAS_NODE_TYPE].create(attrs), { document: testDocument() });
+    expect(figure.childNodes[1].getAttribute("viewBox")).toBe("0 0 1460 782");
+    const definitions = HandwritingCanvas.config.addAttributes.call({});
+    const imported = Object.fromEntries(Object.entries(definitions).map(([name, spec]) => [name, spec.parseHTML(figure)]));
+    expect(normalizeHandwritingCanvasAttributes(imported)).toEqual(reloaded);
+  });
+
+  test("negative ink stays inside expanded left and top edges across reload and export", () => {
+    const ink = [dotStroke("left-top", -120, -66), stroke];
+    const bounds = { width: 1300, height: 720, originX: -240, originY: -180 };
+    const attrs = { id: "expanded", ...bounds, strokesJson: JSON.stringify(ink) };
+    const reloaded = markdownToDoc(handwritingCanvasToMarkdown(attrs)).content[0].attrs;
+    expect(JSON.parse(reloaded.strokesJson)).toEqual(ink);
+    expect(reloaded).toMatchObject(bounds);
+    expect(handwritingCanvasToSvg(attrs)).toContain('viewBox="-240 -180 1300 720"');
+    const schema = getSchema([StarterKit, HandwritingCanvas]);
+    const figure = DOMSerializer.fromSchema(schema).serializeNode(schema.nodes[HANDWRITING_CANVAS_NODE_TYPE].create(attrs), { document: testDocument() });
+    expect(figure.childNodes[1].getAttribute("viewBox")).toBe("-240 -180 1300 720");
+    const definitions = HandwritingCanvas.config.addAttributes.call({});
+    const imported = Object.fromEntries(Object.entries(definitions).map(([name, spec]) => [name, spec.parseHTML(figure)]));
+    expect(normalizeHandwritingCanvasAttributes(imported)).toEqual(reloaded);
+    const clamped = normalizeHandwritingCanvasAttributes({ id: "bad-bounds", width: 1e9, height: 720, originX: -1e9, originY: 1e9,
+      strokes: [dotStroke("min", -1e9, -1e9), dotStroke("max", 1e9, 1e9)] });
+    expect(clamped.width).toBe(8192);
+    expect(JSON.parse(clamped.strokesJson).map((s) => s.points[0])).toEqual([
+      { x: -7168, y: 0, pressure: 0.5 }, { x: 1024, y: 720, pressure: 0.5 },
+    ]);
+  });
+
   test("text exports identify a canvas without exposing stroke coordinates", () => {
     const attributes = createHandwritingCanvasAttributes([stroke]);
     const doc = markdownToDoc(handwritingCanvasToMarkdown(attributes));
@@ -470,6 +510,31 @@ describe("handwriting NodeView", () => {
     expect(f.transactions).toHaveLength(0);
   });
 
+  test("a grab extends below the page once at release and keeps concurrent ink and metadata", () => {
+    const f = canvasFixture({ layout: "page" });
+    f.pan.click();
+    f.surface.scrollTop = 0;
+    f.surface.scrollLeft = 0;
+    f.surface.clientWidth = 512;
+    f.surface.clientHeight = 240;
+    const initial = f.svg.getAttribute("viewBox").split(" ").map(Number);
+    f.svg.rect.height = initial[3] / 2;
+    f.surface.scrollHeight = f.svg.rect.height;
+    f.surface.scrollWidth = 512;
+    f.surface.scrollTop = f.surface.scrollHeight - f.surface.clientHeight;
+    f.pointer("pointerdown", { x: 320, y: 320 });
+    f.pointer("pointermove", { x: 320, y: 160 });
+    expect(f.svg.getAttribute("viewBox")).toBe(`0 0 1024 ${initial[3] + 160}`);
+    const remote = dotStroke("incoming");
+    f.externalAttrs({ strokesJson: JSON.stringify([remote]), other: "latest" });
+    expect(f.transactions).toHaveLength(0);
+    f.pointer("pointerup", { x: 320, y: 120 });
+    expect(f.transactions).toHaveLength(1);
+    expect(f.attrs()).toMatchObject({ height: initial[3] + 200, width: 1024, other: "latest", layout: "page" });
+    expect(f.strokes()).toEqual([remote]);
+    expect(f.editor.state.doc.textContent).toBe("Untouched paragraph");
+  });
+
   test.each(["pointercancel", "lostpointercapture", "blur", "readonly", "pen", "destroy"])("pan ends on %s without leaving a captured gesture", (end) => {
     const f = canvasFixture();
     f.surface.scrollTop = 200;
@@ -486,6 +551,57 @@ describe("handwriting NodeView", () => {
     f.pointer("pointermove", { pointerType: "mouse", y: 200 });
     expect(f.surface.scrollTop).toBe(200);
     expect(f.transactions).toHaveLength(0);
+  });
+
+  test.each(["pointercancel", "lostpointercapture", "blur", "readonly", "pen", "remote", "reverse"])("a previewed extension is discarded on %s", (end) => {
+    const f = canvasFixture({ initial: [stroke] });
+    f.pan.click();
+    const original = f.svg.getAttribute("viewBox");
+    Object.assign(f.surface, { scrollLeft: 0, scrollTop: 0, scrollWidth: 512, clientWidth: 512, scrollHeight: 256, clientHeight: 256 });
+    f.pointer("pointerdown", { x: 100, y: 100 });
+    f.pointer("pointermove", { x: 300, y: 200 });
+    expect(f.svg.getAttribute("viewBox")).toBe("-200 -100 1224 612");
+    if (end === "blur") fire(f.doc.defaultView, "blur");
+    else if (end === "readonly") f.setEditable(false, false);
+    else if (end === "pen") f.pen.click();
+    else if (end === "remote") f.externalAttrs({ width: 1540 });
+    else if (end === "reverse") f.pointer("pointerup", { x: 100, y: 100 });
+    else f.pointer(end);
+    f.pointer("pointerup", { x: 300, y: 200 });
+    expect(f.svg.getAttribute("viewBox")).toBe(end === "remote" ? "0 0 1540 512" : original);
+    expect(f.surface.captures.size).toBe(0);
+    expect(f.transactions).toHaveLength(0);
+    expect(f.strokes()).toEqual([stroke]);
+  });
+
+  test("a late pan cannot shrink a newer sheet or clip remote ink before the view refreshes", () => {
+    const f = canvasFixture({ initial: [stroke] });
+    Object.assign(f.surface, { scrollLeft: 0, scrollTop: 0, scrollWidth: 512, clientWidth: 512, scrollHeight: 256, clientHeight: 256 });
+    f.pan.click();
+    f.pointer("pointerdown", { x: 480 });
+    f.pointer("pointermove", { x: 280 });
+    const latest = { width: 2000, originX: -200, strokesJson: JSON.stringify([stroke, dotStroke("far", 1700, 350)]) };
+    f.externalAttrs(latest, false);
+    f.pointer("pointerup", { x: 280 });
+    expect(f.attrs()).toMatchObject(latest);
+    expect(f.transactions).toHaveLength(0);
+    expect(f.surface.captures.size).toBe(0);
+  });
+
+  test("a very large grab respects both dimension limits and can be undone as one edit", () => {
+    const f = canvasFixture({ initial: [stroke], plugins: [history()] });
+    Object.assign(f.surface, { scrollLeft: 0, scrollTop: 0, scrollWidth: 512, clientWidth: 512, scrollHeight: 256, clientHeight: 256 });
+    f.pan.click();
+    const original = f.editor.state.doc.toJSON();
+    f.pointer("pointerdown");
+    f.pointer("pointerup", { x: 50000, y: -50000 });
+    expect(f.attrs()).toMatchObject({ width: 8192, originX: -7168, height: 8192, originY: 0 });
+    expect(f.strokes()).toEqual([stroke]);
+    const expanded = f.editor.state.doc.toJSON();
+    expect(undo(f.editor.state, f.editor.view.dispatch)).toBe(true);
+    expect(f.editor.state.doc.toJSON()).toEqual(original);
+    expect(redo(f.editor.state, f.editor.view.dispatch)).toBe(true);
+    expect(f.editor.state.doc.toJSON()).toEqual(expanded);
   });
 
   test("pan enables native touch scrolling without ink or captures and switches back to pen and eraser", () => {

@@ -356,6 +356,220 @@ test("mouse grab pans the viewport without changing ink, then drawing stays alig
   await expect(page.locator(".ProseMirror")).toContainText("Preserved prose");
 });
 
+test("a diagonal grab opens paper on the left and top, with aligned drawing, erasing and undo", async ({ page }) => {
+  await page.goto(url);
+  const initial = [{ id: "old", color: "#ef4444", width: 8, points: [{ x: 340, y: 120, pressure: 0.5 }] }];
+  await page.evaluate((strokes) => (window as any).mountCanvas({ strokesJson: JSON.stringify(strokes) }), initial);
+  const canvas = page.locator(".edgeever-handwriting-canvas");
+  const surface = canvas.locator(".edgeever-handwriting-surface");
+  const svg = surface.locator(":scope > svg");
+  const tool = (name: string) => canvas.getByRole("button", { name, exact: true }).click();
+  await tool("移动画布");
+  const oldInk = svg.locator("circle").first();
+  const start = (await oldInk.boundingBox())!;
+  const box = (await surface.boundingBox())!;
+  await page.mouse.move(box.x + 200, box.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 400, box.y + 220, { steps: 10 });
+  const moved = (await oldInk.boundingBox())!;
+  expect(Math.abs(moved.x - start.x - 200)).toBeLessThan(1);
+  expect(Math.abs(moved.y - start.y - 120)).toBeLessThan(1);
+  await page.mouse.up();
+  expect(await oldInk.boundingBox()).toEqual(moved);
+  expect(await getStrokes(page)).toEqual(initial);
+  await tool("画笔");
+  const x = box.x + 80, y = box.y + 50;
+  await page.mouse.click(x, y);
+  const ink = await getStrokes(page);
+  expect(ink[1].points[0].x).toBeLessThan(0);
+  expect(ink[1].points[0].y).toBeLessThan(0);
+  const center = async (locator: Locator) => locator.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  });
+  const dot = await center(svg.locator("circle").last());
+  expect(dot.x).toBeCloseTo(x, 1);
+  expect(dot.y).toBeCloseTo(y, 1);
+  await tool("橡皮擦");
+  await page.mouse.move(x, y);
+  const cursor = await surface.locator("[data-handwriting-eraser-cursor]").evaluate((el) => {
+    const matrix = (el as SVGGElement).getScreenCTM()!;
+    return { x: matrix.e, y: matrix.f };
+  });
+  expect(cursor.x).toBeCloseTo(x, 1);
+  expect(cursor.y).toBeCloseTo(y, 1);
+  await page.mouse.click(x, y);
+  expect(await getStrokes(page)).toEqual(initial);
+  await tool("撤销");
+  expect(await getStrokes(page)).toEqual(ink);
+  await page.evaluate(() => (window as any).roundTripCanvas());
+  expect(await getStrokes(page)).toEqual(ink);
+  await expect(page.locator(".ProseMirror")).toContainText("Preserved prose");
+});
+
+test("dragging past the right edge grows writable paper without shrinking existing ink", async ({ page }) => {
+  await page.goto(url);
+  const initial = [{ id: "old", color: "#ef4444", width: 8, points: [{ x: 500, y: 100, pressure: 0.5 }] }];
+  await page.evaluate((strokes) => (window as any).mountCanvas({ strokesJson: JSON.stringify(strokes) }), initial);
+  const canvas = page.locator(".edgeever-handwriting-canvas");
+  const surface = canvas.locator(".edgeever-handwriting-surface");
+  const svg = surface.locator(":scope > svg");
+  await canvas.getByRole("button", { name: "移动画布", exact: true }).click();
+  const oldInk = svg.locator("circle").first();
+  const start = (await oldInk.boundingBox())!;
+  const box = (await surface.boundingBox())!;
+  const before = await page.evaluate(() => (window as any).canvasEditor.getJSON());
+  await page.mouse.move(box.x + 400, box.y + 150);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 220, box.y + 150, { steps: 8 });
+  expect(await surface.evaluate((el) => el.scrollLeft)).toBeCloseTo(180, 0);
+  expect(await page.evaluate(() => (window as any).canvasEditor.getJSON())).toEqual(before);
+  await page.mouse.up();
+  const moved = (await oldInk.boundingBox())!;
+  expect(moved.x).toBeCloseTo(start.x - 180, 0);
+  expect(moved.width).toBeCloseTo(start.width, 2);
+  expect(await getStrokes(page)).toEqual(initial);
+  await canvas.getByRole("button", { name: "画笔", exact: true }).click();
+  const x = box.x + box.width - 60, y = box.y + 120;
+  await page.mouse.click(x, y);
+  const ink = await getStrokes(page);
+  expect(ink[1].points[0].x).toBeGreaterThan(1024);
+  const reloaded = await page.evaluate(() => (window as any).roundTripCanvas());
+  expect(reloaded.content[0].attrs.width).toBeGreaterThan(ink[1].points[0].x);
+  expect(await getStrokes(page)).toEqual(ink);
+  await expect(page.locator(".ProseMirror")).toContainText("Preserved prose");
+});
+
+test("expanded ink survives HTML export and import into a fresh editor", async ({ page }) => {
+  await page.goto(url);
+  const ink = [{ id: "across", color: "#ef4444", width: 6,
+    points: [{ x: -150, y: -80, pressure: 0.3 }, { x: 1250, y: 650, pressure: 0.8 }] }];
+  const attrs = { originX: -200, originY: -100, width: 1500, height: 800, strokesJson: JSON.stringify(ink) };
+  const exported = await page.evaluate((attrs) => {
+    const host = window as any;
+    host.mountCanvas(attrs);
+    const html = host.canvasEditor.getHTML();
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    host.mountCanvas();
+    host.canvasEditor.commands.setContent(html);
+    return { viewBox: doc.querySelector("figure svg")?.getAttribute("viewBox"),
+      path: doc.querySelector("figure path")?.getAttribute("d"), attrs: host.canvasEditor.getJSON().content[0].attrs };
+  }, attrs);
+  expect(exported.viewBox).toBe("-200 -100 1500 800");
+  expect(exported.path).toBe("M-150 -80 L1250 650");
+  const { strokesJson, ...bounds } = attrs;
+  expect(exported.attrs).toMatchObject(bounds);
+  expect(JSON.parse(exported.attrs.strokesJson)).toEqual(JSON.parse(strokesJson));
+  await expect(page.locator(".edgeever-handwriting-surface > svg path")).toHaveAttribute("d", exported.path!);
+  await expect(page.locator(".ProseMirror")).toContainText("Preserved prose");
+});
+
+test("classic scrollbars keep the scale and the grabbed point stable", async ({ playwright }) => {
+  const browser = await playwright.chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await page.goto(url);
+    await page.evaluate(() => (window as any).mountCanvas({ windowWidth: null, windowHeight: null }));
+    const surface = page.locator(".edgeever-handwriting-surface");
+    const geometry = () => surface.evaluate((el) => {
+      const matrix = el.querySelector("svg")!.getScreenCTM()!;
+      const point = new DOMPoint(460, 240).matrixTransform(matrix);
+      return { x: point.x, y: point.y, scale: matrix.a, scrollLeft: el.scrollLeft };
+    });
+    await page.getByRole("button", { name: "移动画布", exact: true }).click();
+    const start = await geometry();
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x - 100, start.y + 60, { steps: 6 });
+    await page.mouse.up();
+    const end = await geometry();
+    expect(end.scale).toBeCloseTo(start.scale, 3);
+    expect(end.scrollLeft).toBe(100);
+    expect(Math.abs(end.x - start.x + 100)).toBeLessThan(1);
+    expect(Math.abs(end.y - start.y - 60)).toBeLessThan(1);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("an automatic narrow window stays fully writable when dragging past its bottom edge", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.goto(url);
+  await page.evaluate(() => (window as any).mountCanvas({ windowHeight: null, windowWidth: null }));
+  const canvas = page.locator(".edgeever-handwriting-canvas");
+  const surface = canvas.locator(".edgeever-handwriting-surface");
+  await canvas.getByRole("button", { name: "移动画布", exact: true }).click();
+  const box = (await surface.boundingBox())!;
+  const x = box.x + box.width / 2, y = box.y + box.height - 25;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y - 120, { steps: 6 });
+  await page.mouse.up();
+  expect(await surface.evaluate((el) => el.scrollTop)).toBeCloseTo(120, 0);
+  expect(await surface.boundingBox()).toEqual(box);
+  await canvas.getByRole("button", { name: "画笔", exact: true }).click();
+  await page.mouse.click(x, y);
+  const dot = (await surface.locator("circle").boundingBox())!;
+  expect(dot.y + dot.height / 2).toBeCloseTo(y, 1);
+});
+
+test("a full note in a content-sized host keeps the viewport steady as paper grows", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(url);
+  await page.addStyleTag({ content: "#editor { padding:0 } .ProseMirror { white-space:pre-wrap }" });
+  await page.evaluate(() => (window as any).mountCanvas({ layout: "page", windowHeight: null, windowWidth: null }));
+  const surface = page.locator(".edgeever-handwriting-surface");
+  await page.getByRole("button", { name: "移动画布", exact: true }).click();
+  const box = (await surface.boundingBox())!;
+  const x = box.x + box.width / 2, y = box.y + 110;
+  for (let i = 0; i < 2; i++) {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 80, y + 60, { steps: 5 });
+    await page.mouse.up();
+    expect(await surface.boundingBox()).toEqual(box);
+  }
+  expect(await surface.evaluate((el) => el.scrollLeft)).toBe(160);
+});
+
+test("full note grabs cross the lower edge and preserve new ink through window mode and reopening", async ({ page }) => {
+  await page.goto(url);
+  await page.evaluate(() => (window as any).mountCanvas({ layout: "page", windowHeight: null, windowWidth: null }));
+  const canvas = page.locator(".edgeever-handwriting-canvas");
+  const surface = canvas.locator(".edgeever-handwriting-surface");
+  const svg = surface.locator(":scope > svg");
+  const tool = (name: string) => canvas.getByRole("button", { name, exact: true }).click();
+  await tool("移动画布");
+  const box = (await surface.boundingBox())!;
+  const maxScroll = await surface.evaluate((el) => el.scrollHeight - el.clientHeight);
+  const startHeight = await svg.evaluate((el) => (el as SVGSVGElement).viewBox.baseVal.height);
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height - 35;
+  const drag = async (dy: number) => {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y - dy, { steps: 6 });
+    await page.mouse.up();
+  };
+  for (let distance = maxScroll; distance > 0; distance -= 140) await drag(Math.min(140, distance));
+  await drag(120);
+  expect(await surface.evaluate((el) => el.scrollTop)).toBeCloseTo(maxScroll + 120, 0);
+  expect(await surface.boundingBox()).toEqual(box);
+  expect(await svg.evaluate((el) => (el as SVGSVGElement).viewBox.baseVal.height)).toBeGreaterThan(startHeight);
+  await tool("画笔");
+  await page.mouse.click(x, y);
+  const ink = await getStrokes(page);
+  expect(ink[0].points[0].y).toBeGreaterThan(startHeight);
+  await tool("窗口画布");
+  await expect(page.getByText("Preserved prose")).toBeVisible();
+  const attrs = await page.evaluate(() => (window as any).roundTripCanvas().content[0].attrs);
+  await page.evaluate((attrs) => (window as any).mountCanvas(attrs, false), attrs);
+  await expect(canvas.locator(".edgeever-handwriting-toolbar")).toBeHidden();
+  await svg.locator("circle").scrollIntoViewIfNeeded();
+  await expect(svg.locator("circle")).toBeInViewport();
+  expect(await getStrokes(page)).toEqual(ink);
+});
+
 test("width slider follows a held mouse drag in both directions without dragging the canvas node", async ({ page }) => {
   await page.goto(url);
   const slider = page.locator('.edgeever-handwriting-toolbar input[type="range"]');
@@ -473,6 +687,48 @@ test.describe("touch canvas navigation", () => {
     expect(await page.locator("figure").evaluate((element) => (element as HTMLElement).draggable)).toBe(true);
     expect(await getStrokes(page)).toEqual([]);
     await page.screenshot({ path: test.info().outputPath("touch-width-slider.png") });
+  });
+
+  test("touch grabs extend the sheet horizontally and past both vertical edges without drawing", async ({ page }) => {
+    await page.goto(url);
+    const canvas = page.locator(".edgeever-handwriting-canvas");
+    const surface = canvas.locator(".edgeever-handwriting-surface");
+    const bounds = () => page.evaluate(() => (window as any).canvasEditor.getJSON().content[0].attrs);
+    await canvas.getByRole("button", { name: "移动画布", exact: true }).tap();
+    const box = (await surface.boundingBox())!;
+    const cdp = await page.context().newCDPSession(page);
+    const swipe = async (dx: number, dy: number) => {
+      const points = (step: number) => [{
+        x: box.x + box.width / 2 + dx * step / 8, y: box.y + box.height / 2 + dy * step / 8, id: 1,
+      }];
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points(0) });
+      for (let i = 1; i <= 8; i++) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: points(i) });
+      }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    const original = await bounds();
+    await swipe(-100, 0);
+    expect((await bounds()).width).toBeGreaterThan(original.width);
+    expect(await surface.evaluate((el) => el.scrollLeft)).toBeCloseTo(100, 0);
+    await swipe(135, 0);
+    expect((await bounds()).originX).toBeLessThan(0);
+    await swipe(0, 100);
+    const top = await bounds();
+    expect(top.originY).toBeLessThan(0);
+    await swipe(0, -120);
+    await expect.poll(() => surface.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+    await swipe(0, -90);
+    expect((await bounds()).height).toBeGreaterThan(top.height);
+    expect(await getStrokes(page)).toEqual([]);
+    await canvas.getByRole("button", { name: "画笔", exact: true }).tap();
+    await page.touchscreen.tap(box.x + 15, box.y + box.height - 35);
+    const strokes = await getStrokes(page);
+    expect(strokes).toHaveLength(1);
+    expect(strokes[0].points[0].x).toBeLessThan(0);
+    expect(strokes[0].points[0].y).toBeGreaterThan(512);
+    await page.evaluate(() => (window as any).roundTripCanvas());
+    expect(await getStrokes(page)).toEqual(strokes);
   });
 
   test("pan reaches old ink without drawing and preserves drawing/erasing coordinates after touch scrolling", async ({ page }) => {
