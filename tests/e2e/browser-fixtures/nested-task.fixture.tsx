@@ -58,7 +58,9 @@ let editor: Editor;
 const app = createRoot(document.querySelector("#app")!);
 
 const MountedFixture = () => {
-  useEditorState({ editor, selector: ({ editor: current }) => current.state.selection.from });
+  // EditorPane refreshes its toolbar on transactions, including attribute-only
+  // list-style changes that leave the selection at the same document position.
+  useEditorState({ editor, selector: ({ transactionNumber }) => transactionNumber });
   return (
     <I18nextProvider i18n={i18n}>
       <ThemeProvider>

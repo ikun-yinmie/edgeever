@@ -5,6 +5,7 @@ import { Editor, type JSONContent } from "@tiptap/core";
 import { EditorContent, useEditorState } from "@tiptap/react";
 import { I18nextProvider } from "react-i18next";
 import { EditorToolbar } from "../../../apps/web/src/components/EditorToolbar";
+import { EditorBlockDragHandle } from "../../../apps/web/src/components/editor/EditorBlockDragHandle";
 import { CollapsibleTaskItem } from "../../../apps/web/src/components/editor/CollapsibleTaskItem";
 import { TooltipProvider } from "../../../apps/web/src/components/ui/tooltip";
 import { ThemeProvider } from "../../../apps/web/src/components/ThemeProvider";
@@ -88,6 +89,7 @@ const editorKeys: MixedListInputEvent[] = [];
 const eventRegion = (target: EventTarget | null) => {
   const element = target instanceof Element ? target : null;
   return element?.closest(".edgeever-list-collapse-toggle") ? "fold"
+    : element?.closest(".edgeever-block-drag-handle") ? "handle"
     : element?.closest("#toolbar") ? "toolbar"
     : element?.closest(".ProseMirror") ? "editor" : "other";
 };
@@ -209,7 +211,10 @@ const MountedFixture = () => {
       <ThemeProvider>
         <TooltipProvider>
           <div id="toolbar"><EditorToolbar editor={editor} readOnly={false} /></div>
-          <article className="edgeever-editor"><EditorContent editor={editor} /></article>
+          <article className="edgeever-editor">
+            <EditorBlockDragHandle editor={editor} />
+            <EditorContent editor={editor} />
+          </article>
         </TooltipProvider>
       </ThemeProvider>
     </I18nextProvider>

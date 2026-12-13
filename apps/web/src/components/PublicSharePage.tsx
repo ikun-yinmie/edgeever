@@ -33,7 +33,6 @@ import { ImageViewer } from "@/components/ImageViewer";
 import { MobileOutlineSheet } from "@/components/MobileOutlineSheet";
 import { PublicShareExportMenu } from "@/components/PublicShareExportMenu";
 import {
-  getImagePreviewGroup,
   getImagePreviewGroupFromDom,
   type ImagePreviewGroup,
 } from "@/lib/image-preview-group";
@@ -121,10 +120,11 @@ const SharedRichText = ({
         class: "prose prose-slate max-w-none focus:outline-none",
         "aria-label": "Shared note content",
       },
-      handleDoubleClick: (view, pos, event) => {
+      handleDoubleClick: (view, _pos, event) => {
         const target = event.target;
         if (target instanceof HTMLImageElement && target.src) {
-          const group = getImagePreviewGroup(view, pos) ?? getImagePreviewGroupFromDom(view, target);
+          // Coordinate positions can land after an image (or at the gallery end).
+          const group = getImagePreviewGroupFromDom(view, target);
           setViewerImage(group ?? {
             slides: [{
               src: target.currentSrc || target.src,

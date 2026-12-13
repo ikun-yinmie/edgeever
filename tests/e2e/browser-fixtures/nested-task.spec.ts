@@ -239,6 +239,11 @@ test("trusted clicks at the start of a shifted heading reach its caret, not the 
       return Boolean(hit?.closest(".ProseMirror h2")) && !hit?.closest(".edgeever-heading-collapse-toggle");
     }, point)).toBe(true);
     await page.mouse.click(point.x, point.y);
+    await expect.poll(() => page.evaluate(() => {
+      const current = window.nestedTaskFixture.editor.state.selection;
+      return { parent: current.$from.parent.type.name, atStart: current.$from.parentOffset < 4 };
+    }), { message: "a trusted click at the heading's visual start eventually updates ProseMirror's caret" })
+      .toEqual({ parent: "heading", atStart: true });
     const selection = await page.evaluate(() => {
       const current = window.nestedTaskFixture.editor.state.selection;
       return { parent: current.$from.parent.type.name, offset: current.$from.parentOffset };
@@ -311,6 +316,11 @@ test("trusted clicks at the start of code reach its caret, not the drag-handle b
     await info.attach(`code-start-hit-${offset}`, { contentType: "application/json", body: JSON.stringify({ rect, point, hit }) });
     expect(hit.source, JSON.stringify({ rect, point, hit })).toBe(true);
     await page.mouse.click(point.x, point.y);
+    await expect.poll(() => page.evaluate(() => {
+      const current = window.nestedTaskFixture.editor.state.selection;
+      return { parent: current.$from.parent.type.name, atStart: current.$from.parentOffset < 4 };
+    }), { message: "a trusted click at the code block's visual start eventually updates ProseMirror's caret" })
+      .toEqual({ parent: "codeBlock", atStart: true });
     const selection = await page.evaluate(() => {
       const current = window.nestedTaskFixture.editor.state.selection;
       return { parent: current.$from.parent.type.name, offset: current.$from.parentOffset };
@@ -410,6 +420,207 @@ test("the toolbar adds a child task without disturbing siblings and its undo res
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.nestedTaskFixture.snapshot())).toEqual(before);
 });
+
+for (const viewport of [{ name: "desktop1280", width: 1280, height: 900 }, { name: "compact390", width: 390, height: 844 }]) {
+  test(`plain child task inside a numbered parent stays independent (${viewport.name})`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    await setCaret(page, "Numbered parent");
+    const numbered = page.getByRole("button", { name: /^Numbered task list/ });
+    const plain = page.getByRole("button", { name: /^Task list/ });
+    const before = await page.evaluate(() => window.nestedTaskFixture.snapshot());
+    await page.getByRole("button", { name: "Add subtask", exact: true }).click();
+    await page.keyboard.type("Plain child task");
+    const numberedChild = await page.evaluate(() => window.nestedTaskFixture.snapshot());
+    const root = page.locator('.ProseMirror > ul[data-type="taskList"]');
+    const children = root.locator(':scope > li').first().locator(':scope > div > ul[data-type="taskList"]');
+    await expect(root).toHaveAttribute("data-task-numbered", "true");
+    await expect(children).toHaveAttribute("data-task-numbered", "true");
+    await plain.click();
+
+    await expect(children, "the plain-todo action changes only the new child's list instead of lifting it out").toHaveCount(1);
+    await expect(children).not.toHaveAttribute("data-task-numbered", "true");
+    await expect(root, "the ordered parent keeps its own numbering").toHaveAttribute("data-task-numbered", "true");
+    const expected: JSONContent = structuredClone(numberedChild.json);
+    const childList = expected.content![4]!.content![0]!.content![1]!;
+    childList.attrs = { ...childList.attrs, numbered: false };
+    expect((await page.evaluate(() => window.nestedTaskFixture.snapshot())).json).toEqual(expected);
+    await expect(plain).toHaveAttribute("aria-pressed", "true");
+    await expect(numbered).not.toHaveAttribute("aria-pressed", "true");
+
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.nestedTaskFixture.snapshot())).toEqual(numberedChild);
+    await plain.click();
+    await numbered.click();
+    expect((await page.evaluate(() => window.nestedTaskFixture.snapshot())).json).toEqual(numberedChild.json);
+    await numbered.click();
+    expect((await page.evaluate(() => window.nestedTaskFixture.snapshot())).json).toEqual(expected);
+    await expect(plain).toHaveAttribute("aria-pressed", "true");
+    await expect(numbered).not.toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Another plain child");
+    await expect(children).not.toHaveAttribute("data-task-numbered", "true");
+    await expect(root).toHaveAttribute("data-task-numbered", "true");
+    await expect(children.locator(':scope > li > div > p')).toContainText(["Plain child task", "Another plain child", "Numbered child"]);
+    await page.screenshot({ path: info.outputPath("mixed-task-styles.png"), fullPage: true });
+    expect(before.json.content![4]!.content![1]!, "the unrelated code task remains unchanged").toEqual(
+      (await page.evaluate(() => window.nestedTaskFixture.snapshot())).json.content![4]!.content![1]!,
+    );
+  });
+}
+
+for (const [listType, parentNumbered, numbered] of [
+  ["bulletList", true, false], ["orderedList", false, true],
+] as const) {
+  test(`convert an ordinary ${listType} inside a task without changing the parent`, async ({ page }) => {
+    await page.evaluate(({ listType, parentNumbered }) => {
+      const editor = window.nestedTaskFixture.editor;
+      const doc: JSONContent = structuredClone(editor.getJSON());
+      const root = doc.content![4]!;
+      root.attrs = { ...root.attrs, numbered: parentNumbered };
+      root.content![0]!.content!.push({ type: listType, content: [{ type: "listItem", content: [
+        { type: "paragraph", content: [{ type: "text", text: "Ordinary child", marks: [{ type: "bold" }] }] },
+      ] }] });
+      editor.chain().setContent(doc).command(({ tr }) => { tr.setMeta("addToHistory", false); return true; }).run();
+    }, { listType, parentNumbered });
+    const before = await setCaret(page, "Ordinary child");
+    const plain = page.getByRole("button", { name: /^Task list/ });
+    const ordered = page.getByRole("button", { name: /^Numbered task list/ });
+    await (numbered ? ordered : plain).click();
+    const after = await page.evaluate(() => window.nestedTaskFixture.snapshot());
+    expect(after.json.content![4]!.attrs?.numbered, "the enclosing task list keeps its numbering").toBe(parentNumbered);
+    const expected = structuredClone(before.json);
+    const children = expected.content![4]!.content![0]!.content!;
+    const original = children.pop()!;
+    children.push({ type: "taskList", attrs: { numbered }, content: [
+      { type: "taskItem", content: original.content![0]!.content },
+    ] });
+    expect(after.json).toEqual(await page.evaluate(doc => window.nestedTaskFixture.editor.schema.nodeFromJSON(doc).toJSON(), expected));
+    await expect(numbered ? ordered : plain).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.nestedTaskFixture.snapshot())).toEqual(before);
+  });
+}
+
+test("toggle numbering on a selected task list node without changing descendants", async ({ page }) => {
+  const before = await page.evaluate(() => {
+    const { editor, snapshot } = window.nestedTaskFixture;
+    let listPos = -1;
+    editor.state.doc.forEach((node, offset) => { if (node.type.name === "taskList") listPos = offset; });
+    editor.commands.setNodeSelection(listPos);
+    editor.view.focus();
+    return snapshot();
+  });
+  expect(before.selection.type).toBe("node");
+  const numbered = page.getByRole("button", { name: /^Numbered task list/ });
+  await numbered.click();
+  const expected = structuredClone(before);
+  expected.json.content![4]!.attrs!.numbered = false;
+  expect(await page.evaluate(() => window.nestedTaskFixture.snapshot())).toEqual(expected);
+  await numbered.click();
+  await expect.poll(() => page.evaluate(() => window.nestedTaskFixture.snapshot())).toEqual(before);
+});
+
+for (const [boundary, range] of [
+  ["trailing", ["Middle", 2, "Later", 0]],
+  ["leading", ["Earlier", 7, "Middle", 2]],
+  ["both", ["Earlier", 7, "Later", 0]],
+] as const) {
+  test(`leave boundary-only nested rows untouched (${boundary})`, async ({ page }) => {
+    const before = await page.evaluate(([fromText, fromOffset, toText, toOffset]) => {
+      const { editor, selectText, snapshot } = window.nestedTaskFixture;
+      const doc: JSONContent = editor.getJSON();
+      doc.content![4]!.content![0]!.content!.push({
+        type: "orderedList", attrs: { start: 6 },
+        content: ["Earlier", "Middle", "Later"].map(text => ({
+          type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+        })),
+      });
+      editor.chain().setContent(doc).command(({ tr }) => { tr.setMeta("addToHistory", false); return true; }).run();
+      selectText(fromText, fromOffset);
+      const from = editor.state.selection.from;
+      selectText(toText, toOffset);
+      editor.commands.setTextSelection({ from, to: editor.state.selection.from });
+      return snapshot();
+    }, range);
+    await page.getByRole("button", { name: /^Task list/ }).click();
+    expect(await page.evaluate(() => {
+      const { doc, selection: { $anchor, $head } } = window.nestedTaskFixture.editor.state;
+      const task = doc.child(4).firstChild!;
+      return {
+        rows: task.content.content.slice(-3).map(row => [row.type.name, row.attrs.start ?? null, row.textContent]),
+        range: [$anchor.parent.textContent, $anchor.parentOffset, $head.parent.textContent, $head.parentOffset],
+      };
+    })).toEqual({
+      rows: [["orderedList", 6, "Earlier"], ["taskList", null, "Middle"], ["orderedList", 8, "Later"]],
+      range,
+    });
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.nestedTaskFixture.snapshot())).toEqual(before);
+  });
+}
+
+test("convert only the middle nested row and retain the neighboring numbers and selection", async ({ page }) => {
+  await page.evaluate(() => {
+    const editor = window.nestedTaskFixture.editor;
+    const doc: JSONContent = structuredClone(editor.getJSON());
+    doc.content![4]!.content![0]!.content!.push({
+      type: "orderedList", attrs: { start: 6 },
+      content: ["Earlier", "Middle", "Later"].map(text => ({
+        type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      })),
+    });
+    editor.chain().setContent(doc).command(({ tr }) => { tr.setMeta("addToHistory", false); return true; }).run();
+  });
+  const before = await setCaret(page, "Middle", 2);
+  const plain = page.getByRole("button", { name: /^Task list/ });
+  await expect(page.getByRole("button", { name: /^Numbered task list/ })).not.toHaveAttribute("aria-pressed", "true");
+  await plain.click();
+  const expected = structuredClone(before.json);
+  const children = expected.content![4]!.content![0]!.content!;
+  const original = children.pop()!;
+  const [first, middle, last] = original.content!;
+  children.push(
+    { ...original, content: [first!] },
+    { type: "taskList", attrs: { numbered: false }, content: [{ type: "taskItem", content: middle!.content }] },
+    { ...original, attrs: { ...original.attrs, start: 8 }, content: [last!] },
+  );
+  expect((await page.evaluate(() => window.nestedTaskFixture.snapshot())).json)
+    .toEqual(await page.evaluate(doc => window.nestedTaskFixture.editor.schema.nodeFromJSON(doc).toJSON(), expected));
+  expect(await page.evaluate(() => {
+    const { $from } = window.nestedTaskFixture.editor.state.selection;
+    return [$from.parent.textContent, $from.parentOffset];
+  })).toEqual(["Middle", 2]);
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.nestedTaskFixture.snapshot())).toEqual(before);
+});
+
+for (const numbered of [false, true]) {
+  test(`direct task body creates an explicitly ${numbered ? "numbered" : "plain"} child list`, async ({ page }) => {
+    await page.evaluate(() => {
+      const editor = window.nestedTaskFixture.editor;
+      const doc: JSONContent = structuredClone(editor.getJSON());
+      doc.content![4]!.content![0]!.content!.push({
+        type: "paragraph", content: [{ type: "text", text: "Convert this body", marks: [{ type: "italic" }] }],
+      });
+      editor.chain().setContent(doc).command(({ tr }) => { tr.setMeta("addToHistory", false); return true; }).run();
+    });
+    const before = await setCaret(page, "Convert this body");
+    await page.getByRole("button", { name: numbered ? /^Numbered task list/ : /^Task list/ }).click();
+    const expected: JSONContent = structuredClone(before.json);
+    const parent = expected.content![4]!.content![0]!;
+    const body = parent.content!.pop()!;
+    parent.content!.push({
+      type: "taskList", attrs: { numbered },
+      content: [{ type: "taskItem", attrs: { checked: false, rejected: false, collapsed: false, statusSource: null }, content: [body] }],
+    });
+    const normalizedExpected = await page.evaluate(doc => window.nestedTaskFixture.editor.schema.nodeFromJSON(doc).toJSON(), expected);
+    expect((await page.evaluate(() => window.nestedTaskFixture.snapshot())).json,
+      "explicit child-list action keeps parent numbering, existing child list and formatted body in place").toEqual(normalizedExpected);
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.nestedTaskFixture.snapshot())).toEqual(before);
+  });
+}
 
 test("nested todo rows keep the same zero-margin and measured paragraph-to-child gap", async ({ page }) => {
   const measurements = await page.evaluate(() => {

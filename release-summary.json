@@ -1,17 +1,20 @@
 {
-  "version": "1.120.1",
+  "version": "1.120.2",
   "changes": {
     "en-US": [
-      "Show both the current client version and the connected instance's latest version in the web update notice.",
-      "Fix refreshes on read-only shared notes and apply already-downloaded updates without requiring another network check; keep save and sync safeguards in editable workspaces."
+      "Switch between plain and numbered subtasks without changing the parent list or moving the subtasks up a level.",
+      "Use the fold arrow and block menu separately on bulleted and numbered lists.",
+      "Double-click an image in a shared note to preview the image you clicked, including the last image and images in a gallery."
     ],
     "zh-CN": [
-      "网页更新提示同时显示当前客户端版本与所连接实例的最新版本。",
-      "修复只读分享页面的刷新，并让已下载的更新无需再次联网检查即可应用；可编辑工作区仍保留保存与同步保护。"
+      "切换子任务的编号样式时，保留父级列表的编号和子任务原有的层级。",
+      "修复有序和无序列表的折叠箭头与块菜单相互遮挡的问题。",
+      "在分享笔记中双击图片时，预览会打开点中的那张图，包括文末和图集中的图片。"
     ],
     "ja": [
-      "Webの更新通知に、現在のクライアントと接続先インスタンスの最新バージョンを表示します。",
-      "読み取り専用の共有ノートの再読み込みを修正し、ダウンロード済みの更新は再度ネットワーク確認をせずに適用します。編集可能なワークスペースでは保存と同期の保護を維持します。"
+      "子タスクの番号の有無を切り替えても、親リストの番号と子タスクの階層が維持されます。",
+      "箇条書きと番号付きリストで、折りたたみボタンとブロックメニューが重なる問題を修正しました。",
+      "共有ノートの末尾やギャラリー内でも、ダブルクリックした画像がプレビューに表示されるようになりました。"
     ]
   }
 }

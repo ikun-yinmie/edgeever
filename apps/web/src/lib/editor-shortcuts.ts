@@ -194,6 +194,7 @@ export const wrapIndentedParagraphInList = (
   state: EditorState,
   dispatch: ((transaction: Transaction) => void) | undefined,
   requestedListType?: string,
+  requestedListAttributes?: Record<string, unknown>,
 ) => {
   const { selection } = state;
   if (
@@ -226,8 +227,66 @@ export const wrapIndentedParagraphInList = (
   const listTypeName = requestedListType ?? parentList.type.name;
   const listType = state.schema.nodes[listTypeName];
   if (!listType) return false;
-  const listAttrs = listTypeName === parentList.type.name ? parentList.attrs : undefined;
+  const listAttrs = listTypeName === parentList.type.name
+    ? { ...parentList.attrs, ...requestedListAttributes }
+    : requestedListAttributes;
   return Boolean(wrapInList(listType, listAttrs)(state, dispatch));
+};
+
+export const nearestListDepth = ($pos: EditorState["selection"]["$from"]) => {
+  for (let depth = $pos.depth; depth > 0; depth -= 1) {
+    if (["bulletList", "orderedList", "taskList"].includes($pos.node(depth).type.name)) return depth;
+  }
+  return 0;
+};
+
+// The stock list toggle can lift an ordinary row into its ancestor checklist.
+// Split only the selected rows, keeping both surrounding lists at this depth.
+export const convertNestedRowsToTasks = (editor: Editor, numbered: boolean) => {
+  const { state, view } = editor;
+  const { selection, schema } = state;
+  const { $from, $to } = selection;
+  const depth = nearestListDepth($from);
+  if (!depth || !(selection instanceof TextSelection) || nearestListDepth($to) !== depth
+    || $from.before(depth) !== $to.before(depth)) return;
+  const list = $from.node(depth);
+  if (!["orderedList", "bulletList"].includes(list.type.name)) return;
+  const first = $from.index(depth);
+  const last = $to.index(depth);
+  // A row touched only at its first or last text position stays in its list.
+  const startsAtPreviousRow = last > first && $from.pos === $from.end(depth + 1) - 1;
+  const endsAtNextRow = last > first && $to.pos === $to.start(depth + 1) + 1;
+  const start = startsAtPreviousRow ? first + 1 : first;
+  const end = endsAtNextRow ? last : last + 1;
+  if (start >= end) return;
+  const rows = [];
+  for (let i = start; i < end; i += 1) {
+    const row = list.child(i);
+    if (!schema.nodes.taskItem.validContent(row.content)) return;
+    rows.push(schema.nodes.taskItem.create({ collapsed: row.attrs.collapsed === true }, row.content, row.marks));
+  }
+  const replacement = [schema.nodes.taskList.create({ numbered }, rows)];
+  const contentStart = $from.start(depth);
+  if (start > 0) {
+    const cut = startsAtPreviousRow ? $from.after(depth + 1) : $from.before(depth + 1);
+    replacement.unshift(list.cut(0, cut - contentStart));
+  }
+  if (end < list.childCount) {
+    const cut = endsAtNextRow ? $to.before(depth + 1) : $to.after(depth + 1);
+    const trailing = list.cut(cut - contentStart);
+    replacement.push(list.type.name === "orderedList"
+      ? list.type.create({ ...list.attrs, start: Number(list.attrs.start) + end }, trailing.content, list.marks)
+      : trailing);
+  }
+  const tr = state.tr.replaceWith($from.before(depth), $from.after(depth), replacement);
+  // Rows retain their size. Each split adds two delimiters before later endpoints.
+  const mapEndpoint = (pos: number) => {
+    if (startsAtPreviousRow && pos === selection.from) return pos;
+    return pos + (start > 0 ? 2 : 0) + (endsAtNextRow && pos === selection.to ? 2 : 0);
+  };
+  tr.setSelection(TextSelection.create(tr.doc, mapEndpoint(selection.anchor), mapEndpoint(selection.head)));
+  if (state.storedMarks) tr.setStoredMarks(state.storedMarks);
+  view.dispatch(tr.scrollIntoView());
 };
 
 export {

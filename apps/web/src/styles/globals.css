@@ -850,6 +850,10 @@ textarea {
     left: -1.25rem;
     z-index: 11;
   }
+
+  .ProseMirror .edgeever-list-collapse-toggle {
+    z-index: 11;
+  }
 }
 
 .ProseMirror-selectednoderange {
@@ -878,17 +882,23 @@ textarea {
 
 /* Keep floating block actions clear of fold toggles. */
 .edgeever-block-drag-handle-shift {
-  margin-left: -1.9em;
+  --edgeever-block-handle-gutter: 1.9em;
+  margin-left: calc(-1 * var(--edgeever-block-handle-gutter));
 }
 
-/* Bridge only the shifted gutter: its width cancels the left margin without covering editor text.
+/* Ordinary list fold buttons sit 2.6rem left of the native title. */
+.edgeever-block-drag-handle-list-shift {
+  --edgeever-block-handle-gutter: 2.85rem;
+}
+
+/* Bridge only the shifted gutter without covering editor text.
  * The fold toggle stays above the handle wrapper's stacking context. */
 .edgeever-block-drag-handle-shift::after {
   content: "";
   position: absolute;
   top: 0;
   left: 100%;
-  width: 1.9em;
+  width: var(--edgeever-block-handle-gutter);
   height: 100%;
   pointer-events: auto;
 }

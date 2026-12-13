@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Editor } from "@tiptap/react";
+import { NodeSelection } from "@tiptap/pm/state";
 import { ensureCodeBlockTrailingParagraph, type MemoStatus } from "@edgeever/shared";
 import { MemoStatusMenu } from "@/components/MemoStatusMenu";
 import { setMemoTaskMark } from "@/lib/memo-task-editor";
@@ -70,7 +71,10 @@ import {
   EditorHighlightColorMenu,
   EditorTextColorMenu,
 } from "@/components/EditorInlineStyleMenu";
-import { setHeadingWithSelectionBoundary, wrapIndentedParagraphInList, addChildTaskItemAtSelection } from "@/lib/editor-shortcuts";
+import {
+  setHeadingWithSelectionBoundary, wrapIndentedParagraphInList, addChildTaskItemAtSelection,
+  convertNestedRowsToTasks, nearestListDepth,
+} from "@/lib/editor-shortcuts";
 import { EditorParagraphFormatMenu } from "./EditorParagraphFormatMenu";
 import { EditorHeadingNumberMenu } from "./EditorHeadingNumberMenu";
 import {
@@ -173,34 +177,42 @@ const insertMermaidDiagram = (editor: Editor) => {
     .run();
 };
 
-const toggleListAtSelection = (editor: Editor, listType: "bulletList" | "orderedList" | "taskList") => {
+const activeList = (editor: Editor) => {
+  const selection = editor.state.selection;
+  if (selection instanceof NodeSelection && selection.node.type.name === "taskList") return selection.node;
+  const { $from } = selection;
+  return $from.node(nearestListDepth($from));
+};
+
+const toggleListAtSelection = (editor: Editor, listType: "bulletList" | "orderedList" | "taskList", numbered = false) => {
   editor.commands.focus();
-  if (wrapIndentedParagraphInList(editor.state, editor.view.dispatch, listType)) {
-    return;
-  }
+  const listAttributes = listType === "taskList" ? { numbered } : undefined;
+  if (wrapIndentedParagraphInList(editor.state, editor.view.dispatch, listType, listAttributes)) return;
 
   if (listType === "bulletList") {
     editor.commands.toggleBulletList();
   } else if (listType === "orderedList") {
     editor.commands.toggleOrderedList();
-  } else {
-    editor.commands.toggleTaskList();
+  } else if (editor.isActive("taskList")) {
+    const list = activeList(editor);
+    if (list.type.name !== "taskList") {
+      convertNestedRowsToTasks(editor, numbered);
+    } else if (numbered || list.attrs.numbered) {
+      const { selection, tr } = editor.state;
+      if (selection instanceof NodeSelection && selection.node === list) {
+        editor.view.dispatch(tr.setNodeAttribute(selection.from, "numbered", !list.attrs.numbered));
+      } else {
+        editor.commands.updateAttributes("taskList", { numbered: !list.attrs.numbered });
+      }
+    } else {
+      editor.commands.toggleTaskList();
+    }
+  } else if (editor.commands.toggleTaskList() && numbered) {
+    editor.commands.updateAttributes("taskList", { numbered: true });
   }
 };
 
-const toggleNumberedTaskList = (editor: Editor) => {
-  editor.commands.focus();
-  if (editor.isActive("taskList")) {
-    const numbered = Boolean(editor.getAttributes("taskList").numbered);
-    editor.chain().updateAttributes("taskList", { numbered: !numbered }).run();
-    return;
-  }
-
-  if (!wrapIndentedParagraphInList(editor.state, editor.view.dispatch, "taskList")) {
-    editor.commands.toggleTaskList();
-  }
-  editor.chain().updateAttributes("taskList", { numbered: true }).run();
-};
+const toggleNumberedTaskList = (editor: Editor) => toggleListAtSelection(editor, "taskList", true);
 
 export const EditorToolbar = ({
   editor,
@@ -275,9 +287,9 @@ export const EditorToolbar = ({
   const codeBlockLanguage = editorReady
     ? getCodeBlockLanguageValue(editor.getAttributes("codeBlock").language)
     : "plaintext";
-  const numberedTaskListActive = editorReady
-    ? isActive("taskList") && Boolean(editor.getAttributes("taskList").numbered)
-    : false;
+  const currentList = editorReady && isActive("taskList") ? activeList(editor) : null;
+  const taskListActive = currentList?.type.name === "taskList";
+  const numberedTaskListActive = taskListActive && Boolean(currentList.attrs.numbered);
 
   useEffect(() => {
     const controls = controlsRef.current;
@@ -660,7 +672,7 @@ export const EditorToolbar = ({
           </EditorToolbarButton>
           <EditorToolbarButton
             title={`${t("editorToolbar.taskList")} · ${t("editorToolbar.listIndentHint")}`}
-            active={isActive("taskList")}
+            active={taskListActive && !numberedTaskListActive}
             disabled={disabled}
             onClick={() => run((current) => toggleListAtSelection(current, "taskList"))}
           >

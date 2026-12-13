@@ -94,7 +94,7 @@ test.beforeAll(async () => {
     response.setHeader("Cache-Control", "no-store");
     if (request.method !== "GET") return void response.writeHead(405).end();
     if (request.url === "/favicon.ico") return void response.writeHead(204).end();
-    if (request.url === "/fixture-image.svg") {
+    if (request.url?.split("?")[0] === "/fixture-image.svg") {
       response.setHeader("Content-Type", "image/svg+xml");
       return void response.end('<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="1200" viewBox="0 0 2400 1200"><rect width="2400" height="1200" fill="#d1fae5"/><rect x="2200" width="200" height="1200" fill="#065f46"/><text x="80" y="600" font-size="120">Large shared image — right edge</text></svg>');
     }
@@ -114,13 +114,13 @@ test.afterAll(async () => {
   if (server) await new Promise<void>((done, reject) => server.close(error => error ? reject(error) : done()));
 });
 
-const ready = async (page: Page, fixedColumns = true, longDescriptions = false) => {
+const ready = async (page: Page, fixedColumns = true, longDescriptions = false, extraContent: TiptapNode[] = [], prependContent: TiptapNode[] = []) => {
   const errors: string[] = [];
   const unexpected: string[] = [];
   const reads: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
-  await page.route("**/*", route => {
+  await page.context().route("**/*", route => {
     const request = route.request();
     const target = new URL(request.url());
     if (request.method() !== "GET" || target.origin !== url) {
@@ -130,6 +130,8 @@ const ready = async (page: Page, fixedColumns = true, longDescriptions = false) 
     if (target.pathname === "/api/public/shares/layout-fixture") {
       reads.push(target.pathname);
       const fixtureShare = structuredClone(share);
+      fixtureShare.contentJson.content.unshift(...structuredClone(prependContent));
+      fixtureShare.contentJson.content.push(...structuredClone(extraContent));
       if (!fixedColumns) {
         const table = fixtureShare.contentJson.content.find(node => node.type === "table")!;
         for (const row of table.content ?? []) {
@@ -150,6 +152,10 @@ const ready = async (page: Page, fixedColumns = true, longDescriptions = false) 
     if (target.pathname === "/api/v1/public/site") {
       reads.push(target.pathname);
       return route.fulfill({ json: { site: { name: "布局夹具", description: null, iconUpdatedAt: null } } });
+    }
+    if (target.pathname === "/fixture-image-link") {
+      reads.push(target.pathname);
+      return route.fulfill({ contentType: "text/html", body: "<!doctype html><p>Linked image destination</p>" });
     }
     if (target.pathname.startsWith("/api/")) {
       unexpected.push(`${request.method()} ${target.pathname}`);
@@ -202,6 +208,63 @@ const expectClean = (audit: Awaited<ReturnType<typeof ready>>) => {
   expect(audit.reads).toContain("/api/public/shares/layout-fixture");
   expect(audit.reads).toContain("/api/v1/public/site");
 };
+
+test("native double click opens the shared image preview", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const audit = await ready(page);
+  const image = page.getByAltText("Large shared image");
+  await image.scrollIntoViewIfNeeded();
+  await image.dblclick();
+  await expect(page.locator(".edgeever-image-viewer")).toBeVisible();
+  await expect(page.locator(".yarl__slide_current img")).toHaveAttribute("src", "/fixture-image.svg");
+  expectClean(audit);
+});
+
+const openImageFromNativeDoubleClick = async (page: Page, image: import("@playwright/test").Locator, expectedSrc: string) => {
+  await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth > 0)).toBe(true);
+  await image.scrollIntoViewIfNeeded();
+  await image.evaluate(element => {
+    element.addEventListener("dblclick", event => {
+      document.documentElement.dataset.sharedImageDoubleClickTrusted = String(event.isTrusted);
+    }, { once: true });
+  });
+  const box = await image.boundingBox();
+  expect(box).toBeTruthy();
+  await image.dblclick({ position: { x: box!.width - 10, y: box!.height - 10 } });
+  await expect(page.locator("html")).toHaveAttribute("data-shared-image-double-click-trusted", "true");
+  await expect(page.locator(".edgeever-image-viewer")).toBeVisible();
+  await expect(page.locator(".yarl__slide_current img")).toHaveAttribute("src", expectedSrc);
+};
+
+test("native double click opens the final shared image preview", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const audit = await ready(page, true, false, [
+    { type: "image", attrs: { src: "/fixture-image.svg?final", alt: "Final shared image" } },
+  ]);
+  await openImageFromNativeDoubleClick(page, page.getByAltText("Final shared image"), "/fixture-image.svg?final");
+  await page.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(page.locator(".edgeever-image-viewer")).toHaveCount(0);
+  expectClean(audit);
+});
+
+for (const index of [1, 2, 3]) {
+  test(`native double click opens shared gallery image ${index}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const audit = await ready(page, true, false, [
+      { type: "edgeeverImageGallery", attrs: { layout: "3" }, content: [1, 2, 3].map(imageIndex => ({
+        type: "image", attrs: { src: `/fixture-image.svg?gallery-${imageIndex}`, alt: `Gallery image ${imageIndex}` },
+      })) },
+    ]);
+    await openImageFromNativeDoubleClick(
+      page,
+      page.getByAltText(`Gallery image ${index}`, { exact: true }),
+      `/fixture-image.svg?gallery-${index}`,
+    );
+    await page.getByRole("button", { name: "关闭", exact: true }).click();
+    await expect(page.locator(".edgeever-image-viewer")).toHaveCount(0);
+    expectClean(audit);
+  });
+}
 
 test("ordinary five-column comparison shows the complete final column on desktop without horizontal scrolling", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });

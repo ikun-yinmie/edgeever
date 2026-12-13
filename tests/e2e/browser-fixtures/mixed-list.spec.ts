@@ -217,6 +217,65 @@ for (const viewport of viewports) {
     test.describe(`${viewport.name} ${listType}`, () => {
       test.use({ viewport: { width: viewport.width, height: viewport.height } });
 
+      test("fold toggle and conversion handle stay independently clickable", async ({ page }, info) => {
+        test.skip(viewport.width < 1024, "the production floating handle is desktop-only");
+        await seed(page, listType, "fold");
+        await setCaret(page, "Ordinary parent");
+        const before = await snapshot(page);
+        const parent = parentItem(page, listType);
+        const title = parent.locator(":scope > p").first();
+        const toggle = foldButton(parent);
+        const handle = page.locator(".edgeever-block-drag-handle");
+        const menu = page.getByRole("button", { name: "Block actions", exact: true });
+
+        for (const expanded of [false, true]) {
+          await title.hover({ position: { x: 90, y: 10 } });
+          await expect(handle).toBeVisible();
+          await expect.poll(() => handle.evaluate(element => getComputedStyle(element).visibility)).toBe("visible");
+          const geometry = await toggle.evaluate(button => {
+            const fold = button.getBoundingClientRect();
+            const drag = document.querySelector(".edgeever-block-drag-handle")!.getBoundingClientRect();
+            return { fold: fold.toJSON(), drag: drag.toJSON() };
+          });
+          await info.attach(`controls-before-${expanded ? "expand" : "collapse"}`, {
+            contentType: "application/json", body: JSON.stringify(geometry),
+          });
+          const point = { x: geometry.fold.x + geometry.fold.width / 2, y: geometry.fold.y + geometry.fold.height / 2 };
+          await page.mouse.move(point.x, point.y, { steps: 30 });
+          expect(await toggle.evaluate(button => {
+            const rect = button.getBoundingClientRect();
+            return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.closest(".edgeever-list-collapse-toggle") === button;
+          }), "hovering the visible fold arrow must not hand its click to the block handle").toBe(true);
+          expect(geometry.drag.right, "the floating conversion handle must have its own gutter, outside the fold button").toBeLessThanOrEqual(geometry.fold.left);
+          await page.mouse.click(point.x, point.y);
+          await expect(toggle).toHaveAttribute("aria-expanded", String(expanded));
+          await assertOnlyOwnChildrenHidden(page, listType, !expanded);
+        }
+        expect((await snapshot(page)).json).toEqual(before.json);
+
+        await title.hover({ position: { x: 90, y: 10 } });
+        await expect(handle).toBeVisible();
+        await expect.poll(() => handle.evaluate(element => getComputedStyle(element).visibility)).toBe("visible");
+        const menuBox = await menu.boundingBox();
+        expect(menuBox).toBeTruthy();
+        const point = { x: menuBox!.x + menuBox!.width / 2, y: menuBox!.y + menuBox!.height / 2 };
+        await page.mouse.move(point.x, point.y, { steps: 30 });
+        await expect.poll(() => menu.evaluate(element => getComputedStyle(element).pointerEvents)).toBe("auto");
+        expect(await menu.evaluate(button => {
+          const rect = button.getBoundingClientRect();
+          return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.closest(".edgeever-block-menu-trigger") === button;
+        }), "the conversion menu must remain reachable across the fold gutter").toBe(true);
+        await page.mouse.click(point.x, point.y);
+        await expect(page.getByRole("menuitem", { name: "Turn into", exact: true })).toBeVisible();
+        await page.keyboard.press("Escape");
+        expect((await snapshot(page)).json).toEqual(before.json);
+        await page.screenshot({ path: info.outputPath("list-controls.png"), fullPage: true });
+        const events = await page.evaluate(() => window.mixedListFixture.inputEvents);
+        expect(events.filter(event => event.region === "fold" && event.type === "click")).toHaveLength(2);
+        expect(events.filter(event => event.region === "handle" && event.type === "click")).toHaveLength(1);
+        expect(events.every(event => event.trusted)).toBe(true);
+      });
+
       test("mouse and native button keys fold only the parent's subtree and preserve JSON marks", async ({ page }, info) => {
         await seed(page, listType, "fold");
         await setCaret(page, "Grandchild task");
@@ -271,7 +330,7 @@ for (const viewport of viewports) {
         await seed(page, listType, "fold");
         await page.evaluate(() => {
           const editor = window.mixedListFixture.editor;
-          const doc = structuredClone(editor.getJSON());
+          const doc: JSONContent = structuredClone(editor.getJSON());
           const items = doc.content![1]!.content!;
           items[1]!.attrs = { ...items[1]!.attrs, collapsed: true };
           items.splice(2, 0, { type: "listItem", content: [{ type: "paragraph" }] });

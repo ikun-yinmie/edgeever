@@ -484,7 +484,7 @@ export const EditorBlockTransformMenu = ({ editor, context = false, getTargetPos
 export const EditorBlockDragHandle = ({ editor }: { editor: Editor }) => {
   const { t } = useTranslation();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [overCollapsibleBlock, setOverCollapsibleBlock] = useState(false);
+  const [collapsibleHandleTarget, setCollapsibleHandleTarget] = useState<"block" | "list" | null>(null);
   const hoveredBlockPosRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -523,13 +523,22 @@ export const EditorBlockDragHandle = ({ editor }: { editor: Editor }) => {
   return (
     <DragHandle
       editor={editor}
-      className={cn(BLOCK_DRAG_HANDLE_CLASS_NAME, overCollapsibleBlock && "edgeever-block-drag-handle-shift")}
+      className={cn(
+        BLOCK_DRAG_HANDLE_CLASS_NAME,
+        collapsibleHandleTarget && "edgeever-block-drag-handle-shift",
+        collapsibleHandleTarget === "list" && "edgeever-block-drag-handle-list-shift",
+      )}
       nested={NESTED_DRAG_HANDLE_OPTIONS}
       onNodeChange={({ node, pos }) => {
         hoveredBlockPosRef.current = pos >= 0 ? pos : null;
         const dom = pos >= 0 ? editor.view.nodeDOM(pos) : null;
-        setOverCollapsibleBlock(node?.type.name === "details"
-          || (dom instanceof HTMLElement && Boolean(dom.closest('[data-type="details"], .edgeever-heading-collapsible'))));
+        // Native list titles put their fold button outside the list marker;
+        // task-item controls live in the row and already leave the handle clear.
+        const listTitle = dom instanceof HTMLElement && (dom.closest(".edgeever-list-item-title")
+          || (node?.type.name === "listItem" && dom.firstElementChild?.classList.contains("edgeever-list-item-title")));
+        const collapsibleBlock = node?.type.name === "details"
+          || (dom instanceof HTMLElement && Boolean(dom.closest('[data-type="details"], .edgeever-heading-collapsible')));
+        setCollapsibleHandleTarget(listTitle ? "list" : collapsibleBlock ? "block" : null);
       }}
     >
       <span className="sr-only">{t("editor.dragHandle")}</span>
