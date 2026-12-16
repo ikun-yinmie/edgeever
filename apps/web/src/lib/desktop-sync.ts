@@ -16,6 +16,10 @@ import {
   type TiptapDoc,
 } from "@edgeever/shared";
 import { api, ApiRequestError } from "@/lib/api";
+import { canonicalJson, readDesktopOutbox } from "./desktop-outbox";
+import { contentReferencesStagedResourceUrl } from "./staged-resource-repair";
+import { captureEditorUpdateCheckpoint, flushEditorBeforeUpdateInstall } from "./update-install-flush";
+import { RefreshBlockedError } from "./safe-refresh";
 import { isDesktopResourceRuntime, mapMarkdownResourceUrls, mapTiptapResourceUrls, toApiResourceUrl } from "@/lib/desktop-resources";
 import { notifyMemoIdRemapped, notifyMemoSyncAcknowledged, notifyNotebookIdRemapped, notifySyncQueueChanged } from "@/lib/sync-events";
 import {
@@ -934,9 +938,18 @@ const emptyStagedSync = () => ({
   stagedIds: [] as string[],
 });
 
-export const syncDesktopData = (scope?: string) => {
+export const syncDesktopData = (scope?: string): Promise<DesktopSyncResult> => {
   if (activeSync) return activeSync;
   const syncScope = scope ?? getActiveSyncScope() ?? undefined;
+  if (activeMemoUpload) {
+    // An autosave timer may fire while a manual write owns the same outbox entry.
+    // Resume that independently requested cycle only for the original account.
+    const bridge = window.edgeeverDesktop;
+    return activeMemoUpload.catch(() => undefined).then(() => {
+      if (bridge !== window.edgeeverDesktop || syncScope !== getActiveSyncScope()) return emptyOutboxSync();
+      return syncDesktopData(syncScope);
+    });
+  }
   activeSync = (async () => {
     const memoIdMappings = new Map<string, string>();
     const syncedMemos = new Map<string, DesktopRpcResponses["memo.get"]["memo"]>();
@@ -1145,6 +1158,144 @@ export type DesktopUploadAllResult = {
 };
 
 let activeMaintenance: Promise<unknown> | null = null;
+let activeMemoUpload: Promise<MemoDetail> | null = null;
+
+export class DesktopMemoUploadError extends Error {
+  constructor(readonly reason: "busy" | "changed" | "unavailable" | "staged" | "trash" | "unsupported" | "offline") {
+    super(reason);
+    this.name = "DesktopMemoUploadError";
+  }
+}
+
+export type DesktopMemoUpload = {
+  memoId: string;
+  title: string;
+  remote: Pick<MemoDetail, "title" | "updatedAt"> | null;
+  upload: () => Promise<MemoDetail>;
+};
+
+const readUploadTarget = async (memoId: string) => {
+  try {
+    const { memo, access } = await api.getMemo(memoId, { includeDeleted: true });
+    if (access?.shared || memo?.id !== memoId) throw new DesktopMemoUploadError("unavailable");
+    if (memo.isDeleted) throw new DesktopMemoUploadError("trash");
+    return memo;
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 404 && (error.code === "not_found" || error.code === "memo_not_found")) return null;
+    throw error;
+  }
+};
+
+/** Prepare the exact local and remote snapshots shown in the confirmation dialog. */
+export const prepareDesktopMemoUpload = async (memoId: string, scope: string): Promise<DesktopMemoUpload> => {
+  const bridge = window.edgeeverDesktop;
+  if (!bridge?.isAvailable || !/^memo_[0-9a-f]{32}$/.test(memoId)) throw new DesktopMemoUploadError("unavailable");
+  const assertAccount = () => {
+    if (getActiveSyncScope() !== scope || bridge !== window.edgeeverDesktop || !bridge.isAvailable) throw new DesktopMemoUploadError("changed");
+  };
+  const checkReady = () => {
+    assertAccount();
+    requireSyncDirection("push", scope);
+    if (typeof navigator !== "undefined" && navigator.onLine === false) throw new DesktopMemoUploadError("offline");
+    if (activeSync || activeMaintenance) throw new DesktopMemoUploadError("busy");
+  };
+  checkReady();
+  try {
+    await flushEditorBeforeUpdateInstall();
+  } catch (error) {
+    if (error instanceof RefreshBlockedError) throw new DesktopMemoUploadError("busy");
+    throw error;
+  }
+  const checkEditor = captureEditorUpdateCheckpoint();
+  const readLocal = async () => {
+    checkReady();
+    const items = await readDesktopOutbox(scope, bridge).catch(error => {
+      if (error instanceof RefreshBlockedError) throw new DesktopMemoUploadError("busy");
+      throw error;
+    });
+    const related = items.filter(item => item.entityId === memoId || getDesktopSyncIssueMemoIds(item).includes(memoId));
+    const { memo } = await request("memo.get", { memoId, includeDeleted: true });
+    checkReady();
+    try { checkEditor(); } catch { throw new DesktopMemoUploadError("changed"); }
+    return { memo, related };
+  };
+  const { memo, related } = await readLocal();
+  if (memo?.id !== memoId || memo.snapshot) throw new DesktopMemoUploadError("unavailable");
+  if (memo.isDeleted) throw new DesktopMemoUploadError("trash");
+  if (contentReferencesStagedResourceUrl([memo.contentJson, memo.contentMarkdown])) throw new DesktopMemoUploadError("staged");
+  const edit = related[0];
+  if (edit && (related.length !== 1 || edit.kind !== "memo.update" || edit.entityId !== memoId || edit.payload.memoId !== memoId
+    || !memoUpdatePayloadMatchesRemote(edit.payload, memo) || canonicalJson(edit.payload.contentJson) !== canonicalJson(memo.contentJson))) {
+    throw new DesktopMemoUploadError("busy");
+  }
+  const remote = await readUploadTarget(memoId);
+  checkReady();
+  const snapshot = {
+    notebookId: memo.notebookId, title: memo.title ?? "", tags: memo.tags,
+    status: memo.status ?? null, theme: memo.theme ?? null, isPinned: memo.isPinned,
+    contentJson: mapTiptapResourceUrls(memo.contentJson, toApiResourceUrl),
+    contentMarkdown: mapMarkdownResourceUrls(memo.contentMarkdown, toApiResourceUrl) ?? "",
+  };
+  const write = async () => {
+    checkReady();
+    let editSessionId: string | undefined;
+    if (remote) {
+      const current = await readUploadTarget(memoId);
+      checkReady();
+      if (!current || current.revision !== remote.revision || current.contentHash !== remote.contentHash
+        || current.updatedAt !== remote.updatedAt || current.title !== remote.title) throw new DesktopMemoUploadError("changed");
+      const { editSession } = await api.createMemoEditSession(memoId);
+      if (editSession.memoId !== memoId || editSession.baseRevision !== remote.revision
+        || editSession.baseContentHash !== remote.contentHash) throw new DesktopMemoUploadError("changed");
+      editSessionId = editSession.id;
+    }
+    const latest = await readLocal();
+    if (JSON.stringify(latest.memo) !== JSON.stringify(memo) || JSON.stringify(latest.related) !== JSON.stringify(related)) {
+      throw new DesktopMemoUploadError("changed");
+    }
+    checkReady();
+    // A concurrent creation must never turn consent to recreate into consent to overwrite.
+    const { memo: saved } = remote
+      ? await api.updateMemo(memoId, {
+          ...snapshot, editSessionId, expectedRevision: remote.revision, expectedContentHash: remote.contentHash,
+          allowDestructiveOverwrite: true,
+        })
+      : await api.reuploadMissingMemo(memoId, {
+          ...snapshot, isArchived: memo.isArchived, createdAt: memo.createdAt, updatedAt: memo.updatedAt,
+        });
+    assertAccount();
+    if (saved?.id !== memoId || saved.isDeleted) throw new DesktopMemoUploadError("changed");
+    if (edit) await acknowledge(edit, saved);
+    else await request("sync.apply", {
+      acknowledgedMemoId: memoId,
+      changes: [{ entityType: "memo", operation: "upsert", entityId: memoId, memo: saved }],
+    });
+    assertAccount();
+    notifyMemoSyncAcknowledged(saved);
+    return saved;
+  };
+  let used = false;
+  return {
+    memoId, title: snapshot.title, remote: remote && { title: remote.title, updatedAt: remote.updatedAt },
+    upload: async () => {
+      if (activeMemoUpload) throw new DesktopMemoUploadError("busy");
+      if (used) throw new DesktopMemoUploadError("changed");
+      used = true;
+      activeMemoUpload = write();
+      try {
+        return await activeMemoUpload;
+      } catch (error) {
+        if (error instanceof ApiRequestError) {
+          if (error.status === 409) throw new DesktopMemoUploadError("changed");
+          if (!remote && error.status === 404 && error.message === "Route not found") throw new DesktopMemoUploadError("unsupported");
+        }
+        throw error;
+      } finally {
+        activeMemoUpload = null;
+      }
+    },
+  };
+};
 
 const listLocalMemoIds = async () => {
   const ids: string[] = [];

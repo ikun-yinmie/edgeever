@@ -415,17 +415,16 @@ export const EditorOutline = ({
       <TooltipProvider delayDuration={350} skipDelayDuration={100}>
         <aside
           className={cn(
-            "select-none h-full shrink-0",
-            collapsed ? "relative w-0" : "flex flex-col pl-1 pr-2 pt-5",
+            "relative h-full min-w-0 shrink-0 select-none transition-[width] duration-200 motion-reduce:transition-none",
             className
           )}
           style={{
-            ...(!collapsed ? { width: EDITOR_OUTLINE_WIDTH } : {}),
+            width: collapsed ? 0 : EDITOR_OUTLINE_WIDTH,
             fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif',
           }}
           aria-label={t("editor.outline")}
         >
-          {collapsed ? (
+          {collapsed && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
@@ -440,39 +439,49 @@ export const EditorOutline = ({
               </TooltipTrigger>
               <TooltipContent side="left">{outlineToggleLabel}</TooltipContent>
             </Tooltip>
-          ) : (
-            <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200/80 bg-slate-50/70 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-              <div className="flex items-center justify-between px-3 pb-1 pt-3">
-                <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  <ListTree className="h-3.5 w-3.5" aria-hidden="true" />
-                  {t("editor.outline")}
-                </span>
-                <div className="flex items-center gap-0.5">
-                  {collapseAllButton}
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60"
-                        onClick={() => onCollapsedChange(true)}
-                        aria-expanded
-                        aria-label={outlineToggleLabel}
-                      >
-                        <PanelRightClose className="h-4 w-4" aria-hidden="true" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="left">{outlineToggleLabel}</TooltipContent>
-                  </Tooltip>
-                </div>
-              </div>
-              <nav
-                className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300/70 [&::-webkit-scrollbar-thumb]:hover:bg-slate-400/70"
-                aria-label={t("editor.outline")}
-              >
-                {renderItems(tree)}
-              </nav>
-            </div>
           )}
+          {/* Clip a full-size panel so its padding and headings never squeeze the article. */}
+          <div
+            inert={collapsed}
+            className={cn(
+              "h-full overflow-clip transition-[opacity,visibility] duration-200 motion-reduce:transition-none",
+              collapsed && "invisible opacity-0"
+            )}
+          >
+            <div className="h-full pl-1 pr-2 pt-5" style={{ width: EDITOR_OUTLINE_WIDTH }}>
+              <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200/80 bg-slate-50/70 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+                <div className="flex items-center justify-between px-3 pb-1 pt-3">
+                  <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    <ListTree className="h-3.5 w-3.5" aria-hidden="true" />
+                    {t("editor.outline")}
+                  </span>
+                  <div className="flex items-center gap-0.5">
+                    {collapseAllButton}
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60"
+                          onClick={() => onCollapsedChange(true)}
+                          aria-expanded
+                          aria-label={outlineToggleLabel}
+                        >
+                          <PanelRightClose className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="left">{outlineToggleLabel}</TooltipContent>
+                    </Tooltip>
+                  </div>
+                </div>
+                <nav
+                  className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300/70 [&::-webkit-scrollbar-thumb]:hover:bg-slate-400/70"
+                  aria-label={t("editor.outline")}
+                >
+                  {renderItems(tree)}
+                </nav>
+              </div>
+            </div>
+          </div>
         </aside>
       </TooltipProvider>
     );

@@ -217,7 +217,11 @@ export type DesktopRpcParams = {
   "sync.outbox.retry": { id: number; version?: number };
   "sync.outbox.recoverMemoUpdate": { id: number; version?: number; notebookId: string };
   "sync.outbox.discard": { id: number; version?: number };
-  "sync.apply": { changes: Array<{ entityType: "memo" | "notebook"; operation: "upsert" | "delete"; memo?: MemoDetail | null; notebook?: Notebook | null; entityId: string }> };
+  "sync.apply": {
+    /** A successful single-memo write: preserve new input and atomically advance its queued cloud base. Not for remote pulls. */
+    acknowledgedMemoId?: string;
+    changes: Array<{ entityType: "memo" | "notebook"; operation: "upsert" | "delete"; memo?: MemoDetail | null; notebook?: Notebook | null; entityId: string }>;
+  };
   "sync.cursor.set": { cursor: number; syncIdentity: string };
   "system.info": Record<string, never>;
   "storage.health": Record<string, never>;

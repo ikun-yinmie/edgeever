@@ -2007,6 +2007,14 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
         body: JSON.stringify(payload),
       }),
 
+    reuploadMissingMemo: (memoId: string, payload: Pick<MemoDetail,
+      "notebookId" | "contentJson" | "contentMarkdown" | "tags" | "isPinned" | "isArchived" | "theme" | "status" | "createdAt" | "updatedAt"
+    > & { title: string }) =>
+      request<MemoResponse>(`/api/v1/memos/${encodeURIComponent(memoId)}/reupload`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+
     listTemplates: () => request<ListTemplatesResponse>("/api/v1/templates"),
 
     createTemplate: (payload: {

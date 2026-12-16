@@ -5,6 +5,8 @@ import { Editor, type JSONContent } from "@tiptap/core";
 import { EditorContent, useEditorState } from "@tiptap/react";
 import { I18nextProvider } from "react-i18next";
 import { EditorBlockDragHandle } from "../../../apps/web/src/components/editor/EditorBlockDragHandle";
+import { ResizableImage } from "../../../apps/web/src/components/editor/ResizableImage";
+import { CollapsibleTaskItem } from "../../../apps/web/src/components/editor/CollapsibleTaskItem";
 import { EditorToolbar } from "../../../apps/web/src/components/EditorToolbar";
 import { TooltipProvider } from "../../../apps/web/src/components/ui/tooltip";
 import { EdgeEverCodeBlock } from "../../../apps/web/src/lib/code-block";
@@ -96,7 +98,11 @@ const selectText = (value: string, start = value.length, end = start): NestedTas
 };
 
 editor = new Editor({
-  extensions: createEdgeEverDocumentExtensions({ mathematics: [], codeBlock: EdgeEverCodeBlock }),
+  extensions: createEdgeEverDocumentExtensions({
+    mathematics: [], codeBlock: EdgeEverCodeBlock,
+    image: ResizableImage.configure({ allowBase64: false, inline: false }),
+    taskItem: CollapsibleTaskItem.configure({ nested: true }),
+  }),
   content,
 });
 

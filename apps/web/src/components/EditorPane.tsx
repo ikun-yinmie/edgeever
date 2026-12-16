@@ -290,6 +290,7 @@ import { ImageViewer } from "./editor/ImageViewer";
 import { PdfAttachment } from "./editor/PdfAttachment";
 import { FileAttachment } from "./editor/FileAttachment";
 import { CollapsibleTaskItem } from "./editor/CollapsibleTaskItem";
+import { createMobileListPreview, mobileListPreviewKey } from "./editor/mobile-list-preview";
 import {
   copySelectionAsPlainText,
   copySelectionWithFormat,
@@ -1650,6 +1651,14 @@ const RichEditorPane = ({
     hydratingRef,
   });
   const useMarkdownSourceEditor = !useMobilePlainTextEditor && isMarkdownMode && !collabRealtimeBound && !memo?.snapshot;
+  useEffect(() => {
+    if (!isMobileViewport || !effectiveReadOnly || !memo || hydratedEditorMemoId !== memo.id || !isEditorReady(editor)) return;
+    editor.registerPlugin(createMobileListPreview());
+    return () => {
+      if (isEditorReady(editor)) editor.unregisterPlugin(mobileListPreviewKey);
+    };
+  }, [editor, effectiveReadOnly, hydratedEditorMemoId, isMobileViewport, memo?.id]);
+
   const [arithmeticHintsEnabled, setArithmeticHintsEnabled] = useEditorArithmeticHints({
     editor,
     memoId: memo?.id ?? null,
@@ -3363,11 +3372,19 @@ const RichEditorPane = ({
       if (!isEditorReady(current) || position === null || memoRef.current?.id !== task.memoId) return;
       let tr = current.state.tr;
       const resolved = current.state.doc.resolve(position + 1);
+      const preview = mobileListPreviewKey.getState(current.state);
+      const reveal: number[] = [];
       for (let depth = 1; depth < resolved.depth; depth++) {
         const ancestor = resolved.node(depth);
-        if (ancestor.attrs.collapsed === true) tr = tr.setNodeMarkup(resolved.before(depth), undefined, { ...ancestor.attrs, collapsed: false });
+        const pos = resolved.before(depth);
+        if (preview) {
+          if ((ancestor.attrs.collapsed === true) !== preview.has(pos)) reveal.push(pos);
+        } else if (ancestor.attrs.collapsed === true) {
+          tr = tr.setNodeMarkup(pos, undefined, { ...ancestor.attrs, collapsed: false });
+        }
       }
-      if (tr.docChanged) current.view.dispatch(tr);
+      if (reveal.length) current.view.dispatch(tr.setMeta(mobileListPreviewKey, reveal));
+      else if (tr.docChanged) current.view.dispatch(tr);
       const node = current.state.doc.nodeAt(position);
       current.commands.setTextSelection({ from: position + 2, to: position + 2 + (node?.firstChild?.content.size ?? 0) });
       current.commands.scrollIntoView();
@@ -5226,7 +5243,7 @@ const RichEditorPane = ({
           <div
             data-handwriting-wrapper="true"
             className={cn(
-              "min-w-0 flex-1 transition-[max-width] duration-200",
+              "min-w-0 flex-1 transition-[max-width] duration-200 motion-reduce:transition-none",
               useMarkdownSourceEditor && "flex h-full min-h-0 flex-col",
               desktopFocusMode
                 ? "max-w-[960px]"

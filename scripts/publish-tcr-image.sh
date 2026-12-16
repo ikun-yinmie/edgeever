@@ -107,7 +107,7 @@ if [[ "${CNB_EVENT}" == "push" ]] && [[ -n "${TENCENTCLOUD_SECRET_ID:-}" ]] && [
     --env TCR_SHA_TAGS_TO_KEEP=20 \
     --volume "${PWD}:/workspace" \
     --workdir /workspace \
-    oven/bun:1.3.14-alpine \
+    oven/bun:1.4.2-alpine \
     bun scripts/prune-tcr-sha-tags.mjs
 else
   echo "Skipping sha-* retention until the tag-specific TCR API credential is configured."

@@ -17,10 +17,12 @@ import {
 } from "@edgeever/shared";
 import { zValidator } from "@hono/zod-validator";
 import type { Hono } from "hono";
+import { z } from "zod";
 import type { AppContext, AppEnv, AuditActor, Bindings } from "./api-context";
 import { AppError } from "./app-error";
 import { apiError, notFound } from "./http-errors";
 import type { ListMemosInput, ListMemosResult } from "./memo-list-service";
+import type { reuploadMemoRecord } from "./memo-service";
 import { resolveMemoAccess, type SharedAccess } from "./group-service";
 import {
   listCollabPeers,
@@ -40,6 +42,15 @@ import type {
 import { getActorLabel, getAuditActor, getWorkspaceId, requireScopes } from "./request-auth";
 import type { DatabaseAdapter } from "./storage-contract";
 
+const MemoReuploadSchema = MemoCreateSchema.pick({
+  notebookId: true, title: true, contentMarkdown: true, tags: true, status: true, createdAt: true, updatedAt: true,
+}).extend({
+  contentJson: z.object({ type: z.literal("doc"), content: z.array(z.unknown()) }).passthrough().optional(),
+  isPinned: MemoUpdateSchema.shape.isPinned,
+  isArchived: z.boolean().optional(),
+  theme: MemoUpdateSchema.shape.theme,
+}).strict().refine((input) => input.contentJson !== undefined || input.contentMarkdown !== undefined);
+
 type MemoRouteDependencies = {
   clampNumber: (value: number, min: number, max: number) => number;
   createMemo: (
@@ -58,6 +69,7 @@ type MemoRouteDependencies = {
     actor: AuditActor,
     actorLabel: string,
   ) => Promise<MemoDetail>;
+  reuploadMemo: typeof reuploadMemoRecord;
   createMemoEditSession: (
     context: AppContext,
     memoId: string,
@@ -223,6 +235,30 @@ export const registerMemoRoutes = (
         context.env.storage.db,
         getWorkspaceId(context),
         context.req.valid("json"),
+        getAuditActor(context),
+        getActorLabel(context),
+      );
+      return context.json({ memo }, 201);
+    } catch (error) {
+      return handleAppError(context, error);
+    }
+  });
+
+  app.post("/api/v1/memos/:id/reupload", async (context) => {
+    const denied = requireScopes(context, "write:memos");
+    if (denied) return denied;
+
+    const type = context.req.header("Content-Type")?.split(";")[0]?.trim().toLowerCase();
+    const body = type === "application/json" ? await context.req.json().catch(() => null) : null;
+    const snapshot = MemoReuploadSchema.safeParse(body);
+    if (!snapshot.success) return apiError(context, "invalid_memo_snapshot", "Invalid memo snapshot.", 400);
+
+    try {
+      const memo = await dependencies.reuploadMemo(
+        context.env.storage.db,
+        getWorkspaceId(context),
+        context.req.param("id"),
+        snapshot.data,
         getAuditActor(context),
         getActorLabel(context),
       );

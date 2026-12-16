@@ -102,7 +102,7 @@ beforeAll(async () => {
       });
       h.active = active; h.detach = () => setActive(false);
       h.typeInDom = value => { h.content = markdownToDoc(value); };
-      return active ? <RichEditorModal baseUrl="https://fixture.invalid" memo={h.memo} initialDraft={null}
+      return active ? <RichEditorModal baseUrl="https://fixture.invalid" memo={h.memo} initialDraft={h.initialDraft ?? null}
         initialFocus="title" imageCompressionEnabled={true} notebooks={[{ id: "nb-modal", name: "Notebook" }]}
         updateMutation={mutation} onClose={() => { h.closed++; setActive(false); }} /> : null;
     }
@@ -137,20 +137,22 @@ beforeAll(async () => {
 });
 afterAll(async () => { await browser?.close(); });
 
-const withModal = async (run: (page: Page) => Promise<void>) => {
+const withModal = async (run: (page: Page) => Promise<void>, options: {
+  initialDraft?: { memoId: string; expectedRevision: number; title: string; contentMarkdown: string; notebookId: string; tagsText: string; updatedAt: string };
+} = {}) => {
   const page = await browser.newPage();
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.setDefaultTimeout(5000);
   try {
     await page.setContent('<div id="root"></div>');
-    await page.evaluate(() => {
+    await page.evaluate(options => {
       (globalThis as any).__DEV__ = false;
       (globalThis as any).__modalUpdate = {
-        storage: new Map(), storageWrites: 0, storageRemoves: 0, bridgeFlushes: 0,
+        ...options, storage: new Map(), storageWrites: 0, storageRemoves: 0, bridgeFlushes: 0,
         serverWrites: 0, closed: 0, onlineCalls: 0, syncCalls: 0,
       };
-    });
+    }, options);
     await page.addScriptTag({ content: fixture });
     await page.waitForFunction(() => (globalThis as any).__modalUpdate.hasActiveEditor());
     await run(page);
@@ -391,4 +393,33 @@ test("standalone missing DOM acknowledgement blocks both update and close", asyn
     await page.getByText("编辑器内容确认超时", { exact: true }).waitFor();
     expect(await snapshot(page)).toMatchObject({ active: true, closed: 0, serverWrites: 0, storageRemoves: 0 });
   });
+}, 30000);
+
+test("standalone auto-save never submits the last confirmed snapshot after a large DOM flush times out", async () => {
+  const confirmedBody = `confirmed:${"a".repeat(20_000)}`;
+  const unacknowledgedBody = `newest:${"b".repeat(20_000)}`;
+  const recovery = { memoId: "memo-modal", expectedRevision: 7, title: "Saved title",
+    contentMarkdown: confirmedBody, notebookId: "nb-modal", tagsText: "", updatedAt: "2026-12-16T00:00:00.000Z" };
+  await withModal(async page => {
+    await page.waitForFunction(async () =>
+      (await (globalThis as any).__modalUpdate.readDraft())?.contentMarkdown === `confirmed:${"a".repeat(20_000)}`);
+    await page.evaluate(body => {
+      const h = (globalThis as any).__modalUpdate;
+      h.suppressAck = true;
+      h.typeInDom(body);
+    }, unacknowledgedBody);
+    await page.waitForFunction(() => {
+      const h = (globalThis as any).__modalUpdate;
+      return h.serverWrites > 0 || document.body.textContent?.includes("编辑器内容确认超时");
+    }, { timeout: 5000 });
+
+    const result = await page.evaluate(async () => {
+      const h = (globalThis as any).__modalUpdate;
+      return { active: h.active, serverWrites: h.serverWrites, savedBody: h.memo.contentMarkdown, draft: await h.readDraft() };
+    });
+    expect(result).toMatchObject({ active: true, serverWrites: 0, savedBody: "Saved body",
+      draft: { memoId: recovery.memoId, expectedRevision: recovery.expectedRevision, title: recovery.title,
+        contentMarkdown: recovery.contentMarkdown, notebookId: recovery.notebookId, tagsText: recovery.tagsText } });
+    expect(await page.getByText("编辑器内容确认超时", { exact: true }).count()).toBe(1);
+  }, { initialDraft: recovery });
 }, 30000);

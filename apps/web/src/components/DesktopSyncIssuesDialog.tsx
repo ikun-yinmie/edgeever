@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CloudDownload, CloudUpload, LoaderCircle, MessageSquare, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
-import type { DesktopOutboxItem, Notebook } from "@edgeever/shared";
+import type { DesktopOutboxItem, MemoDetail, Notebook } from "@edgeever/shared";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { LoadingIndicator } from "@/components/ui/LoadingIndicator";
@@ -13,14 +13,17 @@ import { SyncControlCard } from "@/components/settings/SyncControlCard";
 import { api, getConfiguredDesktopApiBaseUrl } from "@/lib/api";
 import {
   createDesktopSyncDiagnosticText,
+  DesktopMemoUploadError,
   discardDesktopSyncIssue,
   forceUploadDesktopSyncIssue,
   getDesktopSyncIssues,
+  prepareDesktopMemoUpload,
   pullEverythingFromServer,
   recoverDesktopMemoUpdate,
   retryDesktopSyncIssue,
   uploadEverythingToServer,
   type DesktopGlobalSyncIssue,
+  type DesktopMemoUpload,
   type DesktopSyncIssueMemo,
   type DesktopMaintenanceProgress,
   type DesktopUploadAllResult,
@@ -33,7 +36,17 @@ const isRecoverableMissingMemo = (item: DesktopOutboxItem) => item.kind === "mem
 
 const operationLabelKey = (kind: DesktopOutboxItem["kind"]) => `notebookPane.syncDetails.operations.${kind.replaceAll(".", "_")}`;
 
+export type DesktopMemoUploadProps = {
+  currentMemo: Pick<MemoDetail, "id" | "title"> | null;
+  onMemoUploaded: (memo: MemoDetail) => Promise<void>;
+};
+
 export const DesktopSyncIssuesDialog = ({
+  currentMemo,
+  onMemoUploaded,
+  isOnline,
+  isSyncing,
+  pushPaused,
   notebooks,
   onOpenChange,
   onSyncNow,
@@ -43,7 +56,10 @@ export const DesktopSyncIssuesDialog = ({
   accountType,
   authRequired,
   demoMode,
-}: {
+}: DesktopMemoUploadProps & {
+  isOnline: boolean;
+  isSyncing: boolean;
+  pushPaused: boolean;
   notebooks: Notebook[];
   onOpenChange: (open: boolean) => void;
   onSyncNow: () => Promise<void> | void;
@@ -72,6 +88,28 @@ export const DesktopSyncIssuesDialog = ({
   const [uploadConfirm, setUploadConfirm] = useState(false);
   const [uploadResult, setUploadResult] = useState<DesktopUploadAllResult | null>(null);
   const [reporting, setReporting] = useState(false);
+  const [pendingUpload, setPendingUpload] = useState<DesktopMemoUpload | null>(null);
+  const [memoBusy, setMemoBusy] = useState<"checking" | "uploading" | null>(null);
+  const [memoError, setMemoError] = useState<Error | null>(null);
+  const [uploadedMemo, setUploadedMemo] = useState<DesktopMemoUploadProps["currentMemo"]>(null);
+  const memoUploadInFlight = useRef(false);
+  const memoUploadRow = useRef<HTMLDivElement>(null);
+  const busy = workingId !== null || workingGlobal || maintenanceBusy !== null || memoBusy !== null;
+  const uploadBlocked = !currentMemo ? t("notebookPane.syncDetails.openPersonalMemo")
+    : !isOnline ? t("notebookPane.sync.offline")
+    : pushPaused ? t("syncControl.statusPush")
+    : isSyncing ? t("notebookPane.sync.syncing") : null;
+  const uploadPlan = open && isOnline && !pushPaused && pendingUpload?.memoId === currentMemo?.id ? pendingUpload : null;
+  useEffect(() => {
+    if (pendingUpload && !uploadPlan) setPendingUpload(null);
+  }, [pendingUpload, uploadPlan]);
+  useEffect(() => {
+    setMemoError(null);
+    setUploadedMemo(null);
+  }, [currentMemo?.id, syncScope]);
+  useEffect(() => {
+    if (memoBusy || memoError || uploadedMemo) memoUploadRow.current?.scrollIntoView({ block: "nearest" });
+  }, [memoBusy, memoError, uploadedMemo]);
   const instanceUrl = getConfiguredDesktopApiBaseUrl();
   const healthQuery = useQuery({
     queryKey: ["instance-health", instanceUrl],
@@ -204,6 +242,31 @@ export const DesktopSyncIssuesDialog = ({
     }
   };
 
+  const runMemoUpload = async (plan?: DesktopMemoUpload) => {
+    if (!currentMemo || uploadBlocked || loading || busy || memoUploadInFlight.current) return;
+    if (plan && plan !== uploadPlan) return;
+    memoUploadInFlight.current = true;
+    setMemoBusy(plan ? "uploading" : "checking");
+    setMemoError(null);
+    setUploadedMemo(null);
+    setPendingUpload(null);
+    try {
+      if (!plan) {
+        setPendingUpload(await prepareDesktopMemoUpload(currentMemo.id, syncScope));
+        return;
+      }
+      const memo = await plan.upload();
+      setUploadedMemo({ id: memo.id, title: memo.title });
+      // Refresh the issue list without invoking the workspace-wide sync action.
+      await Promise.all([onMemoUploaded(memo), load()]);
+    } catch (actionError) {
+      setMemoError(actionError instanceof Error ? actionError : new Error(String(actionError)));
+    } finally {
+      memoUploadInFlight.current = false;
+      setMemoBusy(null);
+    }
+  };
+
   const runPullEverything = async () => {
     setMaintenanceBusy("pull");
     setError(null);
@@ -236,14 +299,16 @@ export const DesktopSyncIssuesDialog = ({
 
   return (
     <>
-      <Dialog open={open && !recovering && !discarding && !uploadingConflict && !pullConfirm && !uploadConfirm} onOpenChange={(nextOpen) => { if (workingId === null && !workingGlobal && maintenanceBusy === null) onOpenChange(nextOpen); }}>
-        <DialogContent className="max-h-[min(720px,calc(100vh-2rem))] max-w-2xl overflow-y-auto">
+      <Dialog open={open && !recovering && !discarding && !uploadingConflict && !pullConfirm && !uploadConfirm && !uploadPlan} onOpenChange={(nextOpen) => { if (!busy) onOpenChange(nextOpen); }}>
+        <DialogContent showCloseButton={!busy} className="max-h-[min(720px,calc(100vh-2rem))] max-w-2xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{t("notebookPane.syncDetails.title")}</DialogTitle>
             <DialogDescription>{t("notebookPane.syncDetails.description")}</DialogDescription>
           </DialogHeader>
 
-          <SyncControlCard scope={syncScope} />
+          <fieldset className="min-w-0" disabled={memoBusy !== null}>
+            <SyncControlCard scope={syncScope} />
+          </fieldset>
 
           {error ? <p className="rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-700" role="alert">{error}</p> : null}
           {loading ? <LoadingIndicator label={t("common.loading")} centered className="py-8" /> : null}
@@ -262,7 +327,7 @@ export const DesktopSyncIssuesDialog = ({
                   </div>
                 </div>
                 <div className="mt-3 flex justify-end">
-                  <Button size="sm" variant="outline" disabled={workingGlobal} onClick={() => void retryGlobalIssue()}>
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void retryGlobalIssue()}>
                     <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
                     {t("notebookPane.syncDetails.retry")}
                   </Button>
@@ -271,7 +336,6 @@ export const DesktopSyncIssuesDialog = ({
             ) : null}
             {items.map((item) => {
               const recoverable = isRecoverableMissingMemo(item);
-              const working = workingId === item.id;
               const lastAttemptAt = formatTime(item.updatedAt);
               const nextAttemptAt = item.retryable ? formatTime(item.nextAttemptAt) : null;
               return (
@@ -304,7 +368,7 @@ export const DesktopSyncIssuesDialog = ({
                   </div>
                   <div className="mt-3 flex flex-wrap justify-end gap-2">
                     {recoverable && (
-                      <Button size="sm" variant="outline" disabled={working || availableNotebooks.length === 0} onClick={() => {
+                      <Button size="sm" variant="outline" disabled={busy || availableNotebooks.length === 0} onClick={() => {
                         setRecoveryNotebookId(availableNotebooks[0]?.id ?? "");
                         setRecovering(item);
                       }}>
@@ -313,16 +377,16 @@ export const DesktopSyncIssuesDialog = ({
                       </Button>
                     )}
                     {item.status === "conflict" && item.kind === "memo.update" ? (
-                      <Button size="sm" variant="outline" disabled={working} onClick={() => setUploadingConflict(item)}>
+                      <Button size="sm" variant="outline" disabled={busy} onClick={() => setUploadingConflict(item)}>
                         <CloudUpload className="mr-1.5 h-3.5 w-3.5" />
                         {t("notebookPane.syncDetails.uploadLocal")}
                       </Button>
                     ) : null}
-                    <Button size="sm" variant="outline" disabled={working} onClick={() => void runAction(item, () => retryDesktopSyncIssue(item))}>
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => void runAction(item, () => retryDesktopSyncIssue(item))}>
                       <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
                       {t("notebookPane.syncDetails.retry")}
                     </Button>
-                    <Button size="sm" variant="ghost" className="text-rose-700 hover:bg-rose-50 hover:text-rose-800" disabled={working} onClick={() => setDiscarding(item)}>
+                    <Button size="sm" variant="ghost" className="text-rose-700 hover:bg-rose-50 hover:text-rose-800" disabled={busy} onClick={() => setDiscarding(item)}>
                       <Trash2 className="mr-1.5 h-3.5 w-3.5" />
                       {t("notebookPane.syncDetails.discard")}
                     </Button>
@@ -332,15 +396,42 @@ export const DesktopSyncIssuesDialog = ({
             })}
           </div>
 
-          <section className="rounded-lg border border-slate-200 p-4">
+          <section className="min-w-0 rounded-lg border border-slate-200 p-4">
             <p className="text-sm font-semibold text-slate-900">{t("notebookPane.syncDetails.maintenanceTitle")}</p>
             <p className="mt-1 text-xs leading-5 text-slate-500">{t("notebookPane.syncDetails.maintenanceHint")}</p>
+            <div ref={memoUploadRow} className="mt-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div className="min-w-0 flex-1 basis-48 text-sm">
+                {currentMemo && <p className="break-words font-medium">{currentMemo.title?.trim() || t("common.untitledMemo")}</p>}
+                {uploadBlocked && <p className="text-xs text-slate-500">{uploadBlocked}</p>}
+              </div>
+              <Button size="sm" variant="outline" disabled={Boolean(uploadBlocked) || loading || busy} onClick={() => void runMemoUpload()}>
+                {memoBusy ? <LoaderCircle className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <CloudUpload className="mr-1.5 h-3.5 w-3.5" />}
+                {t("notebookPane.syncDetails.uploadCurrent")}
+              </Button>
+              {memoBusy && (
+                <p role="status" className="w-full text-xs text-slate-500">
+                  {memoBusy === "checking" ? t("notebookPane.syncDetails.checkingMemo") : t("notebookPane.syncDetails.uploadingMemo")}
+                </p>
+              )}
+              {!memoBusy && uploadedMemo && uploadedMemo.id === currentMemo?.id && (
+                <p role="status" className="w-full break-words text-xs text-emerald-700">
+                  {t("notebookPane.syncDetails.memoUploaded", { title: uploadedMemo.title?.trim() || t("common.untitledMemo") })}
+                </p>
+              )}
+              {memoError && (
+                <p role="alert" className="w-full break-words text-sm text-rose-700">
+                  {memoError instanceof DesktopMemoUploadError
+                    ? t(`notebookPane.syncDetails.memoUploadError.${memoError.reason}`)
+                    : memoError.message}
+                </p>
+              )}
+            </div>
             <div className="mt-3 flex flex-wrap justify-end gap-2">
-              <Button size="sm" variant="outline" disabled={maintenanceBusy !== null} onClick={() => setPullConfirm(true)}>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => setPullConfirm(true)}>
                 <CloudDownload className="mr-1.5 h-3.5 w-3.5" />
                 {t("notebookPane.syncDetails.pullAll")}
               </Button>
-              <Button size="sm" variant="outline" disabled={maintenanceBusy !== null} onClick={() => setUploadConfirm(true)}>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => setUploadConfirm(true)}>
                 <CloudUpload className="mr-1.5 h-3.5 w-3.5" />
                 {t("notebookPane.syncDetails.uploadAll")}
               </Button>
@@ -362,7 +453,7 @@ export const DesktopSyncIssuesDialog = ({
 
           <DialogFooter className="gap-2 sm:justify-between">
             <Button
-              disabled={!canReportIssue}
+              disabled={busy || !canReportIssue}
               onClick={() => setReporting(true)}
               type="button"
               variant="outline"
@@ -372,7 +463,7 @@ export const DesktopSyncIssuesDialog = ({
                 : <MessageSquare className="mr-1.5 h-4 w-4" />}
               {t("notebookPane.syncDetails.reportIssue")}
             </Button>
-            <Button variant="outline" onClick={() => onOpenChange(false)}>{t("common.close")}</Button>
+            <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>{t("common.close")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -418,6 +509,34 @@ export const DesktopSyncIssuesDialog = ({
           onCancel={() => setUploadingConflict(null)}
           onConfirm={confirmUploadLocal}
         />
+      )}
+
+      {uploadPlan && (
+        <Dialog open onOpenChange={(nextOpen) => { if (!nextOpen) setPendingUpload(null); }}>
+          <DialogContent className="max-h-[calc(100vh-2rem)] max-w-md overflow-y-auto">
+            <DialogHeader className="min-w-0">
+              <DialogTitle className="pr-8">
+                {uploadPlan.remote ? t("notebookPane.syncDetails.overwriteMemoTitle") : t("notebookPane.syncDetails.rebuildMemoTitle")}
+              </DialogTitle>
+              <DialogDescription className="break-words leading-6">
+                {uploadPlan.remote
+                  ? t("notebookPane.syncDetails.overwriteMemoDescription", {
+                      title: uploadPlan.title.trim() || t("common.untitledMemo"),
+                      remoteTitle: uploadPlan.remote.title?.trim() || t("common.untitledMemo"),
+                      time: formatTime(uploadPlan.remote.updatedAt) ?? uploadPlan.remote.updatedAt,
+                    })
+                  : t("notebookPane.syncDetails.rebuildMemoDescription", { title: uploadPlan.title.trim() || t("common.untitledMemo") })}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              {isSyncing && <span role="status" className="self-center text-sm text-slate-500">{t("notebookPane.sync.syncing")}</span>}
+              <Button variant="outline" onClick={() => setPendingUpload(null)}>{t("common.cancel")}</Button>
+              <Button disabled={isSyncing} variant={uploadPlan.remote ? "danger" : "solid"} onClick={() => void runMemoUpload(uploadPlan)}>
+                {uploadPlan.remote ? t("notebookPane.syncDetails.overwriteMemo") : t("notebookPane.syncDetails.rebuildMemo")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
 
       {pullConfirm && (

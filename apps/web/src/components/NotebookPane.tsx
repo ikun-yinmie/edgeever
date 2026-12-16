@@ -47,6 +47,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { LoadingIndicator } from "@/components/ui/LoadingIndicator";
 import { AppConfirmDialog } from "@/components/dialogs/ConfirmDialogs";
+import type { DesktopMemoUploadProps } from "./DesktopSyncIssuesDialog";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import {
@@ -383,6 +384,8 @@ const getSyncStatusLabel = (
 
 const SyncStatusBar = ({
   summary,
+  currentMemo,
+  onMemoUploaded,
   isOnline,
   isSyncing,
   onSyncNow,
@@ -395,7 +398,7 @@ const SyncStatusBar = ({
   accountType,
   authRequired,
   demoMode,
-}: {
+}: DesktopMemoUploadProps & {
   summary: SyncQueueSummary;
   isOnline: boolean;
   isSyncing: boolean;
@@ -509,6 +512,11 @@ const SyncStatusBar = ({
         <Suspense fallback={null}>
           <DesktopSyncIssuesDialog
             open={detailsOpen}
+            currentMemo={currentMemo}
+            onMemoUploaded={onMemoUploaded}
+            isOnline={isOnline}
+            isSyncing={isSyncing || summary.syncing > 0}
+            pushPaused={pushPaused}
             onOpenChange={setDetailsOpen}
             notebooks={notebooks}
             onSyncNow={onSyncNow}
@@ -571,6 +579,8 @@ export const NotebookPane = ({
   canCreateMemo,
   isCreatingMemo,
   syncSummary,
+  currentMemo,
+  onMemoUploaded,
   syncPaused,
   syncScope,
   isOnline,
@@ -589,7 +599,7 @@ export const NotebookPane = ({
   collapsed = false,
   onToggleCollapsed,
   revealRequest = null,
-}: {
+}: DesktopMemoUploadProps & {
   repository: EdgeEverRepository;
   user: AuthUser | null;
   view: string;
@@ -966,6 +976,8 @@ export const NotebookPane = ({
         <div className="px-3 pt-1.5">
           <SyncStatusBar
             summary={syncSummary}
+            currentMemo={currentMemo}
+            onMemoUploaded={onMemoUploaded}
             isOnline={isOnline}
             isSyncing={isSyncingQueuedChanges}
             onSyncNow={onSyncQueuedChanges}

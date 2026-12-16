@@ -15,6 +15,7 @@ declare global {
     paragraphTrustedClicks: Array<{ trusted: boolean }>;
     headingHandleEvents: Array<{ type: string; region: "heading" | "handle" | "toggle"; trusted: boolean }>;
     codeTrustedClicks: Array<{ trusted: boolean }>;
+    nestedCodeDragEvents: Array<{ type: string; trusted: boolean; target?: string; nodeType?: string | null }>;
   }
 }
 
@@ -369,6 +370,129 @@ test("the code-block front conversion stays reachable while moving the mouse fro
   expect(inputEvents.some((event) => event.type === "click" && event.region === "handle" && event.trusted)).toBe(true);
 });
 
+const seedNestedCode = async (page: Page, options: { listType: "taskList" | "bulletList" | "orderedList"; depth: number; text: string }) => {
+  await page.evaluate(({ listType, depth, text }) => {
+    const p = (value: string): JSONContent => ({ type: "paragraph", content: [{ type: "text", text: value }] });
+    const item = (value: string, children: JSONContent[] = []): JSONContent => ({
+      type: listType === "taskList" ? "taskItem" : "listItem",
+      attrs: listType === "taskList" ? { checked: true, collapsed: false } : { collapsed: false },
+      content: [p(value), ...children],
+    });
+    const list = (items: JSONContent[]): JSONContent => ({ type: listType, attrs: listType === "orderedList" ? { start: 7 } : {}, content: items });
+    let nested = list([item("Child task", [
+      { type: "codeBlock", attrs: { language: "text" }, ...(text ? { content: [{ type: "text", text }] } : {}) },
+      p("After nested code"),
+    ]), item("Sibling child")]);
+    for (let level = 1; level < depth; level += 1) nested = list([item(`Parent task ${level}`, [nested]), item(`Sibling parent ${level}`)]);
+    window.nestedTaskFixture.editor.commands.setContent({
+      type: "doc", content: [p("Before nested code"), nested, p("After tasks")],
+    });
+    window.nestedTaskInputEvents = [];
+    for (const type of ["mousemove", "click"]) {
+      document.addEventListener(type, (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        const region = target?.closest(".edgeever-code-source") ? "code"
+          : target?.closest(".edgeever-block-drag-handle") ? "handle" : null;
+        if (region) window.nestedTaskInputEvents.push({ type: type === "mousemove" ? "move" : "click", region, trusted: event.isTrusted });
+      }, true);
+    }
+  }, options);
+  await setCaret(page, "Before nested code");
+  await twoAnimationFrames(page);
+  return page.evaluate(() => window.nestedTaskFixture.editor.getJSON());
+};
+
+const approachNestedCodeHandle = async (page: Page, target: "menu" | "grip") => {
+  const code = await page.locator(".edgeever-code-block").boundingBox();
+  const source = await page.locator(".edgeever-code-source").boundingBox();
+  expect(code).toBeTruthy();
+  expect(source).toBeTruthy();
+  const start = { x: source!.x + 100, y: source!.y + Math.min(14, source!.height / 2) };
+  await page.mouse.move(start.x, start.y);
+  await twoAnimationFrames(page);
+  const locator = target === "menu" ? handleButton(page) : page.locator(".edgeever-block-drag-handle > svg");
+  const button = await locator.boundingBox();
+  expect(button).toBeTruthy();
+  const destination = { x: button!.x + button!.width / 2, y: button!.y + button!.height / 2 };
+  // Wait for the plugin's RAF at every crossing point, including its 12px edge band.
+  for (let step = 1; step <= 18; step += 1) {
+    await page.mouse.move(start.x + (destination.x - start.x) * step / 18, start.y + (destination.y - start.y) * step / 18);
+    await twoAnimationFrames(page);
+  }
+  await expect(locator, "the nested-code handle must stay reachable through the left-edge band").toBeVisible();
+  const finalBox = await locator.boundingBox();
+  expect(finalBox!.y, "actions must not jump to the enclosing list title").toBeGreaterThanOrEqual(code!.y - 2);
+  expect(await page.evaluate(({ x, y }) => Boolean(document.elementFromPoint(x, y)?.closest(".edgeever-block-drag-handle")), destination)).toBe(true);
+  return destination;
+};
+
+for (const options of [
+  { listType: "taskList", depth: 2, text: "" },
+  { listType: "taskList", depth: 3, text: "console.log('deep task');" },
+  { listType: "bulletList", depth: 2, text: "console.log('nested bullet');" },
+  { listType: "orderedList", depth: 2, text: "" },
+] as const) {
+  test(`nested code conversion keeps its own target (${options.listType}, depth ${options.depth}, ${options.text ? "filled" : "empty"})`, async ({ page }, info) => {
+    const before = await seedNestedCode(page, options);
+    const point = await approachNestedCodeHandle(page, "menu");
+    await page.mouse.click(point.x, point.y);
+    await page.getByRole("menuitem", { name: "Turn into", exact: true }).hover();
+    if (options.listType === "taskList" && !options.text) await page.screenshot({ path: info.outputPath("nested-empty-code-actions.png"), fullPage: true });
+    await page.getByRole("menuitem", { name: "Body", exact: true }).click();
+    const expected = structuredClone(before);
+    const replaceCode = (node: JSONContent) => {
+      node.content = node.content?.map(child => {
+        if (child.type === "codeBlock") return { type: "paragraph", ...(options.text ? { content: [{ type: "text", text: options.text }] } : {}) };
+        replaceCode(child);
+        return child;
+      });
+    };
+    replaceCode(expected);
+    const normalized = await page.evaluate(doc => window.nestedTaskFixture.editor.schema.nodeFromJSON(doc).toJSON(), expected);
+    expect(await page.evaluate(() => window.nestedTaskFixture.editor.getJSON())).toEqual(normalized);
+    const events = await page.evaluate(() => window.nestedTaskInputEvents);
+    expect(events.some(event => event.type === "move" && event.region === "code" && event.trusted)).toBe(true);
+    expect(events.some(event => event.type === "click" && event.region === "handle" && event.trusted)).toBe(true);
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.nestedTaskFixture.editor.getJSON())).toEqual(before);
+  });
+}
+
+test("the nested code grip starts a drag for the code block, not its enclosing task", async ({ page }, info) => {
+  const before = await seedNestedCode(page, { listType: "taskList", depth: 2, text: "console.log('drag target');" });
+  const point = await approachNestedCodeHandle(page, "grip");
+  await page.evaluate(() => {
+    window.nestedCodeDragEvents = [];
+    document.addEventListener("dragstart", event => {
+      const target = event.target instanceof Element ? event.target : null;
+      window.nestedCodeDragEvents.push({
+        type: "dragstart", trusted: event.isTrusted,
+        target: target?.className?.toString() ?? target?.tagName ?? "",
+        nodeType: window.nestedTaskFixture.editor.view.dragging?.slice.content.firstChild?.type.name ?? null,
+      });
+    }, true);
+    document.addEventListener("dragend", event => window.nestedCodeDragEvents.push({ type: "dragend", trusted: event.isTrusted }), true);
+  });
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("Input.setInterceptDrags", { enabled: true });
+    await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", buttons: 1, clickCount: 1 });
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x + 10, y: point.y + 10, button: "left", buttons: 1 });
+    await expect.poll(() => page.evaluate(() => window.nestedCodeDragEvents.some(event => event.type === "dragstart")), { timeout: 5000 }).toBe(true);
+    expect(await page.evaluate(() => window.nestedCodeDragEvents[0])).toMatchObject({
+      type: "dragstart", trusted: true, target: "edgeever-block-drag-handle",
+    });
+    await expect.poll(() => page.evaluate(() => window.nestedTaskFixture.editor.view.dragging?.slice.content.firstChild?.type.name ?? null), { timeout: 5000 })
+      .toBe("codeBlock");
+  } finally {
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x + 10, y: point.y + 10, button: "left", buttons: 0, clickCount: 1 });
+    await cdp.send("Input.setInterceptDrags", { enabled: false });
+    await cdp.detach();
+  }
+  await expect.poll(() => page.evaluate(() => window.nestedTaskFixture.editor.getJSON())).toEqual(before);
+  await info.attach("nested-code-drag-start", { contentType: "application/json", body: JSON.stringify(await page.evaluate(() => window.nestedCodeDragEvents)) });
+});
+
 test("the subtask toolbar action is disabled for a non-empty task selection", async ({ page }) => {
   await setCaret(page, "Numbered parent", 0, 5);
   await expect(page.getByRole("button", { name: "Add subtask", exact: true })).toBeDisabled();
@@ -637,4 +761,139 @@ test("nested todo rows keep the same zero-margin and measured paragraph-to-child
   expect(measurements).toHaveLength(2);
   expect(measurements.map(({ marginTop }) => marginTop)).toEqual(["0px", "0px"]);
   expect(Math.abs(measurements[0]!.gap - measurements[1]!.gap)).toBeLessThanOrEqual(1);
+});
+
+const seedTaskImages = async (page: Page, depth = 2) => {
+  await page.evaluate((depth) => {
+    const paragraph = (text: string): JSONContent => ({ type: "paragraph", content: [{ type: "text", text }] });
+    const image = (alt: string): JSONContent => ({
+      type: "image", attrs: { alt, src: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="#16a06e"/></svg>')}` },
+    });
+    const task = (text: string, children: JSONContent[] = []): JSONContent => ({
+      type: "taskItem", attrs: { checked: true, collapsed: false, statusSource: "manual" },
+      content: [paragraph(text), ...children],
+    });
+    let list: JSONContent = { type: "taskList", content: [
+      task("Image child", [image("First task image"), image("Second task image"), paragraph("After task images")]),
+      task("Image sibling"),
+    ] };
+    for (let level = 1; level < depth; level += 1) {
+      list = { type: "taskList", content: [task(`Image parent ${level}`, [list]), task(`Parent sibling ${level}`)] };
+    }
+    window.nestedTaskFixture.editor.commands.setContent({
+      type: "doc", content: [paragraph("Before task images"), list, paragraph("After image tasks")],
+    });
+  }, depth);
+  const images = page.locator(".edgeever-image-node img");
+  await expect(images).toHaveCount(2);
+  await expect.poll(() => images.evaluateAll(elements => elements.every(element =>
+    element instanceof HTMLImageElement && element.complete && element.naturalWidth > 0))).toBe(true);
+  await setCaret(page, "Before task images");
+  await twoAnimationFrames(page);
+  return page.evaluate(() => window.nestedTaskFixture.editor.getJSON());
+};
+
+test("nested task images can be selected individually with a trusted click", async ({ page }) => {
+  const before = await seedTaskImages(page);
+  for (const alt of ["First task image", "Second task image"]) {
+    await page.getByAltText(alt, { exact: true }).click();
+    await expect.poll(() => page.evaluate(() => {
+      const selection = window.nestedTaskFixture.editor.state.selection;
+      return { type: selection.toJSON().type, alt: window.nestedTaskFixture.editor.state.doc.nodeAt(selection.from)?.attrs.alt };
+    })).toEqual({ type: "node", alt });
+    await expect(page.locator(".edgeever-image-node.is-selected")).toHaveCount(1);
+    await expect(page.locator(".edgeever-image-node.is-selected .edgeever-image-controls")).toBeVisible();
+  }
+  expect(await page.evaluate(() => window.nestedTaskFixture.editor.getJSON())).toEqual(before);
+});
+
+test("nested task image block actions target only the hovered image", async ({ page }, info) => {
+  const before = await seedTaskImages(page);
+  const image = page.getByAltText("Second task image", { exact: true });
+  const rect = await image.boundingBox();
+  expect(rect).toBeTruthy();
+  await page.mouse.move(rect!.x + rect!.width / 2, rect!.y + rect!.height / 2);
+  await twoAnimationFrames(page);
+  const handle = page.locator(".edgeever-block-drag-handle");
+  await expect(handle).toBeVisible();
+  const box = await handle.boundingBox();
+  const nodeView = await image.locator("xpath=../..").boundingBox();
+  expect(nodeView).toBeTruthy();
+  await info.attach("nested-image-target", { contentType: "application/json", body: JSON.stringify(await page.evaluate(({ x, y }) => {
+    const editor = window.nestedTaskFixture.editor;
+    const pos = editor.view.posAtCoords({ left: x, top: y });
+    const resolved = pos ? editor.state.doc.resolve(pos.pos) : null;
+    return { pos, before: resolved?.nodeBefore?.type.name ?? null, after: resolved?.nodeAfter?.type.name ?? null,
+      hit: document.elementFromPoint(x, y)?.outerHTML.slice(0, 500) };
+  }, { x: rect!.x + rect!.width / 2, y: rect!.y + rect!.height / 2 })) });
+  expect(Math.abs(box!.y - nodeView!.y), "image actions align with the image's outer node view, not its bitmap margin").toBeLessThanOrEqual(2);
+  expect(box!.x).toBeLessThan(rect!.x + rect!.width / 2);
+  expect(box!.x).toBeGreaterThan(rect!.x - 100);
+  const button = await handleButton(page).boundingBox();
+  expect(button).toBeTruthy();
+  const point = { x: button!.x + button!.width / 2, y: button!.y + button!.height / 2 };
+  await page.mouse.move(point.x, point.y, { steps: 20 });
+  await twoAnimationFrames(page);
+  expect(await page.evaluate(({ x, y }) => Boolean(document.elementFromPoint(x, y)?.closest(".edgeever-block-menu-trigger")), point)).toBe(true);
+  await page.mouse.click(point.x, point.y);
+  await expect(page.getByRole("menuitem", { name: "Turn into", exact: true })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+  const expected = structuredClone(before);
+  const removeSecondImage = (node: JSONContent) => {
+    node.content = node.content?.filter(child => child.type !== "image" || child.attrs?.alt !== "Second task image");
+    node.content?.forEach(removeSecondImage);
+  };
+  removeSecondImage(expected);
+  expect(await page.evaluate(() => window.nestedTaskFixture.editor.getJSON())).toEqual(expected);
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.nestedTaskFixture.editor.getJSON())).toEqual(before);
+});
+
+test("the nested task image grip starts a drag for that image, not its task item", async ({ page }, info) => {
+  const before = await seedTaskImages(page);
+  const image = page.getByAltText("Second task image", { exact: true });
+  const imageBox = await image.boundingBox();
+  expect(imageBox).toBeTruthy();
+  const start = { x: imageBox!.x + imageBox!.width / 2, y: imageBox!.y + imageBox!.height / 2 };
+  await page.mouse.move(start.x, start.y);
+  await twoAnimationFrames(page);
+  const grip = page.locator(".edgeever-block-drag-handle > svg");
+  await expect(grip).toBeVisible();
+  const gripBox = await grip.boundingBox();
+  expect(gripBox).toBeTruthy();
+  const destination = { x: gripBox!.x + gripBox!.width / 2, y: gripBox!.y + gripBox!.height / 2 };
+  for (let step = 1; step <= 18; step += 1) {
+    await page.mouse.move(start.x + (destination.x - start.x) * step / 18,
+      start.y + (destination.y - start.y) * step / 18);
+    await twoAnimationFrames(page);
+  }
+  await expect(grip).toBeVisible();
+  await page.evaluate(() => {
+    window.nestedCodeDragEvents = [];
+    document.addEventListener("dragstart", event => {
+      const target = event.target instanceof Element ? event.target : null;
+      window.nestedCodeDragEvents.push({
+        type: "dragstart", trusted: event.isTrusted,
+        target: target?.className?.toString() ?? target?.tagName ?? "",
+      });
+    }, true);
+  });
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("Input.setInterceptDrags", { enabled: true });
+    await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: destination.x, y: destination.y, button: "left", buttons: 1, clickCount: 1 });
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: destination.x + 10, y: destination.y + 10, button: "left", buttons: 1 });
+    await expect.poll(() => page.evaluate(() => window.nestedCodeDragEvents.some(event => event.type === "dragstart")), { timeout: 5000 }).toBe(true);
+    expect(await page.evaluate(() => window.nestedCodeDragEvents[0])).toMatchObject({
+      type: "dragstart", trusted: true, target: "edgeever-block-drag-handle",
+    });
+    await expect.poll(() => page.evaluate(() => window.nestedTaskFixture.editor.view.dragging?.slice.content.firstChild?.type.name ?? null), { timeout: 5000 })
+      .toBe("image");
+    expect(await page.evaluate(() => window.nestedTaskFixture.editor.getJSON())).toEqual(before);
+  } finally {
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: destination.x + 10, y: destination.y + 10, button: "left", buttons: 0, clickCount: 1 });
+    await cdp.send("Input.setInterceptDrags", { enabled: false });
+    await cdp.detach();
+  }
+  await info.attach("nested-task-image-drag-start", { contentType: "application/json", body: JSON.stringify(await page.evaluate(() => window.nestedCodeDragEvents)) });
 });

@@ -1752,7 +1752,7 @@ textarea {
   transform: rotate(90deg);
 }
 
-.ProseMirror ul[data-type="taskList"] li[data-collapsed="true"] > .edgeever-task-toggle svg {
+.ProseMirror .edgeever-task-toggle[aria-expanded="false"] svg {
   transform: rotate(0deg);
 }
 
@@ -1762,6 +1762,31 @@ textarea {
   pointer-events: none;
 }
 
+.ProseMirror[contenteditable="false"] li[data-mobile-task-collapsed] > .edgeever-task-toggle {
+  visibility: visible;
+  pointer-events: auto;
+  touch-action: manipulation;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin: 0 0 0 -0.6rem;
+}
+
+/* The phone reader's left margin cannot fit both a list marker and a toggle. */
+.edgeever-editor[data-publish-surface="phone"] .ProseMirror[contenteditable="false"] p.edgeever-list-item-title {
+  min-height: 1.75rem;
+  padding-right: 2rem;
+}
+
+.edgeever-editor[data-publish-surface="phone"] .ProseMirror[contenteditable="false"] .edgeever-list-collapse-toggle {
+  top: 0;
+  left: auto;
+  right: 0;
+  width: 1.75rem;
+  height: 1.75rem;
+  touch-action: manipulation;
+}
+
+.ProseMirror[contenteditable="false"] li[data-mobile-task-collapsed="true"] > div > :not(:first-child),
 .ProseMirror[contenteditable="true"] ul[data-type="taskList"] li[data-collapsed="true"] > div > :not(:first-child) {
   display: none;
 }

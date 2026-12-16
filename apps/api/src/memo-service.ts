@@ -11,8 +11,8 @@ import {
   isSuspiciousMemoOverwrite,
   isMemoEditBindingValid,
   normalizeTags,
+  type MemoCreateInput,
   type MemoDetail,
-  type MemoStatus,
   type MemoEditSession,
   type MemoSummary,
   type MemoUpdateInput,
@@ -970,42 +970,123 @@ const getCreatedMemo = async (db: DatabaseAdapter, workspaceId: string, creation
   return memo;
 };
 
-export const createMemoRecord = async (
+type MemoReuploadMetadata = { isPinned?: boolean; isArchived?: boolean; theme?: string | null };
+
+export const createMemoRecord = (
   db: DatabaseAdapter,
   workspaceId: string,
-  input: { creationId?: string; notebookId: string; title?: string; status?: MemoStatus | null; contentJson?: unknown; contentMarkdown?: string; tags?: string[]; createdAt?: string; updatedAt?: string },
-  actor: { actorType: "user" | "agent"; actorId: string | null },
-  actorLabel: string
+  input: MemoCreateInput,
+  actor: AuditActor,
+  actorLabel: string,
+) => insertMemoRecord(db, workspaceId, input, actor, actorLabel);
+
+export const reuploadMemoRecord = async (
+  db: DatabaseAdapter,
+  workspaceId: string,
+  id: string,
+  input: Omit<MemoCreateInput, "creationId"> & MemoReuploadMetadata,
+  actor: AuditActor,
+  actorLabel: string,
+) => {
+  if (!/^memo_[0-9a-f]{32}$/.test(id)) {
+    throw new AppError("invalid_memo_id", "A server-issued memo ID is required.", 400);
+  }
+  return insertMemoRecord(db, workspaceId, input, actor, actorLabel, {
+    id, isPinned: input.isPinned, isArchived: input.isArchived, theme: input.theme,
+  });
+};
+
+// Check inside the same batch as the INSERT, after any concurrent writer.
+// Missing history is normal after rollback. Reject conflicting ownership and
+// dangling rows that would attach themselves to the newly inserted memo.
+// Only rejection attempts an insert, aborting the batch via memo_write_current.
+const assertMemoReuploadAllowed = (
+  db: DatabaseAdapter, workspaceId: string, notebookId: string, id: string,
+) => db.prepare(
+  `INSERT INTO memo_write_checks (id, valid)
+   SELECT ?, 0 FROM (SELECT ? AS workspace_id, ? AS notebook_id, ? AS memo_id) AS target
+   WHERE NOT EXISTS (
+        SELECT 1 FROM notebooks WHERE id = target.notebook_id AND workspace_id = target.workspace_id AND is_deleted = 0
+      )
+      OR EXISTS (SELECT 1 FROM memos WHERE id = target.memo_id)
+      OR EXISTS (
+        SELECT 1 FROM group_shares WHERE target_type = 'memo' AND target_id = target.memo_id
+          AND source_workspace_id <> target.workspace_id
+      )
+      OR EXISTS (SELECT 1 FROM memo_shares WHERE memo_id = target.memo_id)
+      OR EXISTS (SELECT 1 FROM memos WHERE merged_into_memo_id = target.memo_id)
+      OR EXISTS (SELECT 1 FROM resources WHERE memo_id = target.memo_id OR original_memo_id = target.memo_id)
+      OR EXISTS (SELECT 1 FROM resource_uploads WHERE memo_id = target.memo_id)
+      OR EXISTS (SELECT 1 FROM memo_revisions WHERE memo_id = target.memo_id)
+      OR EXISTS (SELECT 1 FROM memo_contents WHERE memo_id = target.memo_id)
+      OR EXISTS (SELECT 1 FROM memo_search_documents WHERE memo_id = target.memo_id)
+      OR EXISTS (SELECT 1 FROM memo_tags WHERE memo_id = target.memo_id)
+      OR EXISTS (SELECT 1 FROM memo_import_sources WHERE memo_id = target.memo_id)
+      OR EXISTS (SELECT 1 FROM memo_edit_sessions WHERE memo_id = target.memo_id)
+      OR EXISTS (SELECT 1 FROM memo_collab_documents WHERE memo_id = target.memo_id)
+      OR EXISTS (SELECT 1 FROM memo_collab_presence WHERE memo_id = target.memo_id)
+      OR EXISTS (
+        SELECT 1 FROM audit_events a
+        WHERE a.entity_type = 'memo' AND a.entity_id = target.memo_id
+          AND (json_extract(a.metadata_json, '$.learning.workspaceId') <> target.workspace_id
+            OR EXISTS (
+              SELECT 1 FROM notebooks n WHERE n.workspace_id <> target.workspace_id
+                AND n.id IN (json_extract(a.metadata_json, '$.notebookId'),
+                             json_extract(a.metadata_json, '$.fromNotebookId'),
+                             json_extract(a.metadata_json, '$.toNotebookId'))
+            ))
+      )
+      OR EXISTS (SELECT 1 FROM companion_actions WHERE result_memo_id = target.memo_id AND workspace_id <> target.workspace_id)
+      OR EXISTS (SELECT 1 FROM companion_memory_evidence WHERE memo_id = target.memo_id AND workspace_id <> target.workspace_id)
+      OR EXISTS (SELECT 1 FROM memo_create_requests WHERE memo_id = target.memo_id AND workspace_id <> target.workspace_id)
+      OR EXISTS (
+        SELECT 1 FROM mobile_sync_changes WHERE entity_type = 'memo' AND entity_id = target.memo_id
+          AND workspace_id <> target.workspace_id
+      )`,
+).bind(createId("memo_write"), workspaceId, notebookId, id);
+
+const insertMemoRecord = async (
+  db: DatabaseAdapter,
+  workspaceId: string,
+  input: MemoCreateInput,
+  actor: AuditActor,
+  actorLabel: string,
+  reupload?: { id: string } & MemoReuploadMetadata,
 ): Promise<MemoDetail> => {
-  if (input.creationId) {
-    const existing = await getCreatedMemo(db, workspaceId, input.creationId);
+  const creationId = reupload ? undefined : input.creationId;
+  if (creationId) {
+    const existing = await getCreatedMemo(db, workspaceId, creationId);
     if (existing) return existing;
   }
   const tags = normalizeTags(input.tags);
-  const contentMarkdown = input.contentMarkdown ?? "";
   const contentJson = input.contentJson && typeof input.contentJson === "object"
     ? input.contentJson as TiptapDoc
-    : markdownToDoc(contentMarkdown);
+    : markdownToDoc(input.contentMarkdown ?? "");
+  const contentMarkdown = input.contentMarkdown ?? (reupload ? docToMarkdown(contentJson) : "");
   const contentText = docToText(contentJson);
   const title = normalizeMemoTitle(input.title);
   const excerpt = createExcerpt(contentText);
   const contentHash = await sha256(contentMarkdown + JSON.stringify(contentJson));
-  const id = createId("memo");
+  const id = reupload?.id ?? createId("memo");
   const now = isoNow();
   const createdAt = input.createdAt ?? now;
   const updatedAt = input.updatedAt ?? now;
 
   const statements = [
-    ...(input.creationId ? [db.prepare(
+    ...(reupload ? [assertMemoReuploadAllowed(db, workspaceId, input.notebookId, id)] : []),
+    ...(creationId ? [db.prepare(
       "INSERT INTO memo_create_requests (workspace_id, creation_id, memo_id, created_at) VALUES (?, ?, ?, ?)",
-    ).bind(workspaceId, input.creationId, id, now)] : []),
+    ).bind(workspaceId, creationId, id, now)] : []),
     db
       .prepare(
         `INSERT INTO memos (
-          id, workspace_id, notebook_id, title, excerpt, tags_json, status, created_by, updated_by, created_at, updated_at
-        ) SELECT ?, ?, id, ?, ?, ?, ?, ?, ?, ?, ? FROM notebooks WHERE id = ? AND workspace_id = ? AND is_deleted = 0`
+          id, workspace_id, notebook_id, title, excerpt, tags_json, status, is_pinned, is_archived, theme,
+          created_by, updated_by, created_at, updated_at
+        ) SELECT ?, ?, id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM notebooks WHERE id = ? AND workspace_id = ? AND is_deleted = 0`
       )
-      .bind(id, workspaceId, title, excerpt, JSON.stringify(tags), input.status ?? null, actorLabel, actorLabel, createdAt, updatedAt, input.notebookId, workspaceId),
+      .bind(id, workspaceId, title, excerpt, JSON.stringify(tags), input.status ?? null,
+        reupload?.isPinned ? 1 : 0, reupload?.isArchived ? 1 : 0, normalizeMemoTheme(reupload?.theme),
+        actorLabel, actorLabel, createdAt, updatedAt, input.notebookId, workspaceId),
     db
       .prepare(
         `INSERT INTO memo_contents (
@@ -1021,9 +1102,15 @@ export const createMemoRecord = async (
   try {
     await db.batch(statements);
   } catch (error) {
+    if (reupload && String(error).includes("memo_write_current")) {
+      if (!(await getNotebook(db, workspaceId, input.notebookId))) {
+        throw new AppError("not_found", "Destination notebook not found.", 404);
+      }
+      throw new AppError("memo_reupload_conflict", "This memo ID is unavailable for reupload.", 409);
+    }
     // A competing retry may have committed the same request while this batch was waiting.
-    if (input.creationId) {
-      const existing = await getCreatedMemo(db, workspaceId, input.creationId);
+    if (creationId) {
+      const existing = await getCreatedMemo(db, workspaceId, creationId);
       if (existing) return existing;
     }
     throw error;

@@ -62,8 +62,9 @@ const buildFixture = async () => {
     } };
     function Workspace() {
       const [active, setActive] = useState(true);
+      const [editorReady, setEditorReady] = useState(h.alreadyReady !== false);
       const editorRef = useRef(null);
-      const editor = useMobileRichEditor({ active, alreadyReady: h.alreadyReady !== false,
+      const editor = useMobileRichEditor({ active, alreadyReady: editorReady,
         baseUrl: "https://fixture.invalid", editorRef, handleHardwareBack: false,
         imageCompressionEnabled: true, initialDraft: h.initialDraft ?? null, initialFocus: "title",
         memo: h.memo, notebooks: [{ id: "nb-fixture", name: "Notebook" }],
@@ -73,7 +74,7 @@ const buildFixture = async () => {
       // current DOM content at flush time, not the last React dirty state.
       editorRef.current = {
         flush() { h.bridgeFlushes++; if (!h.suppressAck) void editor.persistDraft(h.content); },
-        setContent() {},
+        setContent(serialized) { h.setContentCalls++; h.setContentDoc = JSON.parse(serialized); },
       };
       useMobileClientUpdateGuard({
         hasActiveEditor: () => active || safety.hasActiveEditor(),
@@ -85,6 +86,7 @@ const buildFixture = async () => {
       });
       h.active = active; h.dirty = editor.dirty; h.error = editor.error;
       h.close = () => editor.requestClose();
+      h.markEditorReady = () => setEditorReady(true);
       h.changeTitle = value => { editor.setTitle(value); editor.markDirty(); };
       h.changeTags = value => { editor.setTagsText(value); editor.markDirty(); };
       h.changeNotebook = value => { editor.setNotebookId(value); editor.markDirty(); };
@@ -129,7 +131,10 @@ beforeAll(async () => {
 });
 afterAll(async () => { await browser?.close(); });
 
-const withEditor = async (run: (page: Page) => Promise<void>, options: { alreadyReady?: boolean } = {}) => {
+const withEditor = async (run: (page: Page) => Promise<void>, options: {
+  alreadyReady?: boolean;
+  initialDraft?: { memoId: string; expectedRevision: number; title: string; contentMarkdown: string; notebookId: string; tagsText: string; updatedAt: string };
+} = {}) => {
   const page = await browser.newPage();
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -140,7 +145,7 @@ const withEditor = async (run: (page: Page) => Promise<void>, options: { already
       (globalThis as any).__editorUpdate = {
         ...options,
         storage: new Map(), storageWrites: 0, storageRemoves: 0, bridgeFlushes: 0,
-        serverWrites: 0, closed: 0, onlineCalls: 0, syncCalls: 0,
+        serverWrites: 0, closed: 0, onlineCalls: 0, syncCalls: 0, setContentCalls: 0,
         summary: { total: 0, pending: 0, syncing: 0, error: 0, conflict: 0 },
       };
     }, options);
@@ -274,6 +279,49 @@ test("missing DOM acknowledgement does not authorize an update or hide later DOM
     expect(await page.evaluate(() => (globalThis as any).__editorUpdate.prepare())).toBe("pending");
     expect((await snapshot(page)).draft).toMatchObject({ contentMarkdown: "Unacknowledged keystroke" });
   }, { alreadyReady: false });
+}, 30000);
+
+test("a restored memo draft is applied when the detail editor becomes ready after edit opens", async () => {
+  const recovery = { memoId: "memo-fixture", expectedRevision: 7, title: "Recovered title",
+    contentMarkdown: "RECOVERED_LONG_NOTE_SENTINEL", notebookId: "nb-fixture", tagsText: "recovered",
+    updatedAt: "2026-12-16T00:00:00.000Z" };
+  await withEditor(async page => {
+    expect(await page.evaluate(() => (globalThis as any).__editorUpdate.setContentCalls)).toBe(0);
+    await page.evaluate(() => (globalThis as any).__editorUpdate.markEditorReady());
+    await page.waitForFunction(() => (globalThis as any).__editorUpdate.setContentCalls === 1);
+    const applied = await page.evaluate(() => (globalThis as any).__editorUpdate.setContentDoc);
+    expect(applied.content[0].content[0].text).toBe("RECOVERED_LONG_NOTE_SENTINEL");
+    expect(await page.evaluate(() => (globalThis as any).__editorUpdate.dirty)).toBe(true);
+  }, { alreadyReady: false, initialDraft: recovery });
+}, 30000);
+
+test("auto-save keeps the confirmed draft and does not submit after a large DOM flush times out", async () => {
+  const confirmedBody = `confirmed:${"a".repeat(20_000)}`;
+  const unacknowledgedBody = `newest:${"b".repeat(20_000)}`;
+  const recovery = { memoId: "memo-fixture", expectedRevision: 7, title: "Saved title",
+    contentMarkdown: confirmedBody, notebookId: "nb-fixture", tagsText: "", updatedAt: "2026-12-16T00:00:00.000Z" };
+  await withEditor(async page => {
+    await page.waitForFunction(async () =>
+      (await (globalThis as any).__editorUpdate.readDraft())?.contentMarkdown === `confirmed:${"a".repeat(20_000)}`);
+    await page.evaluate(body => {
+      const h = (globalThis as any).__editorUpdate;
+      h.suppressAck = true;
+      h.typeInDom(body);
+    }, unacknowledgedBody);
+    await page.waitForFunction(() => {
+      const h = (globalThis as any).__editorUpdate;
+      return h.serverWrites > 0 || h.error === "编辑器内容确认超时";
+    }, { timeout: 5000 });
+
+    const result = await page.evaluate(async () => {
+      const h = (globalThis as any).__editorUpdate;
+      return { active: h.active, serverWrites: h.serverWrites, savedBody: h.memo.contentMarkdown, draft: await h.readDraft() };
+    });
+    expect(result).toMatchObject({ active: true, serverWrites: 0, savedBody: "Saved body",
+      draft: { memoId: recovery.memoId, expectedRevision: recovery.expectedRevision, title: recovery.title,
+        contentMarkdown: recovery.contentMarkdown, notebookId: recovery.notebookId, tagsText: recovery.tagsText } });
+    expect((await page.evaluate(() => (globalThis as any).__editorUpdate.error))).toBe("编辑器内容确认超时");
+  }, { initialDraft: recovery });
 }, 30000);
 
 test("clean close does not bypass an unrelated sync conflict", async () => {

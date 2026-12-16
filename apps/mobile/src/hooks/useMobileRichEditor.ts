@@ -121,6 +121,7 @@ export const useMobileRichEditor = ({
   );
   const initialFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionKeyRef = useRef<string | null>(null);
+  const draftContentAppliedSessionRef = useRef<string | null>(null);
   const contentJsonRef = useRef<TiptapDoc>(initialContentJson);
   const contentMarkdownRef = useRef(restoredDraft?.contentMarkdown ?? memo?.contentMarkdown ?? "");
   const contentSnapshotRef = useRef(JSON.stringify(contentJsonRef.current));
@@ -182,16 +183,22 @@ export const useMobileRichEditor = ({
   useEffect(() => {
     if (!active || !memo) {
       sessionKeyRef.current = null;
+      draftContentAppliedSessionRef.current = null;
       return;
     }
     const sessionKey = `${memo.id}:${initialFocus}`;
     if (sessionKeyRef.current === sessionKey) {
       if (alreadyReady) {
         setReady(true);
+        if (restoreDraft(memo, initialDraft) && draftContentAppliedSessionRef.current !== sessionKey) {
+          safeDomCall(() => editorRef.current?.setContent(JSON.stringify(contentJsonRef.current)));
+          draftContentAppliedSessionRef.current = sessionKey;
+        }
       }
       return;
     }
     sessionKeyRef.current = sessionKey;
+    draftContentAppliedSessionRef.current = null;
     memoBaseRef.current = memo;
     const nextDraft = restoreDraft(memo, initialDraft);
     const nextContentJson = nextDraft
@@ -222,6 +229,7 @@ export const useMobileRichEditor = ({
       recordEditorStartup(0);
       if (nextDraft) {
         safeDomCall(() => editorRef.current?.setContent(JSON.stringify(nextContentJson)));
+        draftContentAppliedSessionRef.current = sessionKey;
       }
       if (Platform.OS === "android" && initialFocus === "body") {
         if (initialFocusTimerRef.current !== null) {
@@ -519,7 +527,13 @@ export const useMobileRichEditor = ({
       return;
     }
     const timeout = setTimeout(() => {
-      void flushEditor().then(save);
+      void flushEditor().then((confirmed) => {
+        if (!confirmed) {
+          setError("编辑器内容确认超时");
+          return;
+        }
+        void save();
+      });
     }, 1200);
     return () => clearTimeout(timeout);
   }, [active, dirty, memo, notebookId, ready, tagsText, title]);

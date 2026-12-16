@@ -11,26 +11,10 @@ import { nextMemoTaskMark } from "@/lib/memo-tasks";
 import { setMemoTaskMark } from "@/lib/memo-task-editor";
 import { hasTaskItemSubContent, isTaskItemCollapsed } from "./task-item-collapse";
 import { createTaskItemCompositionPlugin } from "./task-item-composition";
+import { mobileListPreviewKey } from "./mobile-list-preview";
+import { createToggleIcon } from "./list-collapse-toggle";
 
 const visuallyHiddenStyle = "position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0";
-
-const createToggleIcon = () => {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-  svg.setAttribute("width", "14");
-  svg.setAttribute("height", "14");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "2.2");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  path.setAttribute("d", "m9 18 6-6-6-6");
-  svg.appendChild(path);
-  return svg;
-};
 
 export const CollapsibleTaskItem = EdgeEverTaskItem.extend({
   addAttributes() {
@@ -76,7 +60,7 @@ export const CollapsibleTaskItem = EdgeEverTaskItem.extend({
     ];
   },
   addNodeView() {
-    return ({ node, HTMLAttributes, getPos, editor }) => {
+    return ({ node, HTMLAttributes, getPos, editor, decorations }) => {
       const listItem = document.createElement("li");
       const toggle = document.createElement("button");
       const checkboxWrapper = document.createElement("label");
@@ -106,13 +90,14 @@ export const CollapsibleTaskItem = EdgeEverTaskItem.extend({
       };
 
       let renderedCollapseState = "";
-      const syncCollapseState = (currentNode: typeof node) => {
+      const syncCollapseState = (currentNode: typeof node, currentDecorations: typeof decorations) => {
         const collapsible = hasTaskItemSubContent(currentNode.childCount);
-        const collapsed = isTaskItemCollapsed(currentNode.attrs.collapsed);
+        const preview = currentDecorations.find(d => d.spec.mobileTaskCollapsed !== undefined);
+        const collapsed = preview?.spec.mobileTaskCollapsed ?? isTaskItemCollapsed(currentNode.attrs.collapsed);
         const collapseState = `${collapsible}:${collapsed}`;
         if (collapseState === renderedCollapseState) return;
         renderedCollapseState = collapseState;
-        listItem.dataset.collapsed = collapsed ? "true" : "false";
+        listItem.dataset.collapsed = String(isTaskItemCollapsed(currentNode.attrs.collapsed));
         toggle.classList.toggle("is-placeholder", !collapsible);
         toggle.tabIndex = collapsible ? 0 : -1;
         if (collapsible) {
@@ -148,6 +133,12 @@ export const CollapsibleTaskItem = EdgeEverTaskItem.extend({
         if (typeof getPos !== "function") return;
         const position = getPos();
         if (typeof position !== "number") return;
+        if (!editor.isEditable) {
+          if (mobileListPreviewKey.getState(editor.state)) {
+            editor.view.dispatch(editor.state.tr.setMeta(mobileListPreviewKey, [position]));
+          }
+          return;
+        }
         toggleTaskItemCollapseAtSelection(editor.state, editor.view.dispatch, position);
       });
 
@@ -159,7 +150,7 @@ export const CollapsibleTaskItem = EdgeEverTaskItem.extend({
       listItem.dataset.collapsed = String(isTaskItemCollapsed(node.attrs.collapsed));
       checkbox.checked = node.attrs.checked === true;
       syncCheckboxA11y(node);
-      syncCollapseState(node);
+      syncCollapseState(node, decorations);
 
       checkboxWrapper.appendChild(checkbox);
       checkboxWrapper.appendChild(checkboxStyler);
@@ -193,7 +184,7 @@ export const CollapsibleTaskItem = EdgeEverTaskItem.extend({
         },
         stopEvent: (event) => event.target instanceof Node
           && (toggle.contains(event.target) || checkboxWrapper.contains(event.target)),
-        update: (updatedNode) => {
+        update: (updatedNode, updatedDecorations) => {
           if (updatedNode.type !== this.type) return false;
           const newHTMLAttributes = getRenderedAttributes(updatedNode, editor.extensionManager.attributes);
           const newKeys = new Set(Object.keys(newHTMLAttributes));
@@ -219,7 +210,7 @@ export const CollapsibleTaskItem = EdgeEverTaskItem.extend({
           if (checkbox.checked !== checked) checkbox.checked = checked;
           // Updating non-editable label text can disturb the browser's IME selection.
           if (!editor.view.composing) syncCheckboxA11y(updatedNode);
-          syncCollapseState(updatedNode);
+          syncCollapseState(updatedNode, updatedDecorations);
           return true;
         },
         destroy: () => {

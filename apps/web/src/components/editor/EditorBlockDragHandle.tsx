@@ -87,13 +87,13 @@ const nestedItemRowRule: DragHandleRule = {
 };
 
 /**
- * Keep the vendor's "near the left or top edge prefers the outer block"
- * behaviour, but soften it: at the default strength every candidate two levels
- * deep is excluded, and next to a list row that band covers the upper half of
- * the first line, so the handle went missing instead of following the pointer.
+ * Keep top-edge parent targeting, but reserve the left edge for reaching the
+ * floating handle. A depth-scaled left-edge penalty otherwise switches a
+ * nested code block to its enclosing item just before the pointer gets there.
+ * Soften the remaining top-edge penalty so nested list rows stay eligible.
  */
 const NESTED_DRAG_HANDLE_OPTIONS: NestedOptions = {
-  edgeDetection: { strength: 100 },
+  edgeDetection: { edges: ["top"], strength: 100 },
   rules: [nestedItemRowRule],
 };
 

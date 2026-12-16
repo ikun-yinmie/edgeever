@@ -1224,11 +1224,83 @@ fn apply_one_sync_change(
     Ok(())
 }
 
+/// A clean single-note upload has no outbox id to acknowledge, but a content
+/// edit may have arrived while HTTP was in flight. Preserve that entire draft
+/// and advance only its cloud base, inside the same transaction as sync.apply.
+fn rebase_memo_upload_successor(
+    tx: &Transaction<'_>,
+    memo_id: &str,
+    revision: i64,
+    content_hash: &str,
+) -> Result<(), String> {
+    let pending: Vec<(i64, String)> = {
+        let mut statement = tx
+            .prepare("SELECT id, payload_json FROM _edgeever_sidecar_outbox WHERE kind = 'memo.update' AND entity_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = statement
+            .query_map([memo_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+    };
+    if pending.is_empty() {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE memo_contents SET revision = ?1 WHERE memo_id = ?2",
+        rusqlite::params![revision, memo_id],
+    )
+    .map_err(|e| e.to_string())?;
+    for (id, payload_text) in pending {
+        let mut payload: Value = serde_json::from_str(&payload_text).map_err(|e| e.to_string())?;
+        if payload.get("memoId").and_then(Value::as_str) != Some(memo_id) {
+            return Err("Invalid memo upload successor".to_owned());
+        }
+        payload["expectedRevision"] = json!(revision);
+        payload["expectedContentHash"] = json!(content_hash);
+        tx.execute(
+            "UPDATE _edgeever_sidecar_outbox SET payload_json = ?1 WHERE id = ?2",
+            rusqlite::params![payload.to_string(), id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 pub(crate) fn apply_sync_changes(database: &Connection, params: &Value) -> Result<Value, String> {
     let changes = params
         .get("changes")
         .and_then(Value::as_array)
         .ok_or_else(|| "Missing changes array".to_owned())?;
+    let acknowledged_base = if params.get("acknowledgedMemoId").is_some() {
+        let id = string_param(params, "acknowledgedMemoId")?;
+        let change = changes
+            .first()
+            .filter(|change| {
+                changes.len() == 1
+                    && change.get("entityType").and_then(Value::as_str) == Some("memo")
+                    && change.get("operation").and_then(Value::as_str) == Some("upsert")
+                    && change.get("entityId").and_then(Value::as_str) == Some(id.as_str())
+            })
+            .ok_or_else(|| "Memo upload acknowledgement requires one matching upsert".to_owned())?;
+        let memo = &change["memo"];
+        if memo.get("id").and_then(Value::as_str) != Some(id.as_str())
+            || memo.get("isDeleted").and_then(Value::as_bool) != Some(false)
+        {
+            return Err("Invalid memo upload acknowledgement".to_owned());
+        }
+        let revision = memo
+            .get("revision")
+            .and_then(Value::as_i64)
+            .filter(|revision| *revision >= 0)
+            .ok_or_else(|| "Missing acknowledged memo revision".to_owned())?;
+        let hash = string_param(memo, "contentHash")?;
+        if hash.is_empty() {
+            return Err("Missing acknowledged memo content hash".to_owned());
+        }
+        Some((id, revision, hash))
+    } else {
+        None
+    };
     let rebuilding = meta_value(database, SYNC_BOOTSTRAP_RESET_KEY).as_deref() == Some("1");
     let ignore_outbox_id = params.get("ignoreOutboxId").and_then(Value::as_i64);
     let placeholder_entity_id = params.get("placeholderEntityId").and_then(Value::as_str);
@@ -1236,6 +1308,9 @@ pub(crate) fn apply_sync_changes(database: &Connection, params: &Value) -> Resul
     let tx = database
         .unchecked_transaction()
         .map_err(|e| e.to_string())?;
+    if let Some((id, revision, hash)) = acknowledged_base {
+        rebase_memo_upload_successor(&tx, &id, revision, &hash)?;
+    }
     for index in ordered {
         apply_one_sync_change(
             &tx,
@@ -1322,6 +1397,102 @@ mod tests {
             }),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn memo_upload_ack_rebases_new_input_without_applying_its_older_body() {
+        let database = test_database();
+        let id = "memo_upload_ack";
+        let mut old = remote_memo(id, Value::Null, "2026-01-01T00:00:00.000Z");
+        old["revision"] = json!(2);
+        apply_remote(&database, old.clone());
+        set_meta(&database, "sync.cursor", "73").unwrap();
+        set_meta(&database, "sync.identity", "test/memo-upload").unwrap();
+        enqueue_change(&database, "memo.update", "memo_other", &json!({
+            "memoId": "memo_other", "expectedRevision": 8, "expectedContentHash": "other",
+            "contentMarkdown": "unrelated input"
+        })).unwrap();
+        let unrelated = sync_outbox_list(&database, &json!({})).unwrap()["items"][0].clone();
+        let mut newer = update_memo(&database, &json!({
+            "memoId": id, "title": "New title", "tags": ["new"],
+            "expectedRevision": 2, "expectedContentHash": old["contentHash"],
+            "contentMarkdown": "input during HTTP", "contentJson": crate::markdown_doc("input during HTTP")
+        })).unwrap();
+        let queued = sync_outbox_list(&database, &json!({})).unwrap()["items"][1].clone();
+        let mut saved = old.clone();
+        saved["revision"] = json!(0);
+        saved["contentHash"] = json!("recreated-hash");
+        let change = json!({ "entityType": "memo", "operation": "upsert", "entityId": id, "memo": saved });
+
+        // Ordinary remote snapshots must not advance pending content's base.
+        apply_sync_changes(&database, &json!({ "changes": [change.clone()] })).unwrap();
+        assert_eq!(memo_value(&database, id, false).unwrap(), newer);
+        assert_eq!(sync_outbox_list(&database, &json!({})).unwrap()["items"][1], queued);
+
+        apply_sync_changes(&database, &json!({ "changes": [change], "acknowledgedMemoId": id })).unwrap();
+        let items = sync_outbox_list(&database, &json!({})).unwrap()["items"].clone();
+        assert_eq!(items[1]["payload"]["expectedRevision"], 0, "successor must use the recreated server base, not legacy revision 2");
+        assert_eq!(items[1]["payload"]["expectedContentHash"], saved["contentHash"]);
+        let mut expected = queued.clone();
+        expected["payload"]["expectedRevision"] = saved["revision"].clone();
+        expected["payload"]["expectedContentHash"] = saved["contentHash"].clone();
+        assert_eq!(items[1], expected);
+        assert_eq!(items[0], unrelated);
+        newer["revision"] = saved["revision"].clone();
+        assert_eq!(memo_value(&database, id, false).unwrap(), newer);
+        assert_eq!(meta_value(&database, "sync.cursor").as_deref(), Some("73"));
+        assert_eq!(meta_value(&database, "sync.identity").as_deref(), Some("test/memo-upload"));
+    }
+
+    #[test]
+    fn memo_upload_ack_rolls_back_both_base_writes_on_native_failure() {
+        let database = test_database();
+        let id = "memo_upload_rollback";
+        let mut old = remote_memo(id, Value::Null, "2026-01-01T00:00:00.000Z");
+        old["revision"] = json!(2);
+        apply_remote(&database, old.clone());
+        let newer = update_memo(&database, &json!({
+            "memoId": id, "expectedRevision": 2, "expectedContentHash": old["contentHash"],
+            "title": "Newer", "tags": [], "contentMarkdown": "newer"
+        })).unwrap();
+        let queue = sync_outbox_list(&database, &json!({})).unwrap();
+        database.execute_batch("CREATE TRIGGER reject_upload_rebase BEFORE UPDATE OF payload_json ON _edgeever_sidecar_outbox BEGIN SELECT RAISE(ABORT, 'injected rebase failure'); END;").unwrap();
+        old["revision"] = json!(0);
+        let result = apply_sync_changes(&database, &json!({ "acknowledgedMemoId": id, "changes": [{
+            "entityType": "memo", "operation": "upsert", "entityId": id, "memo": old
+        }] }));
+        assert!(result.is_err(), "acknowledgement must reach the transactional successor rebase");
+        assert!(result.unwrap_err().contains("injected rebase failure"));
+        assert_eq!(memo_value(&database, id, false).unwrap(), newer);
+        assert_eq!(sync_outbox_list(&database, &json!({})).unwrap(), queue);
+    }
+
+    #[test]
+    fn memo_upload_ack_rejects_an_unrelated_target_before_applying_anything() {
+        let database = test_database();
+        let id = "memo_upload_wrong_target";
+        let old = remote_memo(id, Value::Null, "2026-01-01T00:00:00.000Z");
+        apply_remote(&database, old.clone());
+        let before = memo_value(&database, id, false).unwrap();
+        let mut saved = old.clone();
+        saved["contentMarkdown"] = json!("must not apply");
+        let change = json!({ "entityType": "memo", "operation": "upsert", "entityId": id, "memo": saved });
+        let mut deletion = change.clone();
+        deletion["operation"] = json!("delete");
+        let mut wrong_memo = change.clone();
+        wrong_memo["memo"]["id"] = json!("memo_other");
+        let mut trashed = change.clone();
+        trashed["memo"]["isDeleted"] = json!(true);
+        for params in [
+            json!({ "acknowledgedMemoId": "memo_other", "changes": [change.clone()] }),
+            json!({ "acknowledgedMemoId": id, "changes": [change.clone(), change.clone()] }),
+            json!({ "acknowledgedMemoId": id, "changes": [deletion] }),
+            json!({ "acknowledgedMemoId": id, "changes": [wrong_memo] }),
+            json!({ "acknowledgedMemoId": id, "changes": [trashed] })
+        ] {
+            assert!(apply_sync_changes(&database, &params).is_err());
+            assert_eq!(memo_value(&database, id, false).unwrap(), before);
+        }
     }
 
     #[test]

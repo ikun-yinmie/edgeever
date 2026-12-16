@@ -8,6 +8,22 @@ const jsonResponse = (body, init = {}) => new Response(JSON.stringify(body), {
 });
 
 describe("EdgeEver client HTTP contract", () => {
+  test("reuploads one missing memo to its original ID without falling back to a new note", async () => {
+    const id = "memo_0123456789abcdef0123456789abcdef";
+    const payload = { notebookId: "inbox", title: "补传", tags: ["tag"], contentJson: { type: "doc", content: [] }, contentMarkdown: "", isPinned: true, isArchived: false, status: null, theme: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z" };
+    const calls = [];
+    const client = createEdgeEverClient({ baseUrl: "https://notes.example/", fetch: async (url, init) => {
+      calls.push([url, init.method, JSON.parse(init.body)]);
+      return calls.length === 1 ? jsonResponse({ memo: { id, ...payload } }, { status: 201 })
+        : jsonResponse({ error: { code: "memo_exists", message: "Already exists" } }, { status: 409 });
+    } });
+    expect(typeof client.reuploadMissingMemo).toBe("function");
+    expect(await client.reuploadMissingMemo(id, payload)).toEqual({ memo: { id, ...payload } });
+    await expect(client.reuploadMissingMemo(id, payload)).rejects.toMatchObject({ status: 409, code: "memo_exists" });
+    const expected = [`https://notes.example/api/v1/memos/${id}/reupload`, "POST", payload];
+    expect(calls).toEqual([expected, expected]);
+  });
+
   test("uses the fixed account-email endpoints, exact bodies and cookie credentials", async () => {
     const calls = [];
     const accountEmail = { email: "Case@Example.COM", emailVerifiedAt: null, canManage: true, emailDeliveryConfigured: true };

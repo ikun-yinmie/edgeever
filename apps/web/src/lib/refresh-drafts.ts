@@ -1,16 +1,13 @@
-import type { DesktopOutboxItem, MemoDetail, MemoSummary } from "@edgeever/shared";
+import type { MemoDetail, MemoSummary } from "@edgeever/shared";
 import { localDb, type LocalDraft } from "./local-db";
 import { createWebRepository } from "./repository";
 import { createDesktopRepository } from "./desktop-repository";
 import { mapTiptapResourceUrls, toApiResourceUrl } from "./desktop-resources";
-import { getActiveSyncScope } from "./sync-preferences";
+import { assertDesktopScope, canonicalJson, readDesktopOutbox } from "./desktop-outbox";
 import { RefreshBlockedError } from "./safe-refresh";
 import { parseTagsText } from "./utils";
 
 const unchanged = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
-const assertDesktopScope = (scope: string, bridge: NonNullable<Window["edgeeverDesktop"]>) => {
-  if (window.edgeeverDesktop !== bridge || !bridge.isAvailable || getActiveSyncScope() !== scope) throw new RefreshBlockedError("pending");
-};
 
 /** Native ownership comes from this account's sidecar, never another web mirror. */
 export const readDesktopRefreshMemoIds = async (scope: string) => {
@@ -32,21 +29,6 @@ export const readDesktopRefreshMemoIds = async (scope: string) => {
   return ids;
 };
 
-const readDesktopOutbox = async (scope: string, bridge: NonNullable<Window["edgeeverDesktop"]>) => {
-  const before = await bridge.sidecarRequest<{ pending: number; syncing: number; error: number; conflict: number }>("sync.status", {});
-  const { items } = await bridge.sidecarRequest<{ items: DesktopOutboxItem[] }>("sync.outbox.list", { limit: 200, includeConflicts: true });
-  const after = await bridge.sidecarRequest<typeof before>("sync.status", {});
-  assertDesktopScope(scope, bridge);
-  // The native list omits syncing rows and caps at 200. Never infer absence
-  // from a truncated list or a status changed across these asynchronous reads.
-  if (!unchanged(before, after) || after.syncing !== 0 || items.length !== after.pending + after.error + after.conflict) throw new RefreshBlockedError("pending");
-  return items;
-};
-
-// serde_json sorts native object keys; insertion order is not a content change.
-const canonicalJson = (value: unknown) => JSON.stringify(value, (_key, entry) =>
-  entry && typeof entry === "object" && !Array.isArray(entry)
-    ? Object.fromEntries(Object.keys(entry).sort().map((key) => [key, entry[key]])) : entry);
 const draftMatches = (draft: LocalDraft, memo: Pick<MemoDetail, "title" | "contentJson" | "tags">) =>
   draft.title.trim() === (memo.title ?? "") && unchanged(parseTagsText(draft.tagsText), memo.tags)
   && canonicalJson(mapTiptapResourceUrls(draft.contentJson, toApiResourceUrl)) === canonicalJson(mapTiptapResourceUrls(memo.contentJson, toApiResourceUrl));

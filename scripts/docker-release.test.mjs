@@ -54,11 +54,13 @@ describe("self-hosted runtime configuration", () => {
 describe("Docker release contract", () => {
   test("runs the production image as a non-root user with one persistent volume", () => {
     const dockerfile = readProjectFile("Dockerfile");
-    const runtimeStage = dockerfile.slice(
-      dockerfile.indexOf("FROM oven/bun:1.3.14-alpine AS runtime"),
-    );
     const packageMetadata = JSON.parse(readProjectFile("package.json"));
-    expect(dockerfile).toContain("FROM oven/bun:1.3.14-alpine AS runtime");
+    const bunVersion = packageMetadata.packageManager.match(/^bun@(.+)$/)?.[1];
+    const bunImage = `FROM oven/bun:${bunVersion}-alpine`;
+    const runtimeStage = dockerfile.slice(dockerfile.indexOf(`${bunImage} AS runtime`));
+    expect(dockerfile).toContain(`${bunImage} AS manifests`);
+    expect(dockerfile).toContain(`${bunImage} AS runtime`);
+    expect(readProjectFile("scripts/publish-tcr-image.sh")).toContain(`oven/bun:${bunVersion}-alpine`);
     expect(dockerfile).toContain("COPY patches patches");
     expect(dockerfile).toContain("COPY docs docs");
     expect(dockerfile).toContain(

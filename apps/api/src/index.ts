@@ -115,6 +115,7 @@ import {
   moveMemosToNotebook,
   restoreMemoRecord,
   restoreMemosRecord,
+  reuploadMemoRecord,
   searchMemoSummaries,
   updateMemoRecord,
 } from "./memo-service";
@@ -364,6 +365,7 @@ registerMemberNotesRoutes(app);
 registerMemoRoutes(app, {
   clampNumber: (...args) => clampNumber(...args),
   createMemo: (...args) => createMemoRecord(...args),
+  reuploadMemo: (...args) => reuploadMemoRecord(...args),
   createMemoEditSession: (...args) => createMemoEditSession(...args),
   deleteMemo: (...args) => deleteMemoRecord(...args),
   deleteMemos: (...args) => deleteMemosRecord(...args),

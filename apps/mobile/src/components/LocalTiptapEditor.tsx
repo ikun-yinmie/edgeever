@@ -7,6 +7,8 @@ import CodeBlock from "@tiptap/extension-code-block";
 import Placeholder from "@tiptap/extension-placeholder";
 import { EditorContent, Extension, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import { EdgeEverLink } from "@edgeever/shared/editor-link";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import * as Clipboard from "expo-clipboard";
 import {
   AI_SELECTED_TEXT_ACTIONS,
@@ -28,6 +30,11 @@ import {
   markdownToDoc,
   MEMO_CONTENT_STYLE,
   createEdgeEverDocumentExtensions,
+  EdgeEverTaskItem,
+  resolveHeadingCollapseLabels,
+  sinkListItemPreservingAttrs,
+  splitTaskItemWithoutInheritedMarks,
+  toggleTaskItemCollapseAtSelection,
   createHandwritingCanvasAttributes,
   HANDWRITING_CANVAS_NODE_TYPE,
   DETAILS_EDITOR_CSS,
@@ -108,6 +115,7 @@ import {
   getMobileNoteSearchMatches,
 } from "../lib/mobile-note-search";
 import { toProtectedResourceLoadPath } from "../lib/mobile-protected-resources";
+import { createNativeTaskItem, NATIVE_LIST_COLLAPSE_CSS } from "../lib/native-list-collapse";
 
 type EditorDoc = TiptapDoc;
 
@@ -775,6 +783,10 @@ function LocalTiptapEditorImpl(props: LocalTiptapEditorProps) {
         mathematics: createEdgeEverMathematics(),
         starterKit: { codeBlock: false, link: false },
         image: protectedImageExtension,
+        taskItem: createNativeTaskItem({
+          EdgeEverTaskItem, resolveHeadingCollapseLabels, toggleTaskItemCollapseAtSelection, splitTaskItemWithoutInheritedMarks,
+          Plugin, PluginKey, Decoration, DecorationSet,
+        }),
         gallery: ImageGallery.extend({
           addNodeView() { return createNativeImageGalleryView(() => props.locale); },
         }),
@@ -1387,6 +1399,13 @@ function LocalTiptapEditorImpl(props: LocalTiptapEditorProps) {
   }, [editor, isViewer]);
 
   useEffect(() => {
+    if (!editor || editor.isDestroyed || document.documentElement.lang === props.locale) return;
+    document.documentElement.lang = props.locale;
+    // Refresh both shared list and native task labels without an editor update.
+    editor.view.updateState(editor.state);
+  }, [editor, props.locale]);
+
+  useEffect(() => {
     if (!editor) {
       return;
     }
@@ -1557,11 +1576,14 @@ function LocalTiptapEditorImpl(props: LocalTiptapEditorProps) {
 
   const toolbarState = useEditorState({
     editor,
-    selector: ({ editor: activeEditor }) =>
-      (activeEditor?.isActive("bold") ? MOBILE_EDITOR_ACTIVE_FLAGS.bold : 0) |
-      (activeEditor?.isActive("bulletList") ? MOBILE_EDITOR_ACTIVE_FLAGS.bulletList : 0) |
-      (activeEditor?.isActive("taskList") ? MOBILE_EDITOR_ACTIVE_FLAGS.taskList : 0) |
-      (activeEditor?.isActive("blockquote") ? MOBILE_EDITOR_ACTIVE_FLAGS.blockquote : 0),
+    selector: ({ editor: activeEditor }) => ({
+      flags: (activeEditor?.isActive("bold") ? MOBILE_EDITOR_ACTIVE_FLAGS.bold : 0) |
+        (activeEditor?.isActive("bulletList") ? MOBILE_EDITOR_ACTIVE_FLAGS.bulletList : 0) |
+        (activeEditor?.isActive("taskList") ? MOBILE_EDITOR_ACTIVE_FLAGS.taskList : 0) |
+        (activeEditor?.isActive("blockquote") ? MOBILE_EDITOR_ACTIVE_FLAGS.blockquote : 0),
+      // Moving between siblings can change indent eligibility without changing list type.
+      canIndent: Boolean(activeEditor && sinkListItemPreservingAttrs(activeEditor.state, undefined)),
+    }),
   });
   const requestOpenAiForSelection = () => {
     if (openAiForSelection()) {
@@ -1620,7 +1642,7 @@ function LocalTiptapEditorImpl(props: LocalTiptapEditorProps) {
     bold: () => editor?.chain().focus().toggleBold().run(),
     bulletList: () => editor?.chain().focus().toggleBulletList().run(),
     taskList: () => editor?.chain().focus().toggleTaskList().run(),
-    increaseListIndent: () => editor?.chain().focus().sinkListItem(activeListItemType).run(),
+    increaseListIndent: () => editor?.chain().focus().command(({ state, dispatch }) => sinkListItemPreservingAttrs(state, dispatch)).run(),
     decreaseListIndent: () => editor?.chain().focus().liftListItem(activeListItemType).run(),
     blockquote: () => editor?.chain().focus().toggleBlockquote().run(),
     horizontalRule: () => editor?.chain().focus().setHorizontalRule().run(),
@@ -1634,9 +1656,8 @@ function LocalTiptapEditorImpl(props: LocalTiptapEditorProps) {
           {MOBILE_EDITOR_TOOLBAR_ACTIONS.map((action) => (
               <ToolbarButton
                 key={action.id}
-                active={action.activeFlag > 0 && Boolean(toolbarState & action.activeFlag)}
-                disabled={(action.id === "increaseListIndent"
-                    && !Boolean(editor?.can().chain().focus().sinkListItem(activeListItemType).run()))
+                active={action.activeFlag > 0 && Boolean(toolbarState.flags & action.activeFlag)}
+                disabled={(action.id === "increaseListIndent" && !toolbarState.canIndent)
                   || (action.id === "decreaseListIndent"
                     && !Boolean(editor?.can().chain().focus().liftListItem(activeListItemType).run()))}
                 icon={toolbarIcons[action.id]}
@@ -3157,6 +3178,7 @@ const getEditorStyles = (theme: "light" | "dark", options?: { viewer?: boolean }
   .edgeever-editor-content h4 { margin: 0.7em 0 0.28em; font-size: 1.05rem; font-weight: 700; }
   .edgeever-editor-content h5 { margin: 0.65em 0 0.25em; font-size: 1rem; font-weight: 700; }
   .edgeever-editor-content h6 { margin: 0.6em 0 0.22em; font-size: 0.95rem; font-weight: 700; }
+  ${NATIVE_LIST_COLLAPSE_CSS}
   .edgeever-editor-content ul[data-type="taskList"] { margin: 0 0 var(--editor-paragraph-spacing); padding-left: 0; list-style: none; }
   .edgeever-editor-content ul[data-type="taskList"] li[data-checked] { display: flex; align-items: flex-start; gap: 9px; margin: 4px 0; }
   .edgeever-editor-content ul[data-type="taskList"] li[data-checked] > label { display: inline-flex; flex: 0 0 auto; align-items: center; margin-top: 3px; user-select: none; }

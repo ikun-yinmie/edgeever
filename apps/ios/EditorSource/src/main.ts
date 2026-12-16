@@ -6,12 +6,19 @@ import Image from "@tiptap/extension-image";
 import Placeholder from "@tiptap/extension-placeholder";
 import CodeBlock from "@tiptap/extension-code-block";
 import { EdgeEverLink } from "@edgeever/shared/editor-link";
+import { NodeSelection, Plugin, PluginKey } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { NodeSelection } from "@tiptap/pm/state";
+import { createNativeTaskItem, NATIVE_LIST_COLLAPSE_CSS } from "../../../mobile/src/lib/native-list-collapse";
 import mermaid from "mermaid";
 import { toCanvas } from "html-to-image";
 import {
   createEdgeEverDocumentExtensions,
+  EdgeEverTaskItem,
+  resolveHeadingCollapseLabels,
+  sinkListItemPreservingAttrs,
+  splitTaskItemWithoutInheritedMarks,
+  toggleTaskItemCollapseAtSelection,
   createNativeUnsupportedContentExtensions,
   createHandwritingCanvasAttributes,
   HANDWRITING_CANVAS_NODE_TYPE,
@@ -54,7 +61,7 @@ galleryStyle.textContent = NATIVE_IMAGE_GALLERY_CSS;
 document.head.append(galleryStyle);
 
 const detailsStyle = document.createElement("style");
-detailsStyle.textContent = DETAILS_EDITOR_CSS;
+detailsStyle.textContent = DETAILS_EDITOR_CSS + NATIVE_LIST_COLLAPSE_CSS;
 document.head.append(detailsStyle);
 
 Graph.registerConnector(MIND_MAP_CONNECTOR_NAME, mindMapConnector, true);
@@ -754,6 +761,10 @@ function buildExtensions(placeholder: string) {
       mathematics: createEdgeEverMathematics(),
       starterKit: { codeBlock: false, link: false },
       image: createEdgeEverImageExtension(),
+      taskItem: createNativeTaskItem({
+        EdgeEverTaskItem, resolveHeadingCollapseLabels, toggleTaskItemCollapseAtSelection, splitTaskItemWithoutInheritedMarks,
+        Plugin, PluginKey, Decoration, DecorationSet,
+      }),
       gallery: createIosImageGallery(() => locale),
       pdf: false,
       file: false,
@@ -1145,7 +1156,7 @@ function setToolbarVisible(visible: boolean) {
     {
       id: "indent",
       label: "⇥",
-      run: () => editor.chain().focus().sinkListItem(activeListItemType()).run(),
+      run: () => editor.chain().focus().command(({ state, dispatch }) => sinkListItemPreservingAttrs(state, dispatch)).run(),
     },
     {
       id: "outdent",
@@ -1353,6 +1364,7 @@ const api: EdgeEverEditorAPI = {
     const modeChanged = nextMode !== mode;
     mode = nextMode;
     locale = opts.locale === "en-US" ? "en-US" : "zh-CN";
+    document.documentElement.lang = locale;
     editor.setEditable(mode === "editor");
     setToolbarVisible(mode === "editor");
     document.documentElement.dataset.theme = opts.theme || "light";

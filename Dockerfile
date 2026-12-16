@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM oven/bun:1.3.14-alpine AS manifests
+FROM oven/bun:1.4.2-alpine AS manifests
 WORKDIR /app
 
 COPY package.json bun.lock bunfig.toml ./
@@ -33,7 +33,7 @@ COPY scripts/self-hosted-config.mjs scripts/self-hosted-secrets.mjs scripts/self
 COPY tsconfig.json tailwind.config.ts ./
 RUN bun run build:web && bun run build:self-hosted
 
-FROM oven/bun:1.3.14-alpine AS runtime
+FROM oven/bun:1.4.2-alpine AS runtime
 WORKDIR /app
 ARG EDGE_EVER_BUILD_ID=unknown
 ENV NODE_ENV=production \

@@ -9,7 +9,7 @@ const bunVersion = packageJson.packageManager?.match(/^bun@(.+)$/)?.[1];
 
 describe("Bun toolchain version", () => {
   test("pins one repository-wide Bun version", () => {
-    expect(bunVersion).toBe("1.3.14");
+    expect(bunVersion).toBe("1.4.2");
   });
 
   test("all GitHub Actions inherit the repository version", () => {

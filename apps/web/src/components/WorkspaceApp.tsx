@@ -4017,6 +4017,21 @@ const WorkspaceAppForUser = ({
                   imageCompressionEnabled={imageCompressionEnabled}
                   onImageCompressionChange={setImageCompressionEnabled}
                   syncSummary={syncSummary}
+                  currentMemo={
+                    shouldRenderRightPane && rightView === "editor" && memoView === "notebook" && !isTrashRoute
+                    && !memberNotesActive && !memoSelectionModeActive && !memoAccess?.shared
+                    && user?.accountType !== "group" && selectedMemo && selectedMemo.id === selectedMemoId
+                    && !selectedMemo.isDeleted && !selectedMemo.snapshot && /^memo_[0-9a-f]{32}$/.test(selectedMemo.id)
+                      ? { id: selectedMemo.id, title: selectedMemo.title }
+                      : null
+                  }
+                  onMemoUploaded={async (memo) => {
+                    const { getDesktopSyncSummary } = await import("@/lib/desktop-sync");
+                    await Promise.all([
+                      getDesktopSyncSummary().then(setSyncSummary),
+                      queryClient.invalidateQueries({ queryKey: ["memo", memo.id] }),
+                    ]);
+                  }}
                   syncPaused={syncPaused}
                   syncScope={localDataScope}
                   isOnline={isOnline}

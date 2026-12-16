@@ -1197,7 +1197,13 @@ export const RichEditorModal = ({
       return;
     }
     const timeout = setTimeout(() => {
-      void flushEditor().then(save);
+      void flushEditor().then((confirmed) => {
+        if (!confirmed) {
+          setError("编辑器内容确认超时");
+          return;
+        }
+        void save();
+      });
     }, 1200);
     return () => clearTimeout(timeout);
   }, [dirty, memo, notebookId, ready, tagsText, title]);
