@@ -84,6 +84,7 @@ import type { SharedPaneTarget } from "@/lib/shared-with-me";
 import { statusSettleMotion } from "@/lib/motion";
 import { DesktopUpdateNotice } from "./DesktopUpdateNotice";
 import { PluginToolbarMenu } from "./plugins/PluginToolbarMenu";
+import { useDesktopSyncPresentation } from "@/hooks/useDesktopSyncPresentation";
 
 const DesktopSyncIssuesDialog = lazy(() => import("./DesktopSyncIssuesDialog").then((module) => ({ default: module.DesktopSyncIssuesDialog })));
 
@@ -354,6 +355,7 @@ const getSyncStatusLabel = (
   isSyncing: boolean,
   t: ReturnType<typeof useTranslation>["t"],
   paused?: { pull: boolean; push: boolean },
+  unqueuedDrafts = 0,
 ) => {
   if (paused?.pull && paused?.push) return t("syncControl.statusAll");
   if (paused?.pull) return t("syncControl.statusPull");
@@ -373,6 +375,10 @@ const getSyncStatusLabel = (
 
   if (summary.error > 0) {
     return t("notebookPane.sync.retry", { count: summary.error });
+  }
+
+  if (unqueuedDrafts > 0) {
+    return t("notebookPane.sync.localWork", { count: summary.total });
   }
 
   if (summary.pending > 0) {
@@ -414,18 +420,27 @@ const SyncStatusBar = ({
   demoMode: boolean;
 }) => {
   const { t } = useTranslation();
+  const nativeSummary = summary;
+  const { summary: displaySummary, webState } = useDesktopSyncPresentation(nativeSummary, syncScope);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [uploadConfirmOpen, setUploadConfirmOpen] = useState(false);
-  const hasQueuedWork = summary.total > 0;
+  const webStateReady = webState.status === "ready";
+  const hasWebConflict = webStateReady && webState.summary.conflict > 0;
+  const canUseNativeConflictActions = webStateReady && nativeSummary.conflict > 0 && !hasWebConflict;
+  const hasQueuedWork = displaySummary.total > 0;
   const isPaused = Boolean(syncPaused?.pull || syncPaused?.push);
   const pushPaused = Boolean(syncPaused?.push);
   const pullPaused = Boolean(syncPaused?.pull);
-  const label = getSyncStatusLabel(summary, isOnline, isSyncing, t, syncPaused);
+  const label = webStateReady
+    ? getSyncStatusLabel(displaySummary, isOnline, isSyncing, t, syncPaused, webState.unqueuedDrafts)
+    : t(webState.status === "error"
+      ? "notebookPane.syncDetails.localStateUnavailable"
+      : "notebookPane.syncDetails.localStateChecking");
   const statusClassName = isPaused
     ? "bg-amber-50 text-amber-800"
     : !isOnline
     ? "bg-slate-100 text-slate-600"
-    : summary.conflict > 0
+    : displaySummary.conflict > 0
       ? "bg-amber-50 text-amber-800"
       : hasQueuedWork
         ? "bg-slate-100 text-slate-700"
@@ -447,7 +462,7 @@ const SyncStatusBar = ({
           <CloudOff className="h-4 w-4" />
         ) : isPaused ? (
           <PauseCircle className="h-4 w-4" />
-        ) : summary.conflict > 0 ? (
+        ) : displaySummary.conflict > 0 ? (
           <AlertTriangle className="h-4 w-4" />
         ) : hasQueuedWork || isSyncing ? (
           <RefreshCw className={cn("h-4 w-4", isSyncing && "animate-spin")} />
@@ -462,7 +477,7 @@ const SyncStatusBar = ({
       >
         {label}
       </button>
-      {summary.conflict > 0 && (
+      {canUseNativeConflictActions && (
         <div className="flex shrink-0 items-center gap-1">
           <TooltipProvider delayDuration={0}>
             <Tooltip>
@@ -515,7 +530,7 @@ const SyncStatusBar = ({
             currentMemo={currentMemo}
             onMemoUploaded={onMemoUploaded}
             isOnline={isOnline}
-            isSyncing={isSyncing || summary.syncing > 0}
+            isSyncing={isSyncing || nativeSummary.syncing > 0}
             pushPaused={pushPaused}
             onOpenChange={setDetailsOpen}
             notebooks={notebooks}
@@ -525,6 +540,7 @@ const SyncStatusBar = ({
             accountType={accountType}
             authRequired={authRequired}
             demoMode={demoMode}
+            webRefreshState={webState}
           />
         </Suspense>
       )}

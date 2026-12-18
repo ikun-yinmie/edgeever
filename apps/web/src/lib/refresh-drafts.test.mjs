@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 globalThis.indexedDB = indexedDB; globalThis.IDBKeyRange = IDBKeyRange;
 const { localDb } = await import("./local-db.ts");
+const { api } = await import("./api.ts");
 const { promoteRefreshDrafts } = await import("./refresh-drafts.ts");
 const { setActiveSyncScope } = await import("./sync-preferences.ts");
 const previousWindow = globalThis.window;
@@ -95,6 +96,91 @@ test("desktop preserves missing and stale bases", async () => {
   }
 });
 
+test("desktop checks an identical same-revision draft without creating an edit or trusting a local projection", async () => {
+  const h = desktopFixture();
+  const copy = { ...draft, title: memo.title, tagsText: "", contentJson: memo.contentJson };
+  await localDb.drafts.put(copy);
+  const getMemo = api.getMemo;
+  try {
+    let reads = 0;
+    api.getMemo = async () => { reads++; return { memo: { ...memo, contentJson: doc("different on server") } }; };
+    const acknowledge = await promoteRefreshDrafts("one");
+    expect(h.outbox).toEqual([]);
+    await acknowledge();
+    expect(reads).toBe(1);
+    expect(await localDb.drafts.get(memo.id)).toEqual(copy);
+    api.getMemo = async () => ({ memo });
+    await (await promoteRefreshDrafts("one"))();
+    expect(await localDb.drafts.get(memo.id)).toBeUndefined();
+    expect(h.requests.some(x => x.method === "memo.update")).toBe(false);
+  } finally { api.getMemo = getMemo; }
+});
+
+test("an untitled editor snapshot matches the server default title but not a rename", async () => {
+  const h = desktopFixture();
+  const { DEFAULT_MEMO_TITLE } = await import("@edgeever/shared");
+  h.memo.title = DEFAULT_MEMO_TITLE;
+  const copy = { memoId: memo.id, title: "", tagsText: "", contentJson: memo.contentJson, updatedAt: draft.updatedAt };
+  await localDb.drafts.put(copy);
+  const getMemo = api.getMemo;
+  try {
+    api.getMemo = async () => ({ memo: { ...h.memo, title: "renamed" } });
+    await (await promoteRefreshDrafts("one"))();
+    expect(await localDb.drafts.get(memo.id)).toEqual(copy);
+    api.getMemo = async () => ({ memo: h.memo });
+    await (await promoteRefreshDrafts("one"))();
+    expect(await localDb.drafts.get(memo.id)).toBeUndefined();
+    expect(h.outbox).toEqual([]);
+  } finally { api.getMemo = getMemo; }
+});
+
+test("legacy hibernation snapshots allow only default editor attributes, preserving formatting and unknown fields", async () => {
+  const h = desktopFixture();
+  const { getSchema } = await import("@tiptap/core");
+  const { createEdgeEverDocumentExtensions } = await import("@edgeever/shared");
+  const schema = getSchema(createEdgeEverDocumentExtensions({ mathematics: [] }));
+  const normalized = schema.nodeFromJSON(memo.contentJson).toJSON();
+  expect(normalized.content[0].attrs).toMatchObject({ textAlign: null, indentLeft: 0 });
+  const copy = { memoId: memo.id, title: memo.title, tagsText: "", contentJson: normalized, updatedAt: draft.updatedAt };
+  const getMemo = api.getMemo;
+  try {
+    api.getMemo = async () => ({ memo });
+    for (const diff of [{ textAlign: "center" }, { indentLeft: 1 }, { customFormatting: false }]) {
+      const changed = structuredClone(copy);
+      Object.assign(changed.contentJson.content[0].attrs, diff);
+      await localDb.drafts.put(changed);
+      await (await promoteRefreshDrafts("one"))();
+      expect(await localDb.drafts.get(memo.id)).toEqual(changed);
+    }
+    await localDb.drafts.put(copy);
+    await (await promoteRefreshDrafts("one"))();
+    expect(await localDb.drafts.get(memo.id)).toBeUndefined();
+    expect(h.outbox).toEqual([]);
+  } finally { api.getMemo = getMemo; }
+});
+
+test("a server read cannot clear a recovery copy across an account switch or new queued work", async () => {
+  const h = desktopFixture();
+  const copy = { memoId: memo.id, title: memo.title, tagsText: "", contentJson: memo.contentJson, updatedAt: draft.updatedAt };
+  await localDb.drafts.put(copy);
+  const getMemo = api.getMemo;
+  try {
+    api.getMemo = async () => { setActiveSyncScope("two"); return { memo }; };
+    const acknowledge = await promoteRefreshDrafts("one");
+    await expect(acknowledge()).rejects.toMatchObject({ reason: "pending" });
+    expect(await localDb.drafts.get(memo.id)).toEqual(copy);
+    setActiveSyncScope("one");
+    api.getMemo = async () => {
+      await localDb.syncQueue.put({ id: "legacy", memoId: memo.id, scope: "one", kind: "memo.update", status: "conflict" });
+      return { memo };
+    };
+    await (await promoteRefreshDrafts("one"))();
+    expect(await localDb.drafts.get(memo.id)).toEqual(copy);
+    expect(await localDb.syncQueue.count()).toBe(1);
+    expect(h.outbox).toEqual([]);
+  } finally { api.getMemo = getMemo; }
+});
+
 test("desktop stops if the account changes during native base discovery", async () => {
   const h = desktopFixture();
   await localDb.drafts.put(draft);
@@ -114,6 +200,26 @@ test("desktop acknowledges an already covered pending draft without requeueing i
   h.outbox = []; h.memo = { ...h.memo, revision: 4, contentHash: "ack-hash" };
   await acknowledge();
   expect(await localDb.drafts.get(memo.id)).toBeUndefined();
+});
+
+test("a no-op upload without a revision bump requires matching server readback", async () => {
+  const h = desktopFixture();
+  h.memo = { ...memo, title: draft.title, contentJson: draft.contentJson, tags: ["important"] };
+  h.outbox = [{ id: 1, entityId: memo.id, kind: "memo.update", status: "pending", version: 7,
+    payload: { ...h.memo, expectedRevision: memo.revision, expectedContentHash: memo.contentHash } }];
+  await localDb.drafts.put(draft);
+  const getMemo = api.getMemo;
+  try {
+    const acknowledge = await promoteRefreshDrafts("one");
+    h.outbox = [];
+    api.getMemo = async () => ({ memo });
+    await acknowledge();
+    expect(await localDb.drafts.get(memo.id)).toEqual(draft);
+    api.getMemo = async () => ({ memo: h.memo });
+    await acknowledge();
+    expect(await localDb.drafts.get(memo.id)).toBeUndefined();
+    expect(h.requests.some(x => x.method === "memo.update")).toBe(false);
+  } finally { api.getMemo = getMemo; }
 });
 
 const webPreservationCases = "web keeps conflicted, error, syncing and newer pending operations intact";

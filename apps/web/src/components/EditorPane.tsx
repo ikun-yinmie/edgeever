@@ -3468,7 +3468,7 @@ const RichEditorPane = ({
   useEffect(() => {
     const persistBeforeSuspend = () => {
       persistEditorScrollRef.current();
-      if (hasUnsavedChangesRef.current) {
+      if (canSaveCopy && hasUnsavedChangesRef.current) {
         void persistCurrentDraft(title, tagsText, getMobilePlainTextValue());
       }
     };
@@ -3482,7 +3482,11 @@ const RichEditorPane = ({
     document.addEventListener("visibilitychange", persistWhenHidden);
     const stopHibernatePrepare = window.edgeeverDesktop?.onHibernatePrepare?.(async () => {
       persistEditorScrollRef.current();
-      await persistCurrentDraft(title, tagsText, getMobilePlainTextValue());
+      // Realtime body edits bypass the normal dirty flag and still need a snapshot,
+      // but shared-note recovery copies must honor the sharer's copy policy.
+      if (canSaveCopy && (hasUnsavedChangesRef.current || collabRealtimeBoundRef.current)) {
+        await persistCurrentDraft(title, tagsText, getMobilePlainTextValue());
+      }
     });
 
     return () => {
@@ -3490,7 +3494,7 @@ const RichEditorPane = ({
       document.removeEventListener("visibilitychange", persistWhenHidden);
       stopHibernatePrepare?.();
     };
-  }, [getMobilePlainTextValue, persistCurrentDraft, tagsText, title]);
+  }, [canSaveCopy, getMobilePlainTextValue, persistCurrentDraft, tagsText, title]);
 
   const saveMutation = useMutation({
     mutationFn: async () => {

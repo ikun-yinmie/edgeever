@@ -18,6 +18,14 @@ test("refresh summary includes all scoped operations, legacy notes and unqueued 
   expect(await localDb.drafts.get("draft")).toBeDefined();
 });
 
+test("desktop status combines native, web and unqueued recovery work", async () => {
+  const { mergeDesktopSyncSummary } = await import("./refresh-state.ts");
+  expect(mergeDesktopSyncSummary(
+    { total: 2, pending: 1, syncing: 0, conflict: 1, error: 0 },
+    { summary: { total: 2, pending: 1, syncing: 0, conflict: 0, error: 1 }, unqueuedDrafts: 5 },
+  )).toEqual({ total: 9, pending: 7, syncing: 0, conflict: 1, error: 1 });
+});
+
 test("desktop refresh counts sidecar-owned drafts without requiring a web memo mirror", async () => {
   const { readWebRefreshState } = await import("./refresh-state.ts");
   setActiveSyncScope("one");

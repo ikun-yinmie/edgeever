@@ -613,6 +613,7 @@ export const enUS = {
     syncNow: "Sync now",
     sync: {
       offlineWithPending: "Offline, {{count}} pending",
+      localWork: "{{count}} local sync items",
       offline: "Offline",
       syncing: "Syncing",
       conflicts: "{{count}} sync conflicts",
@@ -626,6 +627,10 @@ export const enUS = {
     syncDetails: {
       title: "Sync details",
       description: "Failed items remain safely stored on this device and no longer prevent changes from other devices from reaching the desktop app.",
+      localWork: "{{count}} local sync items remain; they will be checked again before an update.",
+      recoveryDrafts: "{{count}} local recovery drafts have not yet been confirmed on the server.",
+      localStateChecking: "Checking local sync status…",
+      localStateUnavailable: "Local sync status could not be verified; synced status is withheld until it can be checked.",
       empty: "There are no sync items that need attention.",
       globalFailure: "Desktop sync process failed",
       affectedMemos: "Affected notes",

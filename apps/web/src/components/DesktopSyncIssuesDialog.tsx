@@ -29,6 +29,7 @@ import {
   type DesktopUploadAllResult,
 } from "@/lib/desktop-sync";
 import { getClientRuntimeDiagnostics } from "@/lib/system-diagnostics";
+import type { DesktopWebRefreshState } from "@/hooks/useDesktopSyncPresentation";
 
 const isRecoverableMissingMemo = (item: DesktopOutboxItem) => item.kind === "memo.update"
   && item.status === "error"
@@ -56,6 +57,7 @@ export const DesktopSyncIssuesDialog = ({
   accountType,
   authRequired,
   demoMode,
+  webRefreshState,
 }: DesktopMemoUploadProps & {
   isOnline: boolean;
   isSyncing: boolean;
@@ -69,6 +71,7 @@ export const DesktopSyncIssuesDialog = ({
   accountType?: "user" | "group";
   authRequired: boolean;
   demoMode: boolean;
+  webRefreshState: DesktopWebRefreshState;
 }) => {
   const { i18n, t } = useTranslation();
   const [items, setItems] = useState<DesktopOutboxItem[]>([]);
@@ -95,6 +98,9 @@ export const DesktopSyncIssuesDialog = ({
   const memoUploadInFlight = useRef(false);
   const memoUploadRow = useRef<HTMLDivElement>(null);
   const busy = workingId !== null || workingGlobal || maintenanceBusy !== null || memoBusy !== null;
+  const hasWebWork = webRefreshState.status === "ready"
+    && (webRefreshState.summary.total > 0 || webRefreshState.unqueuedDrafts > 0);
+  const webWorkCount = webRefreshState.summary.total + webRefreshState.unqueuedDrafts;
   const uploadBlocked = !currentMemo ? t("notebookPane.syncDetails.openPersonalMemo")
     : !isOnline ? t("notebookPane.sync.offline")
     : pushPaused ? t("syncControl.statusPush")
@@ -312,7 +318,15 @@ export const DesktopSyncIssuesDialog = ({
 
           {error ? <p className="rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-700" role="alert">{error}</p> : null}
           {loading ? <LoadingIndicator label={t("common.loading")} centered className="py-8" /> : null}
-          {!loading && items.length === 0 && !globalIssue ? <p className="py-8 text-center text-sm text-slate-500">{t("notebookPane.syncDetails.empty")}</p> : null}
+          {!loading && webRefreshState.status === "loading" ? <p className="rounded-md bg-slate-50 px-3 py-2 text-sm text-slate-600">{t("notebookPane.syncDetails.localStateChecking")}</p> : null}
+          {!loading && webRefreshState.status === "error" ? <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900" role="alert">{t("notebookPane.syncDetails.localStateUnavailable")}</p> : null}
+          {!loading && hasWebWork ? (
+            <section className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
+              <p className="text-sm font-semibold text-slate-900">{t("notebookPane.syncDetails.localWork", { count: webWorkCount })}</p>
+              {webRefreshState.unqueuedDrafts > 0 ? <p className="mt-1 text-sm leading-5 text-slate-600">{t("notebookPane.syncDetails.recoveryDrafts", { count: webRefreshState.unqueuedDrafts })}</p> : null}
+            </section>
+          ) : null}
+          {!loading && items.length === 0 && !globalIssue && webRefreshState.status === "ready" && !hasWebWork ? <p className="py-8 text-center text-sm text-slate-500">{t("notebookPane.syncDetails.empty")}</p> : null}
 
           <div className="space-y-3">
             {globalIssue ? (

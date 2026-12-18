@@ -1,9 +1,14 @@
-import type { MemoDetail, MemoSummary } from "@edgeever/shared";
+import { getSchema } from "@tiptap/core";
+import { createEdgeEverDocumentExtensions, type MemoDetail, type MemoSummary, type TiptapDoc, type TiptapNode } from "@edgeever/shared";
+import { api } from "@/lib/api";
+import { getMemoTitle } from "./app-helpers";
 import { localDb, type LocalDraft } from "./local-db";
 import { createWebRepository } from "./repository";
 import { createDesktopRepository } from "./desktop-repository";
 import { mapTiptapResourceUrls, toApiResourceUrl } from "./desktop-resources";
 import { assertDesktopScope, canonicalJson, readDesktopOutbox } from "./desktop-outbox";
+import { canPullFromServer } from "./sync-preferences";
+import { contentReferencesStagedResourceUrl } from "./staged-resource-repair";
 import { RefreshBlockedError } from "./safe-refresh";
 import { parseTagsText } from "./utils";
 
@@ -29,15 +34,38 @@ export const readDesktopRefreshMemoIds = async (scope: string) => {
   return ids;
 };
 
+let documentSchema: ReturnType<typeof getSchema> | undefined;
+
+// TipTap fills in omitted defaults when it loads a note. Work on the portable
+// copy, preserving marks and unknown attributes that a schema round trip loses.
+const comparableDocument = (doc: TiptapDoc) => {
+  const portable = mapTiptapResourceUrls(doc, toApiResourceUrl);
+  const schema = documentSchema ??= getSchema(createEdgeEverDocumentExtensions({ mathematics: [] }));
+  const stripDefaults = (node: TiptapNode) => {
+    const specs = schema.nodes[node.type]?.spec?.attrs;
+    if (specs && node.attrs) {
+      for (const [key, value] of Object.entries(node.attrs)) {
+        if (Object.hasOwn(specs, key) && specs[key].default === value) delete node.attrs[key];
+      }
+      if (!Object.keys(node.attrs).length) delete node.attrs;
+    }
+    node.content?.forEach(stripDefaults);
+  };
+  portable.content.forEach(stripDefaults);
+  return canonicalJson(portable);
+};
+
 const draftMatches = (draft: LocalDraft, memo: Pick<MemoDetail, "title" | "contentJson" | "tags">) =>
-  draft.title.trim() === (memo.title ?? "") && unchanged(parseTagsText(draft.tagsText), memo.tags)
-  && canonicalJson(mapTiptapResourceUrls(draft.contentJson, toApiResourceUrl)) === canonicalJson(mapTiptapResourceUrls(memo.contentJson, toApiResourceUrl));
+  getMemoTitle(draft.title) === getMemoTitle(memo.title) && unchanged(parseTagsText(draft.tagsText), memo.tags)
+  && comparableDocument(draft.contentJson) === comparableDocument(memo.contentJson);
 
 const promoteDesktopDrafts = async (scope: string) => {
   const bridge = window.edgeeverDesktop!;
   const ids = await readDesktopRefreshMemoIds(scope);
   const snapshots = (await localDb.drafts.toArray()).filter((draft) => ids.has(draft.memoId));
-  const promoted: Array<{ draft: LocalDraft; revision: number }> = [];
+  // A recovery copy may outlive an earlier save, or have no base revision at
+  // all. Only a fresh server read can confirm it without issuing another edit.
+  const candidates: Array<{ draft: LocalDraft; uploadedFrom?: number }> = [];
   const repository = createDesktopRepository();
   for (const draft of snapshots) {
     const outbox = await readDesktopOutbox(scope, bridge);
@@ -48,13 +76,18 @@ const promoteDesktopDrafts = async (scope: string) => {
       if (item?.kind === "memo.update" && item.status === "pending" && Number.isInteger(payload?.expectedRevision)
         && typeof payload?.expectedContentHash === "string" && typeof payload.title === "string" && Array.isArray(payload.tags)
         && draftMatches(draft, payload as Pick<MemoDetail, "title" | "contentJson" | "tags">)) {
-        promoted.push({ draft, revision: payload.expectedRevision as number });
+        candidates.push({ draft, uploadedFrom: payload.expectedRevision as number });
       }
       continue;
     }
-    const { memo } = await repository.getMemo(draft.memoId);
+    const { memo, access } = await repository.getMemo(draft.memoId, true);
     assertDesktopScope(scope, bridge);
-    if (memo.isDeleted || !Number.isInteger(draft.expectedRevision) || draft.expectedRevision !== memo.revision || !memo.contentHash) continue;
+    if (memo.id !== draft.memoId || memo.isDeleted || memo.snapshot || access?.shared || !memo.contentHash) continue;
+    if (draftMatches(draft, memo)) {
+      if (!contentReferencesStagedResourceUrl(draft.contentJson)) candidates.push({ draft });
+      continue;
+    }
+    if (!Number.isInteger(draft.expectedRevision) || draft.expectedRevision !== memo.revision) continue;
     if (!unchanged(await localDb.drafts.get(draft.memoId), draft)) throw new RefreshBlockedError("pending");
     if (!unchanged(outbox, await readDesktopOutbox(scope, bridge))) throw new RefreshBlockedError("pending");
     const { memo: latest } = await repository.getMemo(draft.memoId);
@@ -70,17 +103,37 @@ const promoteDesktopDrafts = async (scope: string) => {
     });
     assertDesktopScope(scope, bridge);
     if (!unchanged(await localDb.drafts.get(draft.memoId), draft)) throw new RefreshBlockedError("pending");
-    promoted.push({ draft, revision: memo.revision });
+    candidates.push({ draft, uploadedFrom: memo.revision });
   }
+  const readSettledMemo = async (draft: LocalDraft) => {
+    const outbox = await readDesktopOutbox(scope, bridge);
+    if (outbox.some((item) => item.entityId === draft.memoId)) return null;
+    const { memo } = await bridge.sidecarRequest<{ memo: MemoDetail }>("memo.get", { memoId: draft.memoId, includeDeleted: true });
+    assertDesktopScope(scope, bridge);
+    if (memo.id !== draft.memoId || memo.isDeleted || memo.snapshot || !memo.contentHash
+      || !Number.isInteger(memo.revision) || !draftMatches(draft, memo)) return null;
+    return memo;
+  };
   return async () => {
-    for (const { draft, revision } of promoted) {
-      const outbox = await readDesktopOutbox(scope, bridge);
-      if (outbox.some((item) => item.entityId === draft.memoId)) continue;
-      const { memo } = await repository.getMemo(draft.memoId);
-      assertDesktopScope(scope, bridge);
-      if (memo.revision <= revision || !draftMatches(draft, memo)) continue;
-      await localDb.transaction("rw", localDb.drafts, async () => {
-        if (unchanged(await localDb.drafts.get(draft.memoId), draft)) await localDb.drafts.delete(draft.memoId);
+    for (const { draft, uploadedFrom } of candidates) {
+      const local = await readSettledMemo(draft);
+      if (!local || (uploadedFrom !== undefined && local.revision < uploadedFrom)) continue;
+      // An unchanged update can succeed without advancing the server revision.
+      // For that case and old recovery copies, require an independent readback.
+      if (uploadedFrom === undefined || local.revision === uploadedFrom) {
+        if (!canPullFromServer(scope) || contentReferencesStagedResourceUrl(draft.contentJson)) continue;
+        const { memo: remote, access } = await api.getMemo(draft.memoId);
+        assertDesktopScope(scope, bridge);
+        if (!canPullFromServer(scope) || access?.shared || remote.id !== draft.memoId || remote.isDeleted || remote.snapshot
+          || remote.revision !== local.revision || remote.contentHash !== local.contentHash || !draftMatches(draft, remote)) continue;
+        const latest = await readSettledMemo(draft);
+        if (!latest || latest.revision !== remote.revision || latest.contentHash !== remote.contentHash) continue;
+      }
+      await localDb.transaction("rw", [localDb.drafts, localDb.syncQueue], async () => {
+        if (await localDb.syncQueue.where("memoId").equals(draft.memoId).count()) return;
+        const current = await localDb.drafts.get(draft.memoId);
+        assertDesktopScope(scope, bridge);
+        if (unchanged(current, draft)) await localDb.drafts.delete(draft.memoId);
       });
     }
   };

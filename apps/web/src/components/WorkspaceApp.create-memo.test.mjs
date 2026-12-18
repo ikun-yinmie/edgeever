@@ -55,6 +55,59 @@ describe("desktop create-note wiring", () => {
     expect(editorSource).toContain("onHibernatePrepare");
   });
 
+  test("hibernation saves scroll without creating a clean recovery draft and awaits unsaved input", async () => {
+    const start = editorSource.indexOf("const persistBeforeSuspend =");
+    const end = editorSource.indexOf("return () => {", start);
+    const block = new Bun.Transpiler({ loader: "tsx" }).transformSync(editorSource.slice(start, end));
+    const dirty = { current: false };
+    const realtime = { current: false };
+    const events = [];
+    let prepare, pagehide, finishWrite;
+    const register = (canSaveCopy) => {
+      const deps = {
+        window: {
+          addEventListener: (name, handler) => { if (name === "pagehide") pagehide = handler; },
+          edgeeverDesktop: { onHibernatePrepare: fn => { prepare = fn; } },
+        },
+        document: { addEventListener() {} },
+        persistEditorScrollRef: { current: () => events.push("scroll") },
+        hasUnsavedChangesRef: dirty, collabRealtimeBoundRef: realtime,
+        canSaveCopy,
+        title: "Title", tagsText: "tag", getMobilePlainTextValue: () => "input",
+        persistCurrentDraft: async (...args) => {
+          events.push(args);
+          if (dirty.current) await new Promise(resolve => { finishWrite = resolve; });
+        },
+      };
+      new Function(...Object.keys(deps), block)(...Object.values(deps));
+    };
+    register(true);
+    await prepare();
+    expect(events).toEqual(["scroll"]);
+    dirty.current = true;
+    const saving = prepare().then(() => events.push("ready"));
+    await Promise.resolve();
+    expect(events).toEqual(["scroll", "scroll", ["Title", "tag", "input"]]);
+    finishWrite();
+    await saving;
+    expect(events.at(-1)).toBe("ready");
+    dirty.current = false;
+    realtime.current = true;
+    await prepare();
+    expect(events.slice(-2)).toEqual(["scroll", ["Title", "tag", "input"]]);
+
+    // Shared notes that forbid copies must not write full-document recovery
+    // drafts during hibernation or pagehide, even if a realtime edit is active.
+    register(false);
+    dirty.current = true;
+    const beforeHibernate = events.length;
+    await prepare();
+    expect(events.slice(beforeHibernate)).toEqual(["scroll"]);
+    const beforePagehide = events.length;
+    pagehide();
+    expect(events.slice(beforePagehide)).toEqual(["scroll"]);
+  });
+
   test("keeps retrying create-note autofocus until the editor is editable and focused", () => {
     expect(editorSource).toContain("shouldRetryCreatedMemoFocus");
     expect(editorSource).toContain("isCreatedMemoEditorFocused");

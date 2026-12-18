@@ -2,6 +2,19 @@ import { summarizeSyncQueue } from "@edgeever/shared";
 import { localDb } from "./local-db";
 import { readDesktopRefreshMemoIds } from "./refresh-drafts";
 
+type RefreshSummary = { total: number; pending: number; syncing: number; conflict: number; error: number };
+
+export const mergeDesktopSyncSummary = (
+  native: RefreshSummary,
+  web: { summary: RefreshSummary; unqueuedDrafts: number },
+): RefreshSummary => ({
+  total: native.total + web.summary.total + web.unqueuedDrafts,
+  pending: native.pending + web.summary.pending + web.unqueuedDrafts,
+  syncing: native.syncing + web.summary.syncing,
+  conflict: native.conflict + web.summary.conflict,
+  error: native.error + web.summary.error,
+});
+
 /** Read durable state directly; React's badge may lag an in-flight sync. */
 export const readWebRefreshState = async (scope: string) => {
   const desktopMemoIds = typeof window !== "undefined" && window.edgeeverDesktop?.isAvailable
@@ -13,7 +26,7 @@ export const readWebRefreshState = async (scope: string) => {
     // A draft is not an acknowledgement. Do not silently discard one merely
     // because an older queue row for the same memo has already been uploaded.
     const drafts = (await localDb.drafts.toArray()).filter((draft) => memoIds.has(draft.memoId));
-    return { summary: summarizeSyncQueue(queue), unqueuedDrafts: drafts.length };
+    return { summary: summarizeSyncQueue(queue), unqueuedDrafts: drafts.length, memoIds };
   },
   );
 };

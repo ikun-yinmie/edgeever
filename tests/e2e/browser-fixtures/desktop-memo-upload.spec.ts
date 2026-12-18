@@ -33,6 +33,9 @@ test.beforeAll(async () => {
         import { TooltipProvider } from '@/components/ui/tooltip';
         import { useSyncPreferences } from '@/hooks/useSyncPreferences';
         import { setActiveSyncScope } from '@/lib/sync-preferences';
+        import { localDb } from '@/lib/local-db';
+        import { readWebRefreshState } from '@/lib/refresh-state';
+
         import './apps/web/src/styles/globals.css';
         const locale = i18next.createInstance();
         await locale.init({ lng: 'zh-CN', resources: {
@@ -40,14 +43,36 @@ test.beforeAll(async () => {
         }, interpolation: { escapeValue: false } });
         const localDataScope = 'desktop.test/user';
         setActiveSyncScope(localDataScope);
+        await localDb.syncQueue.clear();
+        await localDb.drafts.clear();
+        await localDb.memos.clear();
         const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-        const fixture = window.fixture = { rpc: [], queued: 0, items: [], locale: lang => locale.changeLanguage(lang) };
+        const fixture = window.fixture = { rpc: [], queued: 0, items: [], nativeMemos: [], locale: lang => locale.changeLanguage(lang) };
+        fixture.readWebState = () => readWebRefreshState(localDataScope);
+
         window.addEventListener('edgeever:sync-queue-changed', () => fixture.queued++);
         const memo = fixture.memo = {
           id: '${memoId}', title: '本地周报', notebookId: 'nb_${'c'.repeat(32)}', isDeleted: false, isArchived: false, isPinned: false,
           contentMarkdown: 'local body', contentText: 'local body', revision: 3, contentHash: 'a'.repeat(64),
           contentJson: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'local body' }] }] },
           tags: [], createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-11-30T00:00:00.000Z', deletedAt: null,
+        };
+        fixture.nativeMemos = [memo];
+        fixture.seedWebState = async ({ queueStatus = 'pending', queueCount = 1, draftCount = 1 } = {}) => {
+          await localDb.syncQueue.clear();
+          await localDb.drafts.clear();
+          await localDb.memos.clear();
+          const now = new Date().toISOString();
+          await localDb.memos.bulkPut(Array.from({ length: Math.max(queueCount, draftCount) }, (_, index) => ({
+            id: 'web_' + index, scope: localDataScope,
+          })));
+          await localDb.syncQueue.bulkPut(Array.from({ length: queueCount }, (_, index) => ({
+            id: 'web_queue_' + index, memoId: 'web_' + index, scope: localDataScope, kind: 'memo.update', status: queueStatus,
+            payload: {}, attemptCount: 0, lastError: null, nextAttemptAt: null, claimId: null, createdAt: now, updatedAt: now,
+          })));
+          await localDb.drafts.bulkPut(Array.from({ length: draftCount }, (_, index) => ({
+            memoId: 'web_' + index, title: 'recovery copy', tagsText: '', contentJson: { type: 'doc', content: [] }, updatedAt: now,
+          })));
         };
         for (const key of [['memo', memo.id, 'notebook'], ['memo', '${otherId}', 'notebook'], ['memos']]) {
           queryClient.setQueryData(key, {});
@@ -61,6 +86,11 @@ test.beforeAll(async () => {
           sidecarRequest: async (method, params) => {
             fixture.rpc.push({ method, params });
             if (method === 'sync.outbox.list') return { items: structuredClone(fixture.items) };
+            if (method === 'memo.list') {
+              if (fixture.failMemoList) throw new Error('fixture local-state read failure');
+              const memos = params.trash ? [] : structuredClone(fixture.nativeMemos);
+              return { memos, totalCount: memos.length };
+            }
             if (method === 'sync.status') return { ...summary, pending: fixture.items.length };
             if (method === 'memo.get' && params.memoId === memo.id) return { memo: structuredClone(memo) };
             if (method === 'sync.apply') return { applied: 1 };
@@ -82,6 +112,7 @@ test.beforeAll(async () => {
             shouldRenderRightPane = true,
             isOnline = true, isSyncingQueuedChanges = false, user = { id: 'user', accountType: 'user' } } = options;
           const [syncSummary, setSyncSummary] = useState(summary);
+          fixture.setSummary = setSyncSummary;
           const preferences = useSyncPreferences(localDataScope);
           const syncPaused = { pull: preferences.pausePull, push: preferences.pausePush };
           return <aside style={{width: 280, height: '100vh'}}><NotebookPane repository={repository}
@@ -127,8 +158,50 @@ test.beforeEach(async ({ page }) => {
     }
   });
   await page.goto(origin);
+  await expect(page.getByRole("status")).toContainText("已同步");
   await page.getByRole("status").getByRole("button", { name: "已同步" }).click();
   await expect(details(page)).toContainText("同步维护");
+});
+
+test("shows scoped web work and recovery drafts without native conflict actions", async ({ page }) => {
+  expect(await page.evaluate(() => (window as any).fixture.rpc.filter(({ method }: { method: string }) => method === "memo.list").length)).toBe(2);
+  await page.evaluate(() => (window as any).fixture.seedWebState({ queueCount: 2, draftCount: 1 }));
+  expect(await page.evaluate(() => (window as any).fixture.readWebState())).toMatchObject({ summary: { total: 2 }, unqueuedDrafts: 1 });
+  await details(page).getByRole("button", { name: "关闭", exact: true }).click();
+  const status = page.getByRole("status").filter({ hasText: "本地有" });
+  await expect(status).toContainText("本地有 3 项同步工作");
+  await expect(status.getByRole("button", { name: "已同步", exact: true })).toHaveCount(0);
+
+  await status.getByRole("button").first().click();
+  await expect(details(page)).toContainText("本地还有 3 项同步工作");
+  await expect(details(page)).toContainText("1 份本地恢复草稿尚未确认已保存到服务器");
+  await expect(details(page)).not.toContainText("当前没有需要处理的同步项");
+  await details(page).getByRole("button", { name: "关闭", exact: true }).click();
+
+  await page.evaluate(() => (window as any).fixture.seedWebState({ queueStatus: "conflict", queueCount: 1, draftCount: 0 }));
+  const conflictStatus = page.getByRole("status").filter({ hasText: "同步冲突" });
+  await expect(conflictStatus).toContainText("1 项同步冲突");
+  await expect(conflictStatus.getByRole("button", { name: "采用云端版本", exact: true })).toHaveCount(0);
+  await expect(conflictStatus.getByRole("button", { name: "上传本地版本", exact: true })).toHaveCount(0);
+});
+
+test("unknown local state is explicit and never enables native conflict actions", async ({ page }) => {
+  await details(page).getByRole("button", { name: "关闭", exact: true }).click();
+  await page.evaluate(() => {
+    const fixture = (window as any).fixture;
+    fixture.failMemoList = true;
+    fixture.setSummary({ total: 1, pending: 0, syncing: 0, conflict: 1, error: 0 });
+    window.dispatchEvent(new CustomEvent("edgeever:memo-id-remapped", { detail: new Map([["old", "new"]]) }));
+  });
+  const status = page.getByRole("status");
+  await expect(status).toContainText("无法确认本地同步状态");
+  await expect(status.getByRole("button", { name: "采用云端版本", exact: true })).toHaveCount(0);
+  await expect(status.getByRole("button", { name: "上传本地版本", exact: true })).toHaveCount(0);
+  await status.getByRole("button", { name: "无法确认本地同步状态；检查完成前不会显示已同步。" }).click();
+  await expect(details(page)).toContainText("无法确认本地同步状态");
+  await expect(details(page)).not.toContainText("当前没有需要处理的同步项");
+  await expect(details(page).getByRole("button", { name: "采用云端版本", exact: true })).toHaveCount(0);
+  await expect(details(page).getByRole("button", { name: "上传本地版本", exact: true })).toHaveCount(0);
 });
 
 test("only the current personal note can be uploaded, even without conflicts", async ({ page }) => {
@@ -224,7 +297,7 @@ test("missing note is only recreated after confirmation and refreshes just that 
   await expect(upload(page)).toBeEnabled();
   const after = await state(page);
   expect(after.methods.slice(before.methods.length)).toContain("sync.status");
-  expect(after.methods).not.toContain("memo.list");
+  expect(after.methods.slice(before.methods.length)).not.toContain("memo.list");
   expect(after.invalidated).toEqual([["memo", memoId, "notebook"]]);
   expect(after.queued).toBe(0);
   expect(calls.filter(call => !call.startsWith("GET"))).toEqual([`POST ${memoPath}/reupload`]);

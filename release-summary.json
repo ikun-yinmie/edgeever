@@ -1,23 +1,17 @@
 {
-  "version": "1.122.0",
+  "version": "1.122.1",
   "changes": {
     "en-US": [
-      "Desktop sync details can upload only the current personal note. Confirm before replacing the server copy or rebuilding a missing note under its original ID; other notes and queued edits stay untouched.",
-      "Expand and collapse nested lists and tasks in the mobile reader and Android editor. Reading-mode folds do not change the saved note, and nested task indentation preserves list attributes.",
-      "Keep the document and docked outline moving together when opening or hiding the outline, and keep nested block handles reachable.",
-      "Android waits for the editor to confirm its latest content before autosaving and restores pending drafts when the editor is ready."
+      "Desktop sync status now includes local recovery drafts awaiting server confirmation, and each draft is cleared only after its note is verified.",
+      "Before desktop sleep, unsaved work is saved for recovery only when the shared note permits keeping a copy."
     ],
     "zh-CN": [
-      "桌面端同步详情支持只重新上传当前个人笔记。覆盖服务器版本或以原 ID 重建缺失笔记前需要确认，不会顺带上传其他笔记和待同步修改。",
-      "手机阅读界面和安卓编辑器支持展开、折叠嵌套列表与待办。阅读时折叠不会改写已保存内容，嵌套待办缩进保留列表属性。",
-      "展开或收起停靠文档大纲时，正文与大纲同步移动；嵌套块的操作手柄更容易触达。",
-      "安卓自动保存前先确认编辑器最新内容，并在编辑器就绪后恢复待保存草稿。"
+      "桌面端同步状态会显示等待服务端确认的本地恢复草稿；只有确认对应笔记已同步后才会清理草稿。",
+      "桌面端休眠前会保存未完成的编辑以便恢复，并遵守共享笔记的副本保存权限。"
     ],
     "ja": [
-      "デスクトップ版の同期詳細から、現在の個人ノートだけを再アップロードできます。サーバー側の上書きや元の ID での再作成には確認が必要で、他のノートや同期待ちの編集は送信しません。",
-      "モバイルの閲覧画面と Android エディターで、入れ子のリストやタスクを開閉できます。閲覧中の折りたたみは保存内容を変更せず、タスクのインデントではリスト属性を維持します。",
-      "固定アウトラインの開閉時に本文も一緒に移動し、入れ子ブロックの操作ハンドルに届きやすくなりました。",
-      "Android は自動保存の前にエディターの最新内容を確認し、準備完了後に未保存の下書きを復元します。"
+      "デスクトップ版の同期状態にサーバー確認待ちのローカル復旧用下書きを表示し、ノートの同期を確認してから削除します。",
+      "デスクトップのスリープ前に未保存の編集を復旧用に保存し、共有ノートのコピー保存権限に従います。"
     ]
   }
 }

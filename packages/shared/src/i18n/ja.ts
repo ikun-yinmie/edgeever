@@ -613,6 +613,7 @@ export const ja = {
     syncNow: "今すぐ同期",
     sync: {
       offlineWithPending: "オフライン、{{count}} 件待機",
+      localWork: "ローカルの同期項目 {{count}} 件",
       offline: "オフライン",
       syncing: "同期中",
       conflicts: "同期の競合 {{count}} 件",
@@ -626,6 +627,10 @@ export const ja = {
     syncDetails: {
       title: "同期の詳細",
       description: "失敗した項目はこの端末に安全に残ります。他の端末からの変更がデスクトップアプリへ届くのを妨げません。",
+      localWork: "ローカルに同期項目が {{count}} 件残っています。更新前に再確認します。",
+      recoveryDrafts: "サーバー保存が確認されていないローカル復元用下書き {{count}} 件。",
+      localStateChecking: "ローカルの同期状態を確認中…",
+      localStateUnavailable: "ローカルの同期状態を確認できません。確認できるまで同期済みとは表示しません。",
       empty: "対応が必要な同期項目はありません。",
       globalFailure: "デスクトップ同期プロセスが失敗しました",
       affectedMemos: "対象のノート",

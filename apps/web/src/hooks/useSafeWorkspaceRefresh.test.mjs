@@ -16,6 +16,7 @@ const buildFixture = async () => {
         export class ApiRequestError extends Error { constructor(message,status,code,details){super(message);Object.assign(this,{status,code,details});} }
         export const getConfiguredDesktopApiBaseUrl=()=>"https://fixture.invalid";
         export const api={
+          getMemo:async(id)=>{const h=globalThis.__refresh;h.reads.push(id);if(h.onRead)await h.onRead(id);return {memo:structuredClone(h.server[id])};},
           createMemoEditSession:async(id)=>{const m=globalThis.__refresh.server[id];return {editSession:{id:"session",baseRevision:m.revision,baseContentHash:m.contentHash}};},
           updateMemo:async(id,payload)=>{const h=globalThis.__refresh;h.requests.push({id,payload});if(h.onUpdate)await h.onUpdate();const memo={...h.server[id],...payload,revision:h.server[id].revision+1,contentHash:"acknowledged"};h.server[id]=memo;return {memo};}
         };` }));
@@ -28,7 +29,7 @@ const buildFixture = async () => {
         import {localDb} from "@/lib/local-db";
         import {syncQueuedChanges} from "@/lib/sync-queue";
         import {setActiveSyncScope} from "@/lib/sync-preferences";
-        const h=globalThis.__refresh;h.db=localDb;h.server={};h.requests=[];h.nativeMemos={};h.outbox=[];h.nativeCalls=[];setActiveSyncScope("one");
+        const h=globalThis.__refresh;h.db=localDb;h.server={};h.requests=[];h.reads=[];h.nativeMemos={};h.outbox=[];h.nativeCalls=[];setActiveSyncScope("one");
         if(h.desktop)window.edgeeverDesktop={isAvailable:true,onUpdateInstallPrepare(cb){h.install=cb;return()=>{h.install=null;};},sidecarRequest:async(method,params)=>{
           h.nativeCalls.push({method,params});if(h.onNative)await h.onNative(method,params);
           if(method==="memo.list"){const all=Object.values(h.nativeMemos).filter(x=>Boolean(x.isDeleted)===Boolean(params.trash));return {memos:all.slice(params.offset??0,(params.offset??0)+(params.limit??200)),totalCount:all.length};}
@@ -117,6 +118,43 @@ test("desktop install saves a native inactive draft before allowing restart", as
   await seedDraft(page);
   expect(await page.evaluate(() => window.__refresh.install())).toMatchObject({ ok: true });
   expect(await page.evaluate(async () => ({ nativeUpdates: window.__refresh.nativeCalls.filter(x => x.method === "memo.update").length, draft: await window.__refresh.db.drafts.get("inactive") }))).toEqual({ nativeUpdates: 1, draft: undefined });
+}, { desktop: true }), 30_000);
+
+test("desktop install does not count five already synced recovery drafts as pending changes", async () => withFixture(async (page) => {
+  for (let index = 0; index < 5; index++) {
+    const { memo, draft } = await seedDraft(page, { id: `saved-${index}`, expectedRevision: 2, revision: 3 });
+    await page.evaluate(async ({ memo, draft, index }) => {
+      // EditorPane's hibernation snapshots have no expectedRevision.
+      if (index === 0) delete draft.expectedRevision;
+      await window.__refresh.db.drafts.put({ ...draft, title: memo.title, tagsText: "", contentJson: memo.contentJson });
+    }, { memo, draft, index });
+  }
+  expect(await page.evaluate(() => window.__refresh.outbox)).toEqual([]);
+  expect(await page.evaluate(() => window.__refresh.install())).toMatchObject({ ok: true, pending: 0 });
+  expect(await page.evaluate(async () => {
+    const h = window.__refresh;
+    return { reads: h.reads.sort(), updates: h.nativeCalls.filter(x => x.method === "memo.update"), writes: h.requests, drafts: await h.db.drafts.count() };
+  })).toEqual({ reads: ["saved-0", "saved-1", "saved-2", "saved-3", "saved-4"], updates: [], writes: [], drafts: 0 });
+}, { desktop: true }), 30_000);
+
+test("desktop install retains a recovery draft on failed verification or a concurrent edit", async () => withFixture(async (page) => {
+  const { memo } = await seedDraft(page);
+  const copy = { memoId: memo.id, title: memo.title, tagsText: "", contentJson: memo.contentJson, updatedAt: memo.updatedAt };
+  await page.evaluate(async copy => {
+    const h = window.__refresh;
+    await h.db.drafts.put(copy);
+    h.onRead = () => { throw new Error("server unreachable"); };
+  }, copy);
+  expect(await page.evaluate(() => window.__refresh.install())).toMatchObject({ ok: false });
+  expect(await page.evaluate(() => window.__refresh.db.drafts.get("inactive"))).toEqual(copy);
+  const replacement = { ...copy, title: "new input", updatedAt: "2026-01-03T00:00:00.000Z" };
+  await page.evaluate(next => {
+    const h = window.__refresh;
+    h.onRead = () => h.db.drafts.put(next);
+  }, replacement);
+  expect(await page.evaluate(() => window.__refresh.install())).toMatchObject({ ok: false, pending: 1 });
+  expect(await page.evaluate(() => window.__refresh.db.drafts.get("inactive"))).toEqual(replacement);
+  expect(await page.evaluate(() => window.__refresh.requests)).toEqual([]);
 }, { desktop: true }), 30_000);
 
 test("a newer draft written during web sync survives and blocks refresh", async () => withFixture(async (page) => {

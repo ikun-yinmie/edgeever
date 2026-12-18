@@ -613,6 +613,7 @@ export const zhCN = {
     syncNow: "立即同步",
     sync: {
       offlineWithPending: "离线，{{count}} 项待同步",
+      localWork: "本地有 {{count}} 项同步工作",
       offline: "离线",
       syncing: "同步中",
       conflicts: "{{count}} 项同步冲突",
@@ -626,6 +627,10 @@ export const zhCN = {
     syncDetails: {
       title: "同步详情",
       description: "失败项会安全保留在本地；它们不会再阻止其他设备上的更改同步到此桌面端。",
+      localWork: "本地还有 {{count}} 项同步工作，更新前会再次核对。",
+      recoveryDrafts: "{{count}} 份本地恢复草稿尚未确认已保存到服务器。",
+      localStateChecking: "正在检查本地同步状态…",
+      localStateUnavailable: "无法确认本地同步状态；检查完成前不会显示已同步。",
       empty: "当前没有需要处理的同步项。",
       globalFailure: "桌面同步流程失败",
       affectedMemos: "涉及的笔记",
