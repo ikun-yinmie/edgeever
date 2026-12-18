@@ -415,7 +415,10 @@ export const EditorOutline = ({
       <TooltipProvider delayDuration={350} skipDelayDuration={100}>
         <aside
           className={cn(
-            "relative h-full min-w-0 shrink-0 select-none transition-[width] duration-200 motion-reduce:transition-none",
+            // Snap the layout column instead of animating its width. A width
+            // transition reflows the editor on every frame and makes the
+            // document visibly shake while the outline is being collapsed.
+            "relative h-full min-w-0 shrink-0 select-none",
             className
           )}
           style={{

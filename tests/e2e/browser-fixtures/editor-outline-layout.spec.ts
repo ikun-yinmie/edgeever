@@ -103,7 +103,7 @@ test("reduced motion settles both the dock and the article immediately", async (
   for (const collapse of [true, false]) {
     const frames = await toggle(page, collapse);
     expect(frames.at(-1)!.dock).toBe(collapse ? 0 : 300);
-    expect(new Set(frames.map(frame => frame.width)).size).toBe(2);
+    expect(new Set(frames.map(frame => frame.width)).size, JSON.stringify(frames.map(frame => frame.width))).toBe(2);
   }
 });
 
@@ -125,7 +125,9 @@ for (const width of [1440, 2160]) {
     expect(opening.at(-1)).toEqual(closing[0]);
     for (const frames of [closing, opening.toReversed()]) {
       const widths = frames.map(frame => frame.dock);
-      expect(new Set(widths.filter(w => w > 0 && w < 300)).size, JSON.stringify(widths)).toBeGreaterThan(1);
+      // The outline collapse must not animate layout geometry. Intermediate
+      // widths reflow the article repeatedly and make the whole editor shake.
+      expect(new Set(widths.filter(w => w > 0 && w < 300)).size, JSON.stringify(widths)).toBe(0);
       for (const [i, frame] of frames.entries()) {
         expect(frame.dock + frame.pane).toBeCloseTo(closing[0].dock + closing[0].pane, 0);
         expect(frame.scroll).toBe(closing[0].scroll);

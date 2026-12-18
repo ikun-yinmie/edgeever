@@ -5247,7 +5247,9 @@ const RichEditorPane = ({
           <div
             data-handwriting-wrapper="true"
             className={cn(
-              "min-w-0 flex-1 transition-[max-width] duration-200 motion-reduce:transition-none",
+              // Keep the outline toggle from animating the article's max-width
+              // at the same time as the outline column changes width.
+              "min-w-0 flex-1",
               useMarkdownSourceEditor && "flex h-full min-h-0 flex-col",
               desktopFocusMode
                 ? "max-w-[960px]"
