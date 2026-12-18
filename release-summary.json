@@ -1,17 +1,14 @@
 {
-  "version": "1.122.1",
+  "version": "1.122.2",
   "changes": {
     "en-US": [
-      "Desktop sync status now includes local recovery drafts awaiting server confirmation, and each draft is cleared only after its note is verified.",
-      "Before desktop sleep, unsaved work is saved for recovery only when the shared note permits keeping a copy."
+      "Desktop outline collapse no longer makes the editor visibly shake."
     ],
     "zh-CN": [
-      "桌面端同步状态会显示等待服务端确认的本地恢复草稿；只有确认对应笔记已同步后才会清理草稿。",
-      "桌面端休眠前会保存未完成的编辑以便恢复，并遵守共享笔记的副本保存权限。"
+      "桌面端收起文档大纲时不再带动编辑区抖动。"
     ],
     "ja": [
-      "デスクトップ版の同期状態にサーバー確認待ちのローカル復旧用下書きを表示し、ノートの同期を確認してから削除します。",
-      "デスクトップのスリープ前に未保存の編集を復旧用に保存し、共有ノートのコピー保存権限に従います。"
+      "デスクトップ版でドキュメントのアウトラインを折りたたんでも、エディター全体が揺れなくなりました。"
     ]
   }
 }
