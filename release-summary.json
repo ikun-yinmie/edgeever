@@ -1,14 +1,20 @@
 {
-  "version": "1.122.2",
+  "version": "1.123.0",
   "changes": {
     "en-US": [
-      "Desktop outline collapse no longer makes the editor visibly shake."
+      "Sync details now list pending and uploading items with status hints instead of hiding work behind an unexplained count",
+      "Local recovery drafts are listed with titles and IDs and can be uploaded with one click",
+      "The update-blocked dialog offers a shortcut that opens sync details directly"
     ],
     "zh-CN": [
-      "桌面端收起文档大纲时不再带动编辑区抖动。"
+      "同步详情现在列出待同步与上传中的条目及状态提示，不再只显示一个数字",
+      "本地恢复草稿会列出标题和 ID，并可一键上传",
+      "更新被拦截的弹窗新增了直接打开同步详情的入口"
     ],
     "ja": [
-      "デスクトップ版でドキュメントのアウトラインを折りたたんでも、エディター全体が揺れなくなりました。"
+      "同期詳細に、同期待ちとアップロード中の項目が状態ヒント付きで一覧表示され、説明のないカウントの裏に隠れなくなりました",
+      "ローカル復元用下書きがタイトルと ID 付きで一覧表示され、ワンクリックでアップロードできます",
+      "更新がブロックされたダイアログに、同期詳細を直接開くショートカットが追加されました"
     ]
   }
 }

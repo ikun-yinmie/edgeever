@@ -1,6 +1,6 @@
 {
   "name": "edgeever",
-  "version": "1.122.2",
+  "version": "1.123.0",
   "packageManager": "bun@1.4.2",
   "private": true,
   "type": "module",
