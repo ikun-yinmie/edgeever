@@ -392,6 +392,7 @@ const SyncStatusBar = ({
   summary,
   currentMemo,
   onMemoUploaded,
+  onOpenMemo,
   isOnline,
   isSyncing,
   onSyncNow,
@@ -530,6 +531,7 @@ const SyncStatusBar = ({
             open={detailsOpen}
             currentMemo={currentMemo}
             onMemoUploaded={onMemoUploaded}
+            onOpenMemo={onOpenMemo}
             isOnline={isOnline}
             isSyncing={isSyncing || nativeSummary.syncing > 0}
             pushPaused={pushPaused}
@@ -598,6 +600,7 @@ export const NotebookPane = ({
   syncSummary,
   currentMemo,
   onMemoUploaded,
+  onOpenMemo,
   syncPaused,
   syncScope,
   isOnline,
@@ -995,6 +998,7 @@ export const NotebookPane = ({
             summary={syncSummary}
             currentMemo={currentMemo}
             onMemoUploaded={onMemoUploaded}
+            onOpenMemo={onOpenMemo}
             isOnline={isOnline}
             isSyncing={isSyncingQueuedChanges}
             onSyncNow={onSyncQueuedChanges}

@@ -3075,6 +3075,12 @@ const WorkspaceAppForUser = ({
 
   useEffect(() => pluginHost.setNavigationAdapter({ openNote: handleOpenPluginNote }), [handleOpenPluginNote, pluginHost]);
 
+  // Sync details can point at a note (recovery draft or a queue item) so the
+  // user can review it in the editor instead of only reading its title here.
+  const handleOpenMemoFromSyncDialog = useCallback((memoId: string) => {
+    handleOpenPluginNote(memoId, "");
+  }, [handleOpenPluginNote]);
+
   const handleRevealSelectedMemoNotebook = useCallback(() => {
     const notebookId = selectedMemo?.notebookId ?? null;
     if (!notebookId || memberNotesView) {
@@ -4032,6 +4038,7 @@ const WorkspaceAppForUser = ({
                       queryClient.invalidateQueries({ queryKey: ["memo", memo.id] }),
                     ]);
                   }}
+                  onOpenMemo={handleOpenMemoFromSyncDialog}
                   syncPaused={syncPaused}
                   syncScope={localDataScope}
                   isOnline={isOnline}

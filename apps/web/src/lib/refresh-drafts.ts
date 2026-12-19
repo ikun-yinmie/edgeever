@@ -7,7 +7,6 @@ import { createWebRepository } from "./repository";
 import { createDesktopRepository } from "./desktop-repository";
 import { mapTiptapResourceUrls, toApiResourceUrl } from "./desktop-resources";
 import { assertDesktopScope, canonicalJson, readDesktopOutbox } from "./desktop-outbox";
-import { canPullFromServer } from "./sync-preferences";
 import { contentReferencesStagedResourceUrl } from "./staged-resource-repair";
 import { RefreshBlockedError } from "./safe-refresh";
 import { parseTagsText } from "./utils";
@@ -121,10 +120,13 @@ const promoteDesktopDrafts = async (scope: string) => {
       // An unchanged update can succeed without advancing the server revision.
       // For that case and old recovery copies, require an independent readback.
       if (uploadedFrom === undefined || local.revision === uploadedFrom) {
-        if (!canPullFromServer(scope) || contentReferencesStagedResourceUrl(draft.contentJson)) continue;
+        // The readback is a verification GET: it never applies remote state, so
+        // a paused pull direction must not strand a draft the server already
+        // holds. Only a staged resource still referenced by the draft does.
+        if (contentReferencesStagedResourceUrl(draft.contentJson)) continue;
         const { memo: remote, access } = await api.getMemo(draft.memoId);
         assertDesktopScope(scope, bridge);
-        if (!canPullFromServer(scope) || access?.shared || remote.id !== draft.memoId || remote.isDeleted || remote.snapshot
+        if (access?.shared || remote.id !== draft.memoId || remote.isDeleted || remote.snapshot
           || remote.revision !== local.revision || remote.contentHash !== local.contentHash || !draftMatches(draft, remote)) continue;
         const latest = await readSettledMemo(draft);
         if (!latest || latest.revision !== remote.revision || latest.contentHash !== remote.contentHash) continue;

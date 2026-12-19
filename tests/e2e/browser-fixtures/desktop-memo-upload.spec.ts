@@ -47,7 +47,7 @@ test.beforeAll(async () => {
         await localDb.drafts.clear();
         await localDb.memos.clear();
         const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-        const fixture = window.fixture = { rpc: [], queued: 0, items: [], nativeMemos: [], locale: lang => locale.changeLanguage(lang) };
+        const fixture = window.fixture = { rpc: [], queued: 0, items: [], nativeMemos: [], openedMemo: null, locale: lang => locale.changeLanguage(lang) };
         fixture.readWebState = () => readWebRefreshState(localDataScope);
 
         window.addEventListener('edgeever:sync-queue-changed', () => fixture.queued++);
@@ -101,9 +101,13 @@ test.beforeAll(async () => {
             throw new Error('Unexpected RPC ' + method);
           },
         };
+        fixture.seedDraftForMemo = async () => {
+          await localDb.drafts.put({ memoId: memo.id, title: memo.title, tagsText: '', contentJson: structuredClone(memo.contentJson), updatedAt: new Date().toISOString() });
+        };
         const plugins = { extensions: [], panels: [], commands: [] };
         const repository = { listNotebooks: async () => ({ notebooks: [] }) };
         const runQueuedSync = () => fixture.queued++;
+        const handleOpenMemoFromSyncDialog = memoId => { fixture.openedMemo = memoId; };
         function Fixture() {
           const [options, setOptions] = useState({});
           fixture.update = setOptions;
@@ -162,6 +166,10 @@ test.beforeEach(async ({ page }) => {
   await expect(initialSyncStatus).toBeVisible();
   await initialSyncStatus.getByRole("button", { name: "已同步", exact: true }).click();
   await expect(details(page)).toContainText("同步维护");
+  for (const name of ["同步控制", "同步维护"]) {
+    const header = details(page).getByRole("button", { name, exact: true });
+    if (await header.getAttribute("aria-expanded") === "false") await header.click();
+  }
 });
 
 test("shows scoped web work and recovery drafts without native conflict actions", async ({ page }) => {
@@ -470,4 +478,62 @@ test("long unbroken titles fit in the maintenance row and overwrite confirmation
   expect(await confirm.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await confirm.getByRole("button", { name: "取消" }).click();
   await expect(upload(page)).toBeEnabled();
+});
+
+test("confirmed recovery drafts clear even when pull is paused", async ({ page }) => {
+  const local = await page.evaluate(() => (window as any).fixture.memo);
+  await page.evaluate(() => (window as any).fixture.seedDraftForMemo());
+  await page.route(`${origin}/api/v1/memos/**`, route => route.request().method() === "GET"
+    ? route.fulfill({ json: { memo: local } })
+    : route.abort());
+  await expect(details(page)).toContainText("1 份本地恢复草稿尚未确认已保存到服务器");
+  await details(page).getByRole("switch", { name: "从服务器拉取" }).check();
+  await details(page).getByRole("button", { name: "上传这些本地草稿", exact: true }).click();
+  // A verification readback is not a pull, so pausing pull must not strand a
+  // draft whose content the server already holds.
+  await expect(details(page).getByRole("status").filter({ hasText: "草稿处理完成" })).toContainText("1 篇已确认保存到服务器");
+  await expect(details(page).getByRole("list", { name: "本地恢复草稿", exact: true })).toHaveCount(0);
+  expect(await page.evaluate(async () => (await (window as any).fixture.readWebState()).unqueuedDrafts)).toBe(0);
+});
+
+test("sync detail sections collapse and remember the choice", async ({ page }) => {
+  await page.evaluate(() => (window as any).fixture.seedWebState({ queueCount: 0, draftCount: 1 }));
+  const maintenance = details(page).getByRole("button", { name: "同步维护", exact: true });
+  await expect(maintenance).toHaveAttribute("aria-expanded", "true");
+  await maintenance.click();
+  await expect(maintenance).toHaveAttribute("aria-expanded", "false");
+  await expect(details(page)).not.toContainText("本地与云端不一致时使用");
+  const drafts = details(page).getByRole("button", { name: /本地同步工作/ });
+  await expect(drafts).toHaveAttribute("aria-expanded", "true");
+  await drafts.click();
+  await expect(details(page)).not.toContainText("1 份本地恢复草稿尚未确认已保存到服务器");
+  await details(page).getByRole("button", { name: "关闭", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "本地有" }).getByRole("button").first().click();
+  await expect(details(page)).toBeVisible();
+  await expect(details(page).getByRole("button", { name: "同步维护", exact: true })).toHaveAttribute("aria-expanded", "false");
+  await expect(details(page).getByRole("button", { name: /本地同步工作/ })).toHaveAttribute("aria-expanded", "false");
+  await expect(details(page)).not.toContainText("本地与云端不一致时使用");
+});
+
+test("sync details keeps the title row pinned while the body scrolls", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 420 });
+  await page.evaluate(() => (window as any).fixture.seedWebState({ queueCount: 0, draftCount: 8 }));
+  const header = details(page).getByRole("heading", { name: "同步详情" });
+  await expect(header).toBeVisible();
+  expect(await details(page).evaluate(el => el.scrollHeight > el.clientHeight + 40)).toBe(true);
+  const before = (await header.boundingBox())!;
+  await details(page).evaluate(el => { el.scrollTop = el.scrollHeight; });
+  const after = (await header.boundingBox())!;
+  expect(Math.abs(after.y - before.y)).toBeLessThan(2);
+  await expect(header).toBeInViewport();
+});
+
+test("recovery draft rows open the note and close the dialog", async ({ page }) => {
+  await page.evaluate(() => (window as any).fixture.seedDraftForMemo());
+  const openButton = details(page).getByRole("button", { name: "打开笔记", exact: true });
+  await expect(openButton).toBeVisible();
+  await openButton.click();
+  await expect(details(page)).toHaveCount(0);
+  const opened = await page.evaluate(() => (window as any).fixture.openedMemo);
+  expect(opened).toBe(await page.evaluate(() => (window as any).fixture.memo.id));
 });

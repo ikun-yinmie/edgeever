@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, CloudDownload, CloudUpload, LoaderCircle, MessageSquare, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
+import { AlertTriangle, ChevronDown, CloudDownload, CloudUpload, ExternalLink, LoaderCircle, MessageSquare, RefreshCw, RotateCcw, Trash2, X } from "lucide-react";
 import type { DesktopOutboxItem, MemoDetail, Notebook } from "@edgeever/shared";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { LoadingIndicator } from "@/components/ui/LoadingIndicator";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { AppConfirmDialog } from "@/components/dialogs/ConfirmDialogs";
 import { FeedbackDialog } from "@/components/settings/FeedbackDialog";
@@ -31,6 +31,8 @@ import {
 import { getClientRuntimeDiagnostics } from "@/lib/system-diagnostics";
 import { flushEditorBeforeUpdateInstall } from "@/lib/update-install-flush";
 import { promoteRefreshDrafts } from "@/lib/refresh-drafts";
+import { readWebRefreshState } from "@/lib/refresh-state";
+import { cn } from "@/lib/utils";
 import type { DesktopWebRefreshState } from "@/hooks/useDesktopSyncPresentation";
 
 const isRecoverableMissingMemo = (item: DesktopOutboxItem) => item.kind === "memo.update"
@@ -39,14 +41,76 @@ const isRecoverableMissingMemo = (item: DesktopOutboxItem) => item.kind === "mem
 
 const operationLabelKey = (kind: DesktopOutboxItem["kind"]) => `notebookPane.syncDetails.operations.${kind.replaceAll(".", "_")}`;
 
+type SectionKey = "syncControl" | "localWork" | "queue" | "maintenance";
+
+const SECTION_STORAGE_KEY = "edgeever:sync-details:sections";
+const sectionDefaults: Record<SectionKey, boolean> = {
+  syncControl: false,
+  localWork: true,
+  queue: true,
+  maintenance: false,
+};
+
+const readSectionState = (): Record<SectionKey, boolean> => {
+  if (typeof window === "undefined") return { ...sectionDefaults };
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(SECTION_STORAGE_KEY) ?? "null") as Partial<Record<SectionKey, boolean>> | null;
+    return {
+      syncControl: stored?.syncControl ?? sectionDefaults.syncControl,
+      localWork: stored?.localWork ?? sectionDefaults.localWork,
+      queue: stored?.queue ?? sectionDefaults.queue,
+      maintenance: stored?.maintenance ?? sectionDefaults.maintenance,
+    };
+  } catch {
+    return { ...sectionDefaults };
+  }
+};
+
+const CollapsibleSection = ({
+  title,
+  badge,
+  open,
+  onToggle,
+  children,
+  className,
+  bodyClassName,
+}: {
+  title: string;
+  badge?: number;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+  className?: string;
+  bodyClassName?: string;
+}) => (
+  <section className={cn("min-w-0 rounded-lg border border-slate-200", className)}>
+    <button
+      type="button"
+      aria-expanded={open}
+      className="flex w-full items-center gap-2 rounded-lg px-4 py-3 text-left transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+      onClick={onToggle}
+    >
+      <span className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-900">{title}</span>
+      {badge !== undefined && badge > 0
+        ? <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">{badge}</span>
+        : null}
+      <ChevronDown aria-hidden="true" className={cn("h-4 w-4 shrink-0 text-slate-500 transition-transform", !open && "-rotate-90")} />
+    </button>
+    {open ? <div className={cn("border-t border-slate-100 px-4 py-4", bodyClassName)}>{children}</div> : null}
+  </section>
+);
+
 export type DesktopMemoUploadProps = {
   currentMemo: Pick<MemoDetail, "id" | "title"> | null;
   onMemoUploaded: (memo: MemoDetail) => Promise<void>;
+  /** Jump to a note referenced by a recovery draft or a queue item. */
+  onOpenMemo?: (memoId: string) => void;
 };
 
 export const DesktopSyncIssuesDialog = ({
   currentMemo,
   onMemoUploaded,
+  onOpenMemo,
   isOnline,
   isSyncing,
   pushPaused,
@@ -97,9 +161,20 @@ export const DesktopSyncIssuesDialog = ({
   const [memoBusy, setMemoBusy] = useState<"checking" | "uploading" | null>(null);
   const [memoError, setMemoError] = useState<Error | null>(null);
   const [uploadedMemo, setUploadedMemo] = useState<DesktopMemoUploadProps["currentMemo"]>(null);
+  const [sectionsOpen, setSectionsOpen] = useState(readSectionState);
+  const [draftRunResult, setDraftRunResult] = useState<{ cleared: number; remaining: number } | null>(null);
   const memoUploadInFlight = useRef(false);
   const memoUploadRow = useRef<HTMLDivElement>(null);
   const busy = workingId !== null || workingGlobal || maintenanceBusy !== null || memoBusy !== null;
+  const toggleSection = (key: SectionKey) => setSectionsOpen((current) => {
+    const next = { ...current, [key]: !current[key] };
+    try {
+      window.localStorage.setItem(SECTION_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // A blocked localStorage must never stop the dialog from working.
+    }
+    return next;
+  });
   const hasWebWork = webRefreshState.status === "ready"
     && (webRefreshState.summary.total > 0 || webRefreshState.unqueuedDrafts > 0);
   const webWorkCount = webRefreshState.summary.total + webRefreshState.unqueuedDrafts;
@@ -279,6 +354,8 @@ export const DesktopSyncIssuesDialog = ({
     if (webRefreshState.drafts.length === 0) return;
     setMaintenanceBusy("drafts");
     setError(null);
+    setDraftRunResult(null);
+    const before = webRefreshState.drafts.length;
     try {
       // Save an open editor first so the recovery copies cannot be uploaded
       // underneath a newer in-memory edit.
@@ -288,6 +365,10 @@ export const DesktopSyncIssuesDialog = ({
       const acknowledgeDrafts = await promoteRefreshDrafts(syncScope);
       await onSyncNow();
       await acknowledgeDrafts();
+      // Report what actually happened instead of leaving the list to be
+      // re-read silently; drafts that cannot be auto-confirmed stay visible.
+      const remaining = (await readWebRefreshState(syncScope)).unqueuedDrafts;
+      setDraftRunResult({ cleared: Math.max(0, before - remaining), remaining });
       await load();
     } catch (actionError) {
       setError(actionError instanceof Error ? actionError.message : String(actionError));
@@ -329,52 +410,106 @@ export const DesktopSyncIssuesDialog = ({
   return (
     <>
       <Dialog open={open && !recovering && !discarding && !uploadingConflict && !pullConfirm && !uploadConfirm && !uploadPlan} onOpenChange={(nextOpen) => { if (!busy) onOpenChange(nextOpen); }}>
-        <DialogContent showCloseButton={!busy} className="max-h-[min(720px,calc(100vh-2rem))] max-w-2xl overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>{t("notebookPane.syncDetails.title")}</DialogTitle>
-            <DialogDescription>{t("notebookPane.syncDetails.description")}</DialogDescription>
+        <DialogContent showCloseButton={false} className="flex max-h-[min(720px,calc(100vh-2rem))] max-w-2xl flex-col gap-0 overflow-y-auto">
+          <DialogHeader className="sticky top-0 z-10 -mx-6 -mt-6 mb-4 rounded-t-lg border-b border-slate-200 bg-card px-6 pb-4 pt-6 text-left">
+            <DialogTitle className="pr-8">{t("notebookPane.syncDetails.title")}</DialogTitle>
+            <DialogDescription className="mt-1.5">{t("notebookPane.syncDetails.description")}</DialogDescription>
+            {!busy ? (
+              <DialogClose className="absolute right-4 top-4 flex h-8 w-8 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2">
+                <X className="h-4 w-4" />
+                <span className="sr-only">Close</span>
+              </DialogClose>
+            ) : null}
           </DialogHeader>
 
-          <fieldset className="min-w-0" disabled={memoBusy !== null}>
-            <SyncControlCard scope={syncScope} />
-          </fieldset>
+          <div className="flex flex-col gap-4">
+            <CollapsibleSection
+              className="border-0"
+              bodyClassName="border-t-0 px-0 pb-0 pt-2"
+              open={sectionsOpen.syncControl}
+              title={t("syncControl.title")}
+              onToggle={() => toggleSection("syncControl")}
+            >
+              <fieldset className="min-w-0" disabled={memoBusy !== null}>
+                <SyncControlCard scope={syncScope} />
+              </fieldset>
+            </CollapsibleSection>
 
-          {error ? <p className="rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-700" role="alert">{error}</p> : null}
-          {loading ? <LoadingIndicator label={t("common.loading")} centered className="py-8" /> : null}
-          {!loading && webRefreshState.status === "loading" ? <p className="rounded-md bg-slate-50 px-3 py-2 text-sm text-slate-600">{t("notebookPane.syncDetails.localStateChecking")}</p> : null}
-          {!loading && webRefreshState.status === "error" ? <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900" role="alert">{t("notebookPane.syncDetails.localStateUnavailable")}</p> : null}
-          {!loading && hasWebWork ? (
-            <section className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-              <p className="text-sm font-semibold text-slate-900">{t("notebookPane.syncDetails.localWork", { count: webWorkCount })}</p>
-              {webRefreshState.unqueuedDrafts > 0 ? <p className="mt-1 text-sm leading-5 text-slate-600">{t("notebookPane.syncDetails.recoveryDrafts", { count: webRefreshState.unqueuedDrafts })}</p> : null}
-              {webRefreshState.drafts.length > 0 ? (
-                <>
-                  <ul className="mt-3 space-y-2" aria-label={t("notebookPane.syncDetails.recoveryDraftList")}>
-                    {webRefreshState.drafts.map((draft) => (
-                      <li key={draft.memoId} className="rounded-md border border-slate-200 bg-white px-3 py-2">
-                        <p className="break-words text-sm font-semibold text-slate-900">{draft.title?.trim() || t("common.untitledMemo")}</p>
-                        <p className="mt-1 break-all text-xs text-slate-500 select-text">{t("notebookPane.syncDetails.memoId", { id: draft.memoId })}</p>
-                      </li>
-                    ))}
-                  </ul>
-                  <div className="mt-3 flex justify-end">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy || !isOnline || isSyncing || pushPaused}
-                      onClick={() => void runUploadRecoveryDrafts()}
-                    >
-                      {maintenanceBusy === "drafts" ? <LoaderCircle className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <CloudUpload className="mr-1.5 h-3.5 w-3.5" />}
-                      {maintenanceBusy === "drafts" ? t("notebookPane.syncDetails.uploadDraftsRunning") : t("notebookPane.syncDetails.uploadDrafts")}
-                    </Button>
-                  </div>
-                </>
-              ) : null}
-            </section>
-          ) : null}
-          {!loading && items.length === 0 && !globalIssue && webRefreshState.status === "ready" && !hasWebWork ? <p className="py-8 text-center text-sm text-slate-500">{t("notebookPane.syncDetails.empty")}</p> : null}
+            {error ? <p className="rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-700" role="alert">{error}</p> : null}
+            {draftRunResult ? (
+              <div
+                role="status"
+                className={cn(
+                  "rounded-md px-3 py-2 text-sm",
+                  draftRunResult.remaining === 0 ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-900",
+                )}
+              >
+                <p className="font-medium">
+                  {draftRunResult.remaining === 0
+                    ? t("notebookPane.syncDetails.uploadDraftsDone", { count: draftRunResult.cleared })
+                    : t("notebookPane.syncDetails.uploadDraftsPartial", { uploaded: draftRunResult.cleared, remaining: draftRunResult.remaining })}
+                </p>
+                {draftRunResult.remaining > 0
+                  ? <p className="mt-1 text-xs leading-5">{t("notebookPane.syncDetails.uploadDraftsRemainingHint")}</p>
+                  : null}
+              </div>
+            ) : null}
+            {loading ? <LoadingIndicator label={t("common.loading")} centered className="py-8" /> : null}
+            {!loading && webRefreshState.status === "loading" ? <p className="rounded-md bg-slate-50 px-3 py-2 text-sm text-slate-600">{t("notebookPane.syncDetails.localStateChecking")}</p> : null}
+            {!loading && webRefreshState.status === "error" ? <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900" role="alert">{t("notebookPane.syncDetails.localStateUnavailable")}</p> : null}
+            {!loading && hasWebWork ? (
+              <CollapsibleSection
+                className="bg-slate-50/70"
+                open={sectionsOpen.localWork}
+                title={t("notebookPane.syncDetails.localWorkTitle")}
+                badge={webWorkCount}
+                onToggle={() => toggleSection("localWork")}
+              >
+                <p className="text-sm leading-5 text-slate-600">{t("notebookPane.syncDetails.localWork", { count: webWorkCount })}</p>
+                {webRefreshState.unqueuedDrafts > 0 ? <p className="mt-1 text-sm leading-5 text-slate-600">{t("notebookPane.syncDetails.recoveryDrafts", { count: webRefreshState.unqueuedDrafts })}</p> : null}
+                {webRefreshState.drafts.length > 0 ? (
+                  <>
+                    <ul className="mt-3 space-y-2" aria-label={t("notebookPane.syncDetails.recoveryDraftList")}>
+                      {webRefreshState.drafts.map((draft) => (
+                        <li key={draft.memoId} className="rounded-md border border-slate-200 bg-white px-3 py-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="break-words text-sm font-semibold text-slate-900">{draft.title?.trim() || t("common.untitledMemo")}</p>
+                              <p className="mt-1 break-all text-xs text-slate-500 select-text">{t("notebookPane.syncDetails.memoId", { id: draft.memoId })}</p>
+                            </div>
+                            {onOpenMemo ? (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="shrink-0 px-2"
+                                onClick={() => { onOpenChange(false); onOpenMemo(draft.memoId); }}
+                              >
+                                <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
+                                {t("notebookPane.syncDetails.openDraftMemo")}
+                              </Button>
+                            ) : null}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="mt-3 flex justify-end">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy || !isOnline || isSyncing || pushPaused}
+                        onClick={() => void runUploadRecoveryDrafts()}
+                      >
+                        {maintenanceBusy === "drafts" ? <LoaderCircle className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <CloudUpload className="mr-1.5 h-3.5 w-3.5" />}
+                        {maintenanceBusy === "drafts" ? t("notebookPane.syncDetails.uploadDraftsRunning") : t("notebookPane.syncDetails.uploadDrafts")}
+                      </Button>
+                    </div>
+                  </>
+                ) : null}
+              </CollapsibleSection>
+            ) : null}
+            {!loading && items.length === 0 && !globalIssue && webRefreshState.status === "ready" && !hasWebWork ? <p className="py-8 text-center text-sm text-slate-500">{t("notebookPane.syncDetails.empty")}</p> : null}
 
-          <div className="space-y-3">
+            <div className="space-y-3">
             {globalIssue ? (
               <section className="rounded-lg border border-amber-200 bg-amber-50/60 p-4">
                 <div className="flex items-start gap-3">
@@ -394,24 +529,31 @@ export const DesktopSyncIssuesDialog = ({
                 </div>
               </section>
             ) : null}
-            {items.some((item) => item.status === "pending" || item.status === "syncing") ? (
-              <section className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-sm font-semibold text-slate-900">
-                    {t("notebookPane.syncDetails.pendingWork", { count: items.filter((item) => item.status === "pending" || item.status === "syncing").length })}
-                  </p>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy || !isOnline || isSyncing || pushPaused}
-                    onClick={() => void syncNowAndReload()}
-                  >
-                    <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-                    {t("notebookPane.syncNow")}
-                  </Button>
-                </div>
-              </section>
-            ) : null}
+            </div>
+            {items.length > 0 ? (
+              <CollapsibleSection
+                title={t("notebookPane.syncDetails.queueTitle")}
+                badge={items.length}
+                open={sectionsOpen.queue}
+                onToggle={() => toggleSection("queue")}
+              >
+                {items.some((item) => item.status === "pending" || item.status === "syncing") ? (
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-sm font-semibold text-slate-900">
+                      {t("notebookPane.syncDetails.pendingWork", { count: items.filter((item) => item.status === "pending" || item.status === "syncing").length })}
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || !isOnline || isSyncing || pushPaused}
+                      onClick={() => void syncNowAndReload()}
+                    >
+                      <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                      {t("notebookPane.syncNow")}
+                    </Button>
+                  </div>
+                ) : null}
+                <div className="space-y-3">
             {items.map((item) => {
               const active = item.status === "pending" || item.status === "syncing";
               const recoverable = isRecoverableMissingMemo(item);
@@ -432,9 +574,24 @@ export const DesktopSyncIssuesDialog = ({
                         <ul className="mt-3 space-y-2" aria-label={t("notebookPane.syncDetails.affectedMemos")}>
                           {memosByItemId[item.id].map((memo) => (
                             <li key={memo.memoId} className="rounded-md border border-amber-200/70 bg-white/60 px-3 py-2">
-                              <p className="whitespace-pre-wrap break-words text-sm font-semibold text-slate-900">{memo.title === null ? t("notebookPane.syncDetails.unavailableMemo") : memo.title.trim() || t("common.untitledMemo")}</p>
-                              {memo.notebookId ? <p className="mt-1 break-words text-xs text-slate-600">{t("notebookPane.syncDetails.notebookPath", { path: notebookPaths.get(memo.notebookId) ?? memo.notebookId })}</p> : null}
-                              <p className="mt-1 break-all text-xs text-slate-500 select-text">{t("notebookPane.syncDetails.memoId", { id: memo.memoId })}</p>
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="whitespace-pre-wrap break-words text-sm font-semibold text-slate-900">{memo.title === null ? t("notebookPane.syncDetails.unavailableMemo") : memo.title.trim() || t("common.untitledMemo")}</p>
+                                  {memo.notebookId ? <p className="mt-1 break-words text-xs text-slate-600">{t("notebookPane.syncDetails.notebookPath", { path: notebookPaths.get(memo.notebookId) ?? memo.notebookId })}</p> : null}
+                                  <p className="mt-1 break-all text-xs text-slate-500 select-text">{t("notebookPane.syncDetails.memoId", { id: memo.memoId })}</p>
+                                </div>
+                                {memo.title !== null && onOpenMemo ? (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="shrink-0 px-2"
+                                    onClick={() => { onOpenChange(false); onOpenMemo(memo.memoId); }}
+                                  >
+                                    <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
+                                    {t("notebookPane.syncDetails.openDraftMemo")}
+                                  </Button>
+                                ) : null}
+                              </div>
                             </li>
                           ))}
                         </ul>
@@ -480,11 +637,16 @@ export const DesktopSyncIssuesDialog = ({
                 </section>
               );
             })}
-          </div>
+                </div>
+              </CollapsibleSection>
+            ) : null}
 
-          <section className="min-w-0 rounded-lg border border-slate-200 p-4">
-            <p className="text-sm font-semibold text-slate-900">{t("notebookPane.syncDetails.maintenanceTitle")}</p>
-            <p className="mt-1 text-xs leading-5 text-slate-500">{t("notebookPane.syncDetails.maintenanceHint")}</p>
+            <CollapsibleSection
+              title={t("notebookPane.syncDetails.maintenanceTitle")}
+              open={sectionsOpen.maintenance}
+              onToggle={() => toggleSection("maintenance")}
+            >
+              <p className="text-xs leading-5 text-slate-500">{t("notebookPane.syncDetails.maintenanceHint")}</p>
             <div ref={memoUploadRow} className="mt-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <div className="min-w-0 flex-1 basis-48 text-sm">
                 {currentMemo && <p className="break-words font-medium">{currentMemo.title?.trim() || t("common.untitledMemo")}</p>}
@@ -535,7 +697,7 @@ export const DesktopSyncIssuesDialog = ({
                 {t("notebookPane.syncDetails.uploadAllResult", { uploaded: uploadResult.uploaded, skipped: uploadResult.skipped, failed: uploadResult.failed })}
               </p>
             ) : null}
-          </section>
+            </CollapsibleSection>
 
           <DialogFooter className="gap-2 sm:justify-between">
             <Button
@@ -551,6 +713,7 @@ export const DesktopSyncIssuesDialog = ({
             </Button>
             <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>{t("common.close")}</Button>
           </DialogFooter>
+          </div>
         </DialogContent>
       </Dialog>
 
