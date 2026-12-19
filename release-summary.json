@@ -1,20 +1,17 @@
 {
-  "version": "1.123.0",
+  "version": "1.124.0",
   "changes": {
     "en-US": [
-      "Sync details now list pending and uploading items with status hints instead of hiding work behind an unexplained count",
-      "Local recovery drafts are listed with titles and IDs and can be uploaded with one click",
-      "The update-blocked dialog offers a shortcut that opens sync details directly"
+      "\"Upload these local drafts\" now actually settles them: drafts confirmed on the server are removed, the result and remaining count are reported, and pausing \"pull from server\" no longer strands confirmation",
+      "Sync details sections collapse and remember the choice, the title row stays pinned while scrolling, and drafts or queue items can open their note directly"
     ],
     "zh-CN": [
-      "同步详情现在列出待同步与上传中的条目及状态提示，不再只显示一个数字",
-      "本地恢复草稿会列出标题和 ID，并可一键上传",
-      "更新被拦截的弹窗新增了直接打开同步详情的入口"
+      "「上传这些本地草稿」现在会真正完成清理：服务器已确认的草稿自动删除，上传后显示处理结果和剩余数量；暂停「从服务器拉取」时不再卡住草稿确认",
+      "同步详情支持分块展开收起并记住选择，标题行固定不随内容滚动；草稿和队列条目可以直接打开对应笔记"
     ],
     "ja": [
-      "同期詳細に、同期待ちとアップロード中の項目が状態ヒント付きで一覧表示され、説明のないカウントの裏に隠れなくなりました",
-      "ローカル復元用下書きがタイトルと ID 付きで一覧表示され、ワンクリックでアップロードできます",
-      "更新がブロックされたダイアログに、同期詳細を直接開くショートカットが追加されました"
+      "「これらのローカル下書きをアップロード」が実際に完了するようになりました。サーバーで確認された下書きは削除され、結果と残数が表示されます。「サーバーから取得」の一時停止中でも確認が止まりません",
+      "同期の詳細はセクションごとに折りたたみでき（選択を記憶）、タイトル行はスクロールしても固定され、下書きやキューの項目から直接ノートを開けます"
     ]
   }
 }
