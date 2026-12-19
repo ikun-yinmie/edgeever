@@ -162,6 +162,7 @@ interface EdgeEverDesktopBridge {
   installUpdate(): Promise<DesktopUpdateInstallResult>;
   relaunch?(): Promise<{ scheduled: boolean }>;
   onUpdateStatus(callback: (status: DesktopUpdateStatus) => void): () => void;
+  onOpenSyncDetails?: (callback: () => void) => () => void;
   onUpdateInstallPrepare?(
     callback: () => Promise<DesktopUpdateInstallPreparation>,
   ): () => void;

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { liveQuery } from "dexie";
 import { summarizeSyncQueue, type SyncQueueSummary } from "@edgeever/shared";
 import { localDb } from "@/lib/local-db";
-import { mergeDesktopSyncSummary, readWebRefreshState } from "@/lib/refresh-state";
+import { mergeDesktopSyncSummary, readWebRefreshState, type RefreshDraftSummary } from "@/lib/refresh-state";
 import { getActiveSyncScope } from "@/lib/sync-preferences";
 import { MEMO_ID_REMAPPED_EVENT } from "@/lib/sync-events";
 
@@ -11,6 +11,7 @@ export type DesktopWebRefreshState = {
   status: "loading" | "ready" | "error";
   summary: SyncQueueSummary;
   unqueuedDrafts: number;
+  drafts: RefreshDraftSummary[];
 };
 
 const emptySummary = (): SyncQueueSummary => ({ total: 0, pending: 0, syncing: 0, conflict: 0, error: 0 });
@@ -20,6 +21,7 @@ const loadingState = (scope: string): DesktopWebRefreshState => ({
   status: "loading",
   summary: emptySummary(),
   unqueuedDrafts: 0,
+  drafts: [],
 });
 
 /**
@@ -67,14 +69,18 @@ export const observeDesktopWebRefreshState = (
         ]);
         const scopedQueue = queue.filter((item) => item.scope === scope || (!item.scope && memoIds.has(item.memoId)));
         const scopedDrafts = drafts.filter((draft) => memoIds.has(draft.memoId));
-        return { summary: summarizeSyncQueue(scopedQueue), unqueuedDrafts: scopedDrafts.length };
+        return {
+          summary: summarizeSyncQueue(scopedQueue),
+          unqueuedDrafts: scopedDrafts.length,
+          drafts: scopedDrafts.map(({ memoId, title, updatedAt }) => ({ memoId, title, updatedAt })),
+        };
       }).subscribe({
         next: (state) => {
           if (active && currentGeneration === generation) publish({ scope, status: "ready", ...state });
         },
         error: () => {
           if (active && currentGeneration === generation) {
-            publish({ scope, status: "error", summary: emptySummary(), unqueuedDrafts: 0 });
+            publish({ scope, status: "error", summary: emptySummary(), unqueuedDrafts: 0, drafts: [] });
           }
         },
       });
@@ -85,7 +91,7 @@ export const observeDesktopWebRefreshState = (
       }
     } catch {
       if (active && currentGeneration === generation) {
-        publish({ scope, status: "error", summary: emptySummary(), unqueuedDrafts: 0 });
+        publish({ scope, status: "error", summary: emptySummary(), unqueuedDrafts: 0, drafts: [] });
       }
     }
   };
@@ -113,7 +119,7 @@ export const useDesktopSyncPresentation = (nativeSummary: SyncQueueSummary, scop
   }, [scope, isDesktop]);
 
   const currentWebState = !isDesktop
-    ? { scope, status: "ready" as const, summary: emptySummary(), unqueuedDrafts: 0 }
+    ? { scope, status: "ready" as const, summary: emptySummary(), unqueuedDrafts: 0, drafts: [] }
     : webState.scope === scope ? webState : loadingState(scope);
   const ready = !isDesktop || currentWebState.status === "ready";
   const summary = !isDesktop

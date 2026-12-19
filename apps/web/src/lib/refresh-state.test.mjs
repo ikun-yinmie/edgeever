@@ -14,7 +14,7 @@ test("refresh summary includes all scoped operations, legacy notes and unqueued 
     {id:"b",memoId:"b",scope:"two",kind:"memo.update",status:"error"},
   ]);
   await localDb.drafts.bulkPut([{memoId:"draft",title:"unsaved"},{memoId:"b",title:"other account"}]);
-  expect(await readWebRefreshState("one")).toMatchObject({summary:{total:2,conflict:1,pending:1,error:0},unqueuedDrafts:1});
+  expect(await readWebRefreshState("one")).toMatchObject({summary:{total:2,conflict:1,pending:1,error:0},unqueuedDrafts:1,drafts:[{memoId:"draft",title:"unsaved"}]});
   expect(await localDb.drafts.get("draft")).toBeDefined();
 });
 
@@ -35,6 +35,6 @@ test("desktop refresh counts sidecar-owned drafts without requiring a web memo m
   } } };
   await localDb.memos.put({id:"other-web-mirror",scope:"two"});
   await localDb.drafts.bulkPut([{memoId:"native-only",title:"must block"},{memoId:"other-web-mirror",title:"other account"}]);
-  expect(await readWebRefreshState("one")).toMatchObject({ summary: { total: 0 }, unqueuedDrafts: 1 });
+  expect(await readWebRefreshState("one")).toMatchObject({ summary: { total: 0 }, unqueuedDrafts: 1, drafts: [{ memoId: "native-only", title: "must block" }] });
   expect(await localDb.drafts.count()).toBe(2);
 });

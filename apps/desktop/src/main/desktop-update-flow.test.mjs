@@ -793,6 +793,9 @@ describe("desktop update flow", () => {
     expect(mainSource).toContain("prepareRendererForUpdateInstall");
     expect(mainSource).toContain('"desktop:update-install-prepare"');
     expect(mainSource).toContain('"desktop:update-install-prepared"');
+    expect(mainSource).toContain('"desktop:open-sync-details"');
+    expect(mainSource).toContain('"打开同步详情"');
+    expect(preloadSource).toContain("onOpenSyncDetails");
     expect(mainSource).toContain('writeDiagnostic("update.install-sync-blocked"');
     expect(preloadSource).toContain("onUpdateInstallPrepare");
     expect(updateGuardSource).toContain("flushEditorBeforeUpdateInstall");

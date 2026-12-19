@@ -29,6 +29,8 @@ import {
   type DesktopUploadAllResult,
 } from "@/lib/desktop-sync";
 import { getClientRuntimeDiagnostics } from "@/lib/system-diagnostics";
+import { flushEditorBeforeUpdateInstall } from "@/lib/update-install-flush";
+import { promoteRefreshDrafts } from "@/lib/refresh-drafts";
 import type { DesktopWebRefreshState } from "@/hooks/useDesktopSyncPresentation";
 
 const isRecoverableMissingMemo = (item: DesktopOutboxItem) => item.kind === "memo.update"
@@ -85,7 +87,7 @@ export const DesktopSyncIssuesDialog = ({
   const [discarding, setDiscarding] = useState<DesktopOutboxItem | null>(null);
   const [uploadingConflict, setUploadingConflict] = useState<DesktopOutboxItem | null>(null);
   const [recoveryNotebookId, setRecoveryNotebookId] = useState("");
-  const [maintenanceBusy, setMaintenanceBusy] = useState<"pull" | "upload" | null>(null);
+  const [maintenanceBusy, setMaintenanceBusy] = useState<"pull" | "upload" | "drafts" | null>(null);
   const [maintenanceProgress, setMaintenanceProgress] = useState<DesktopMaintenanceProgress | null>(null);
   const [pullConfirm, setPullConfirm] = useState(false);
   const [uploadConfirm, setUploadConfirm] = useState(false);
@@ -235,7 +237,7 @@ export const DesktopSyncIssuesDialog = ({
     void runAction(item, () => forceUploadDesktopSyncIssue(item));
   };
 
-  const retryGlobalIssue = async () => {
+  const syncNowAndReload = async () => {
     setWorkingGlobal(true);
     setError(null);
     try {
@@ -270,6 +272,27 @@ export const DesktopSyncIssuesDialog = ({
     } finally {
       memoUploadInFlight.current = false;
       setMemoBusy(null);
+    }
+  };
+
+  const runUploadRecoveryDrafts = async () => {
+    if (webRefreshState.drafts.length === 0) return;
+    setMaintenanceBusy("drafts");
+    setError(null);
+    try {
+      // Save an open editor first so the recovery copies cannot be uploaded
+      // underneath a newer in-memory edit.
+      await flushEditorBeforeUpdateInstall();
+      // Promote the recovery copies into the normal sync path, then only
+      // acknowledge them after the queue has completed and readback succeeds.
+      const acknowledgeDrafts = await promoteRefreshDrafts(syncScope);
+      await onSyncNow();
+      await acknowledgeDrafts();
+      await load();
+    } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : String(actionError));
+    } finally {
+      setMaintenanceBusy(null);
     }
   };
 
@@ -324,6 +347,29 @@ export const DesktopSyncIssuesDialog = ({
             <section className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
               <p className="text-sm font-semibold text-slate-900">{t("notebookPane.syncDetails.localWork", { count: webWorkCount })}</p>
               {webRefreshState.unqueuedDrafts > 0 ? <p className="mt-1 text-sm leading-5 text-slate-600">{t("notebookPane.syncDetails.recoveryDrafts", { count: webRefreshState.unqueuedDrafts })}</p> : null}
+              {webRefreshState.drafts.length > 0 ? (
+                <>
+                  <ul className="mt-3 space-y-2" aria-label={t("notebookPane.syncDetails.recoveryDraftList")}>
+                    {webRefreshState.drafts.map((draft) => (
+                      <li key={draft.memoId} className="rounded-md border border-slate-200 bg-white px-3 py-2">
+                        <p className="break-words text-sm font-semibold text-slate-900">{draft.title?.trim() || t("common.untitledMemo")}</p>
+                        <p className="mt-1 break-all text-xs text-slate-500 select-text">{t("notebookPane.syncDetails.memoId", { id: draft.memoId })}</p>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="mt-3 flex justify-end">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || !isOnline || isSyncing || pushPaused}
+                      onClick={() => void runUploadRecoveryDrafts()}
+                    >
+                      {maintenanceBusy === "drafts" ? <LoaderCircle className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <CloudUpload className="mr-1.5 h-3.5 w-3.5" />}
+                      {maintenanceBusy === "drafts" ? t("notebookPane.syncDetails.uploadDraftsRunning") : t("notebookPane.syncDetails.uploadDrafts")}
+                    </Button>
+                  </div>
+                </>
+              ) : null}
             </section>
           ) : null}
           {!loading && items.length === 0 && !globalIssue && webRefreshState.status === "ready" && !hasWebWork ? <p className="py-8 text-center text-sm text-slate-500">{t("notebookPane.syncDetails.empty")}</p> : null}
@@ -341,25 +387,45 @@ export const DesktopSyncIssuesDialog = ({
                   </div>
                 </div>
                 <div className="mt-3 flex justify-end">
-                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void retryGlobalIssue()}>
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void syncNowAndReload()}>
                     <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
                     {t("notebookPane.syncDetails.retry")}
                   </Button>
                 </div>
               </section>
             ) : null}
+            {items.some((item) => item.status === "pending" || item.status === "syncing") ? (
+              <section className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-sm font-semibold text-slate-900">
+                    {t("notebookPane.syncDetails.pendingWork", { count: items.filter((item) => item.status === "pending" || item.status === "syncing").length })}
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || !isOnline || isSyncing || pushPaused}
+                    onClick={() => void syncNowAndReload()}
+                  >
+                    <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                    {t("notebookPane.syncNow")}
+                  </Button>
+                </div>
+              </section>
+            ) : null}
             {items.map((item) => {
+              const active = item.status === "pending" || item.status === "syncing";
               const recoverable = isRecoverableMissingMemo(item);
               const lastAttemptAt = formatTime(item.updatedAt);
               const nextAttemptAt = item.retryable ? formatTime(item.nextAttemptAt) : null;
               return (
-                <section key={item.id} className="rounded-lg border border-amber-200 bg-amber-50/60 p-4">
+                <section key={item.id} className={active ? "rounded-lg border border-sky-200 bg-sky-50/60 p-4" : "rounded-lg border border-amber-200 bg-amber-50/60 p-4"}>
                   <div className="flex items-start gap-3">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                    {active ? <RefreshCw className={item.status === "syncing" ? "mt-0.5 h-4 w-4 shrink-0 animate-spin text-sky-700" : "mt-0.5 h-4 w-4 shrink-0 text-sky-700"} /> : <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />}
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span className="text-sm font-semibold text-slate-900">{t(operationLabelKey(item.kind), { defaultValue: item.kind })}</span>
-                        {item.status === "conflict" ? <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800">{t("notebookPane.syncDetails.conflict")}</span> : null}
+                        {active ? <span className="rounded bg-sky-100 px-1.5 py-0.5 text-xs font-medium text-sky-800">{t(`notebookPane.syncDetails.${item.status}`)}</span> : null}
+                        {!active && item.status === "conflict" ? <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800">{t("notebookPane.syncDetails.conflict")}</span> : null}
                         <span className="text-xs text-slate-500">{t("notebookPane.syncDetails.attempts", { count: item.attemptCount })}</span>
                       </div>
                       {memosByItemId[item.id]?.length ? (
@@ -373,7 +439,9 @@ export const DesktopSyncIssuesDialog = ({
                           ))}
                         </ul>
                       ) : null}
-                      <p className="mt-1 break-words text-sm text-amber-900">{item.lastError || t("notebookPane.syncDetails.unknownError")}</p>
+                      {item.lastError ? <p className="mt-1 break-words text-sm text-amber-900">{item.lastError}</p>
+                        : active ? <p className="mt-1 break-words text-sm text-sky-900">{t(`notebookPane.syncDetails.${item.status}Hint`)}</p>
+                          : <p className="mt-1 break-words text-sm text-amber-900">{t("notebookPane.syncDetails.unknownError")}</p>}
                       {item.lastErrorCode ? <p className="mt-1 text-xs text-slate-500">{t("notebookPane.syncDetails.errorCode", { code: item.lastErrorCode })}</p> : null}
                       {lastAttemptAt ? <p className="mt-1 text-xs text-slate-500">{t("notebookPane.syncDetails.lastAttempt", { time: lastAttemptAt })}</p> : null}
                       {nextAttemptAt ? <p className="mt-1 text-xs text-slate-500">{t("notebookPane.syncDetails.nextRetry", { time: nextAttemptAt })}</p> : null}
@@ -390,20 +458,24 @@ export const DesktopSyncIssuesDialog = ({
                         {t("notebookPane.syncDetails.recover")}
                       </Button>
                     )}
-                    {item.status === "conflict" && item.kind === "memo.update" ? (
+                    {!active && item.status === "conflict" && item.kind === "memo.update" ? (
                       <Button size="sm" variant="outline" disabled={busy} onClick={() => setUploadingConflict(item)}>
                         <CloudUpload className="mr-1.5 h-3.5 w-3.5" />
                         {t("notebookPane.syncDetails.uploadLocal")}
                       </Button>
                     ) : null}
-                    <Button size="sm" variant="outline" disabled={busy} onClick={() => void runAction(item, () => retryDesktopSyncIssue(item))}>
-                      <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-                      {t("notebookPane.syncDetails.retry")}
-                    </Button>
-                    <Button size="sm" variant="ghost" className="text-rose-700 hover:bg-rose-50 hover:text-rose-800" disabled={busy} onClick={() => setDiscarding(item)}>
-                      <Trash2 className="mr-1.5 h-3.5 w-3.5" />
-                      {t("notebookPane.syncDetails.discard")}
-                    </Button>
+                    {item.status === "error" ? (
+                      <Button size="sm" variant="outline" disabled={busy} onClick={() => void runAction(item, () => retryDesktopSyncIssue(item))}>
+                        <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                        {t("notebookPane.syncDetails.retry")}
+                      </Button>
+                    ) : null}
+                    {item.status !== "syncing" ? (
+                      <Button size="sm" variant="ghost" className="text-rose-700 hover:bg-rose-50 hover:text-rose-800" disabled={busy} onClick={() => setDiscarding(item)}>
+                        <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                        {t("notebookPane.syncDetails.discard")}
+                      </Button>
+                    ) : null}
                   </div>
                 </section>
               );

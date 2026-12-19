@@ -1076,12 +1076,18 @@ export const getDesktopSyncSummary = async () => createDesktopSyncSummary(
   lastGlobalSyncIssue,
 );
 
+const isDesktopSyncWorkItem = (item: DesktopOutboxItem) =>
+  item.status === "pending" || item.status === "syncing" || item.status === "error" || item.status === "conflict";
+
 export const createDesktopSyncIssueDetails = (
   items: DesktopOutboxItem[],
   globalIssue: DesktopGlobalSyncIssue | null,
 ) => ({
   globalIssue,
-  items: items.filter((item) => item.status === "error" || item.status === "conflict"),
+  // Pending work is not an error, but it is still the exact work that blocks
+  // an update. Keep it in the details response so the user can identify and
+  // sync the notes instead of seeing only an unexplained count.
+  items: items.filter(isDesktopSyncWorkItem),
 });
 
 export type DesktopSyncIssueMemo = {

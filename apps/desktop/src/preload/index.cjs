@@ -87,6 +87,11 @@ contextBridge.exposeInMainWorld("edgeeverDesktop", Object.freeze({
     ipcRenderer.on("desktop:update-status-changed", listener);
     return () => ipcRenderer.removeListener("desktop:update-status-changed", listener);
   },
+  onOpenSyncDetails: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on("desktop:open-sync-details", listener);
+    return () => ipcRenderer.removeListener("desktop:open-sync-details", listener);
+  },
   onUpdateInstallPrepare: (callback) => {
     const requests = new Map();
     let active = true;

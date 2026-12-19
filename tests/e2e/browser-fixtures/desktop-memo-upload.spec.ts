@@ -158,8 +158,9 @@ test.beforeEach(async ({ page }) => {
     }
   });
   await page.goto(origin);
-  await expect(page.getByRole("status")).toContainText("已同步");
-  await page.getByRole("status").getByRole("button", { name: "已同步" }).click();
+  const initialSyncStatus = page.getByRole("status").filter({ has: page.getByRole("button", { name: "已同步", exact: true }) });
+  await expect(initialSyncStatus).toBeVisible();
+  await initialSyncStatus.getByRole("button", { name: "已同步", exact: true }).click();
   await expect(details(page)).toContainText("同步维护");
 });
 
@@ -175,6 +176,9 @@ test("shows scoped web work and recovery drafts without native conflict actions"
   await status.getByRole("button").first().click();
   await expect(details(page)).toContainText("本地还有 3 项同步工作");
   await expect(details(page)).toContainText("1 份本地恢复草稿尚未确认已保存到服务器");
+  await expect(details(page)).toContainText("recovery copy");
+  await expect(details(page).getByRole("list", { name: "本地恢复草稿", exact: true })).toContainText("recovery copy");
+  await expect(details(page).getByRole("button", { name: "上传这些本地草稿", exact: true })).toBeVisible();
   await expect(details(page)).not.toContainText("当前没有需要处理的同步项");
   await details(page).getByRole("button", { name: "关闭", exact: true }).click();
 

@@ -111,6 +111,7 @@ test("sync details identify each conflicting note without exposing its content i
   await expect(affectedLists.nth(3)).toContainText("笔记标题不可用");
   await expect(affectedLists.nth(3)).toContainText("笔记 ID：sync-memo-missing");
   await expect(dialog.getByText("同步冲突", { exact: true })).toHaveCount(3);
+  await expect(dialog.getByRole("button", { name: "立即重试", exact: true })).toHaveCount(1);
   await dialog.getByRole("button", { name: "反馈问题", exact: true }).click();
   const feedback = page.getByRole("dialog", { name: "意见反馈", exact: true });
   await expect(feedback).toBeVisible();

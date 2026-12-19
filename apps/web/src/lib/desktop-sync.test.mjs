@@ -277,7 +277,7 @@ describe("desktop sync failure handling", () => {
     };
     try {
       const details = await getDesktopSyncIssues();
-      expect(details.items).toEqual(items.slice(0, 3));
+      expect(details.items).toEqual(items);
       expect(details.memosByItemId).toEqual({
         1: [{ memoId: "memo-1", title: "Private draft title", notebookId: "notebook-1" }],
         2: [
@@ -286,9 +286,10 @@ describe("desktop sync failure handling", () => {
           { memoId: "memo-missing", title: null, notebookId: null },
         ],
         3: [{ memoId: "memo-missing", title: "", notebookId: "notebook-1" }],
+        4: [{ memoId: "memo-pending", title: "Ignore pending", notebookId: "notebook-1" }],
       });
       const reads = requests.filter(([method]) => method === "memo.get");
-      expect(reads).toHaveLength(3);
+      expect(reads).toHaveLength(4);
       expect(reads.every(([, params]) => params.includeDeleted === true)).toBe(true);
       expect(JSON.stringify(details.memosByItemId)).not.toContain("Private body");
       const diagnostics = createDesktopSyncDiagnosticText(details.items);

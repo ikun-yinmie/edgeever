@@ -423,6 +423,7 @@ const SyncStatusBar = ({
   const nativeSummary = summary;
   const { summary: displaySummary, webState } = useDesktopSyncPresentation(nativeSummary, syncScope);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  useEffect(() => window.edgeeverDesktop?.onOpenSyncDetails?.(() => setDetailsOpen(true)), []);
   const [uploadConfirmOpen, setUploadConfirmOpen] = useState(false);
   const webStateReady = webState.status === "ready";
   const hasWebConflict = webStateReady && webState.summary.conflict > 0;

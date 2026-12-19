@@ -1714,14 +1714,19 @@ const showUpdateSyncBlockedDialog = async (preparation) => {
     : (isChinese
         ? "本地笔记尚未确认同步到服务器，已取消本次重启。请检查网络后重试。"
         : "Local notes could not be confirmed as synced, so the restart was cancelled. Check the connection and try again.");
-  await dialog.showMessageBox(mainWindow, {
+  const result = await dialog.showMessageBox(mainWindow, {
     type: "warning",
     title: isChinese ? "更新前同步未完成" : "Sync incomplete before update",
     message: isChinese ? "已取消重启，以免丢失笔记" : "Restart cancelled to protect your notes",
     detail,
-    buttons: [isChinese ? "知道了" : "OK"],
+    buttons: isChinese ? ["知道了", "打开同步详情"] : ["OK", "Open sync details"],
+    defaultId: 1,
+    cancelId: 0,
     noLink: true,
   });
+  if (result.response === 1 && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("desktop:open-sync-details");
+  }
 };
 
 const installDownloadedUpdate = async () => {

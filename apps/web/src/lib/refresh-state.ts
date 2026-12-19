@@ -1,6 +1,8 @@
 import { summarizeSyncQueue } from "@edgeever/shared";
-import { localDb } from "./local-db";
+import { localDb, type LocalDraft } from "./local-db";
 import { readDesktopRefreshMemoIds } from "./refresh-drafts";
+
+export type RefreshDraftSummary = Pick<LocalDraft, "memoId" | "title" | "updatedAt">;
 
 type RefreshSummary = { total: number; pending: number; syncing: number; conflict: number; error: number };
 
@@ -25,8 +27,10 @@ export const readWebRefreshState = async (scope: string) => {
     const queue = (await localDb.syncQueue.toArray()).filter((item) => item.scope === scope || (!item.scope && memoIds.has(item.memoId)));
     // A draft is not an acknowledgement. Do not silently discard one merely
     // because an older queue row for the same memo has already been uploaded.
-    const drafts = (await localDb.drafts.toArray()).filter((draft) => memoIds.has(draft.memoId));
-    return { summary: summarizeSyncQueue(queue), unqueuedDrafts: drafts.length, memoIds };
+    const drafts = (await localDb.drafts.toArray())
+      .filter((draft) => memoIds.has(draft.memoId))
+      .map(({ memoId, title, updatedAt }): RefreshDraftSummary => ({ memoId, title, updatedAt }));
+    return { summary: summarizeSyncQueue(queue), unqueuedDrafts: drafts.length, drafts, memoIds };
   },
   );
 };
