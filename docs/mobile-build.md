@@ -42,6 +42,39 @@ builds:
 bun run build:android:fast:local
 ```
 
+## Fork releases (Windows, Linux, and a GitHub Android APK)
+
+This fork publishes Windows and Linux desktop installers plus a directly
+installable arm64 APK, without Google Play or iOS store delivery. The release
+command handles the whole Draft:
+
+```sh
+EDGE_EVER_WINDOWS_UPDATE_SIGNING_KEY="$HOME/.config/edgeever/windows-update-signing-key.pem" \
+ANDROID_SDK_ROOT="$HOME/tools/android-sdk" \
+bun run release -- --repository ikun-yinmie/edgeever --github-android --bump minor ...
+```
+
+`--github-android` keeps the Android rebuild plan (so `expo.version` and
+`android.versionCode` move together with the pinned metadata test) while forcing
+iOS delivery to reuse. When the audited change range includes mobile runtime
+code, shared code used by mobile, or native configuration, the release builds the
+APK locally from the release commit with
+`bun run build:android:apk:local`, verifies its package name, `versionName`,
+`versionCode`, and `arm64-v8a` native code, and uploads it to the Draft as
+`edgeever-android-<tag>-arm64-v8a.apk`. The Draft gate then re-downloads that
+asset, requires exactly one signer whose certificate matches this fork's upload
+key
+`e800ac6f71d12ddb80ceb2b03845d38e49d12b8dd9886c8138f7b2464687f462`, and refuses
+to publish when the APK is missing, renamed, or built from another commit. A
+missing APK therefore fails closed and leaves the Release in Draft.
+
+If the audited range does not touch the mobile binary, the previous verified APK
+is kept as-is (original filename and checksum) and only its continuity is
+checked; the release then never renames an older binary to the current version.
+
+Physical-device acceptance of the Android build stays with the maintainer and is
+not part of this automation.
+
 ## Release Builds
 
 ### GitHub Release APK

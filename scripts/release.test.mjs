@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
+  androidReleaseAssetName,
+  assertAndroidApkMatchesRelease,
   auditReleaseCommitCoverage,
   buildIssueBody,
   buildReleaseNotes,
@@ -9,6 +11,7 @@ import {
   checkpointRunIds,
   draftRunResumeAction,
   nextVersion,
+  parseAndroidApkBadging,
   parseReleaseCheckpoint,
   updateIosMarketingVersion,
   updateIosProjectMarketingVersion,
@@ -19,6 +22,7 @@ import {
   recordCheckpointRun,
   RELEASE_WORKFLOWS,
   RELEASE_VALIDATIONS,
+  resolveReleasePlans,
   resolveReleaseVersion,
   reusedAssetMatches,
   selectPublishedDmg,
@@ -240,8 +244,12 @@ describe("release automation", () => {
 
   test("runs the complete project regression suite before release", () => {
     expect(RELEASE_VALIDATIONS).toContainEqual({
-      label: "Project regression tests",
-      args: ["run", "test"],
+      label: "Project bulk regression tests",
+      args: ["run", "test:bulk", "--timeout", "30000"],
+    });
+    expect(RELEASE_VALIDATIONS).toContainEqual({
+      label: "Project integration tests",
+      args: ["run", "test:integration", "--timeout", "180000"],
     });
   });
 
@@ -338,17 +346,83 @@ describe("release automation", () => {
     ])).toMatchObject({ installDesktop: true });
   });
 
-  test("can ship only the Windows and Linux desktop clients", () => {
+  test("can ship Windows, Linux, and a GitHub Android APK without store delivery", () => {
     expect(parseReleaseArgs([
-      "--issue-title", "Desktop release",
+      "--issue-title", "Android GitHub release",
       "--bump", "minor",
       "--label", "enhancement",
-      "--change-en", "Ship a desktop release.",
-      "--change-zh", "发布桌面版。",
-      "--change-locale", "ja:デスクトップ版をリリースします。",
+      "--change-en", "Ship the advanced memo search.",
+      "--change-zh", "发布高级笔记搜索。",
+      "--change-locale", "ja:高度なノート検索をリリースします。",
+      "--change-commit", "abc1234",
+      "--github-android",
+    ])).toMatchObject({ githubAndroid: true, desktopOnly: false });
+  });
+
+  test("rejects contradictory desktop-only and GitHub Android release scopes", () => {
+    expect(() => parseReleaseArgs([
+      "--issue-title", "Conflicting release",
+      "--bump", "minor",
+      "--label", "enhancement",
+      "--change-en", "Ship a release.",
+      "--change-zh", "发布版本。",
+      "--change-locale", "ja:バージョンをリリースします。",
       "--change-commit", "abc1234",
       "--desktop-only",
-    ])).toMatchObject({ desktopOnly: true });
+      "--github-android",
+    ])).toThrow("cannot be combined");
+  });
+
+  test("keeps Android rebuilds but skips iOS delivery for GitHub Android releases", () => {
+    const changedFiles = [
+      "apps/mobile/app.json",
+      "packages/shared/src/memo-search.ts",
+      "apps/web/src/components/EditorPane.tsx",
+    ];
+    const githubAndroid = resolveReleasePlans({ changedFiles, githubAndroid: true });
+    expect(githubAndroid.desktopPlan.rebuild).toBe(true);
+    expect(githubAndroid.mobilePlan.rebuild).toBe(true);
+    expect(githubAndroid.iosPlan.rebuild).toBe(false);
+
+    const desktopOnly = resolveReleasePlans({ changedFiles, desktopOnly: true });
+    expect(desktopOnly.desktopPlan.rebuild).toBe(true);
+    expect(desktopOnly.mobilePlan.rebuild).toBe(false);
+    expect(desktopOnly.iosPlan.rebuild).toBe(false);
+
+    const fullScope = resolveReleasePlans({ changedFiles });
+    expect(fullScope.mobilePlan.rebuild).toBe(true);
+    expect(fullScope.iosPlan.rebuild).toBe(true);
+  });
+
+  test("reads Android APK package metadata for the Draft gate", () => {
+    const output = [
+      "package: name='org.edgeever.mobile' versionCode='217' versionName='1.125.0' platformBuildVersionName='16'",
+      "sdkVersion:'24'",
+      "native-code: 'arm64-v8a'",
+    ].join("\n");
+    const badging = parseAndroidApkBadging(output);
+    expect(badging).toEqual({
+      packageName: "org.edgeever.mobile",
+      versionCode: 217,
+      versionName: "1.125.0",
+      abis: ["arm64-v8a"],
+    });
+    expect(assertAndroidApkMatchesRelease({
+      badging, version: "1.125.0", versionCode: 217,
+    })).toBe(badging);
+    expect(() => assertAndroidApkMatchesRelease({
+      badging, version: "1.124.0", versionCode: 217,
+    })).toThrow("versionName");
+    expect(() => assertAndroidApkMatchesRelease({
+      badging, version: "1.125.0", versionCode: 216,
+    })).toThrow("versionCode");
+    expect(() => assertAndroidApkMatchesRelease({
+      badging: { ...badging, abis: ["armeabi-v7a"] }, version: "1.125.0", versionCode: 217,
+    })).toThrow("arm64-v8a");
+    expect(() => assertAndroidApkMatchesRelease({
+      badging: { ...badging, packageName: "com.example.mobile" }, version: "1.125.0", versionCode: 217,
+    })).toThrow("package");
+    expect(androidReleaseAssetName("v1.125.0")).toBe("edgeever-android-v1.125.0-arm64-v8a.apk");
   });
 
   test("requires Japanese App Store What's New", () => {

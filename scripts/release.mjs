@@ -3,10 +3,12 @@ import {
 } from "node:crypto";
 import {
   createReadStream,
+  copyFileSync,
   existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -36,7 +38,11 @@ export const RELEASE_WORKFLOWS = {
 };
 
 export const RELEASE_VALIDATIONS = [
-  { label: "Project regression tests", args: ["run", "test"] },
+  // The slow-disk NTFS checkout plus Docker/wrangler round-trips exceed Bun's
+  // default 5s per-test timeout here, which used to abort a release with false
+  // reds. Keep the same suites but give them explicit timeouts.
+  { label: "Project bulk regression tests", args: ["run", "test:bulk", "--timeout", "30000"] },
+  { label: "Project integration tests", args: ["run", "test:integration", "--timeout", "180000"] },
   { label: "Web typecheck", args: ["run", "typecheck"] },
   { label: "Mobile typecheck", args: ["run", "typecheck:mobile"] },
   { label: "Web build", args: ["run", "build:web"] },
@@ -85,6 +91,7 @@ Options:
   --change-commit <sha,...>  Commits covered by the corresponding bilingual bullet
   --ignore-commit <sha:why>  Explicitly exclude a non-user-facing commit; may be repeated
   --desktop-only            Release only the Windows and Linux desktop clients; skip Android/iOS store delivery
+  --github-android          Release Windows/Linux plus a GitHub Android APK; skip Play and iOS delivery
   --install-desktop          Install and launch the final DMG after publication
   --dry-run                  Print the plan and generated notes without mutations
   --help                     Show this help
@@ -102,6 +109,7 @@ export const parseReleaseArgs = (argv) => {
     changeCommits: [],
     ignoredCommits: [],
     desktopOnly: false,
+    githubAndroid: false,
     installDesktop: false,
     dryRun: false,
     help: false,
@@ -127,6 +135,10 @@ export const parseReleaseArgs = (argv) => {
     }
     if (argument === "--desktop-only") {
       options.desktopOnly = true;
+      continue;
+    }
+    if (argument === "--github-android") {
+      options.githubAndroid = true;
       continue;
     }
     if (argument === "--dry-run") {
@@ -156,6 +168,9 @@ export const parseReleaseArgs = (argv) => {
 
   if (options.help) {
     return options;
+  }
+  if (options.desktopOnly && options.githubAndroid) {
+    throw new Error("--desktop-only and --github-android cannot be combined.");
   }
   if (!/^[^/\s]+\/[^/\s]+$/.test(options.repository)) {
     throw new Error("--repository must use owner/name format.");
@@ -349,6 +364,67 @@ export const resolveReleaseVersion = ({
   };
 };
 
+export const resolveReleasePlans = ({
+  changedFiles,
+  desktopOnly = false,
+  githubAndroid = false,
+}) => {
+  const desktopPlan = planNativeRelease("desktop", changedFiles);
+  const plannedMobilePlan = planNativeRelease("mobile", changedFiles);
+  const plannedIosPlan = planNativeRelease("ios", changedFiles);
+  return {
+    desktopPlan,
+    // This fork ships Windows and Linux desktop clients plus a GitHub-distributed
+    // Android APK. Store delivery needs the mobile/iOS pipelines, which are absent
+    // here, so desktop-only releases must not treat shared-package changes as a
+    // mobile rebuild, and GitHub Android releases never dispatch iOS delivery.
+    mobilePlan: desktopOnly ? { ...plannedMobilePlan, rebuild: false } : plannedMobilePlan,
+    iosPlan: desktopOnly || githubAndroid
+      ? { ...plannedIosPlan, rebuild: false }
+      : plannedIosPlan,
+  };
+};
+
+export const androidReleaseAssetName = (tag) =>
+  `edgeever-android-${tag}-arm64-v8a.apk`;
+
+export const parseAndroidApkBadging = (output) => {
+  const text = String(output);
+  const match = /^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'/m.exec(text);
+  if (!match) {
+    throw new Error("Unable to read the Android APK package metadata.");
+  }
+  const nativeCode = /^native-code:\s*(.+)$/m.exec(text)?.[1] ?? "";
+  return {
+    packageName: match[1],
+    versionCode: Number(match[2]),
+    versionName: match[3],
+    abis: [...nativeCode.matchAll(/'([^']+)'/g)].map((entry) => entry[1]),
+  };
+};
+
+export const assertAndroidApkMatchesRelease = ({
+  badging,
+  version = null,
+  versionCode = null,
+  packageName = "org.edgeever.mobile",
+  abi = "arm64-v8a",
+}) => {
+  if (badging.packageName !== packageName) {
+    throw new Error(`Draft Android APK package is ${badging.packageName}, expected ${packageName}.`);
+  }
+  if (version && badging.versionName !== version) {
+    throw new Error(`Draft Android APK versionName is ${badging.versionName}, expected ${version}.`);
+  }
+  if (Number.isInteger(versionCode) && badging.versionCode !== versionCode) {
+    throw new Error(`Draft Android APK versionCode is ${badging.versionCode}, expected ${versionCode}.`);
+  }
+  if (!badging.abis.includes(abi)) {
+    throw new Error(`Draft Android APK does not contain the ${abi} native code.`);
+  }
+  return badging;
+};
+
 export const buildReleaseTitle = (tag) => {
   if (!/^v\d+\.\d+\.\d+$/.test(tag)) {
     throw new Error(`Expected a stable vX.Y.Z tag, received: ${tag}`);
@@ -356,7 +432,7 @@ export const buildReleaseTitle = (tag) => {
   return tag;
 };
 
-export const buildIssueBody = ({ changesEn, changesZh, commitCoverageAudit }) => [
+export const buildIssueBody = ({ changesEn, changesZh, commitCoverageAudit, githubAndroid = false }) => [
   "## Summary",
   "",
   ...changesEn.map((change) => `- ${change}`),
@@ -380,6 +456,9 @@ export const buildIssueBody = ({ changesEn, changesZh, commitCoverageAudit }) =>
   "",
   "- Required type checks, Web build, and native release planning tests pass.",
   "- The Draft Release contains an audited unsigned Windows x64 Preview with an independently signed update manifest and a Linux x64 AppImage Preview with verified updater metadata, checksum, and cross-version installation.",
+  ...(githubAndroid
+    ? ["- The Draft Release contains the arm64 Android APK built from the release commit with this fork's upload certificate and a matching package version."]
+    : []),
   "- Post-publication native asset audits pass.",
 ].join("\n");
 
@@ -607,6 +686,19 @@ const updateReleaseVersions = ({
     mobileConfig.expo.android.versionCode += 1;
     writeJson("apps/mobile/app.json", mobileConfig);
     changedPaths.push("apps/mobile/app.json");
+    // The mobile metadata test pins the current Android build code, so the
+    // release commit must move the pin together with app.json instead of
+    // leaving main with a failing test until a follow-up chore commit.
+    const mobileMetadataTestPath = "apps/mobile/src/lib/mobile-update-config.test.ts";
+    const pinnedCode = `expect(expo.android.versionCode).toBe(${mobileConfig.expo.android.versionCode});`;
+    writeFileSync(
+      mobileMetadataTestPath,
+      readFileSync(mobileMetadataTestPath, "utf8").replace(
+        /expect\(expo\.android\.versionCode\)\.toBe\(\d+\);/,
+        pinnedCode,
+      ),
+    );
+    changedPaths.push(mobileMetadataTestPath);
   }
 
   if (iosRebuild) {
@@ -1227,6 +1319,147 @@ const findReleaseRun = async ({
   throw new Error(`Timed out discovering ${workflow} for ${tag}.`);
 };
 
+const findAndroidBuildTool = (tool) => {
+  const sdkRoot = process.env.ANDROID_SDK_ROOT || process.env.ANDROID_HOME;
+  if (!sdkRoot) {
+    throw new Error(
+      `ANDROID_SDK_ROOT or ANDROID_HOME is required to verify the Draft Android APK with ${tool}.`,
+    );
+  }
+  const buildToolsRoot = join(sdkRoot, "build-tools");
+  const versions = readdirSync(buildToolsRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort((left, right) => right.localeCompare(left, undefined, { numeric: true }));
+  for (const version of versions) {
+    const candidate = join(buildToolsRoot, version, tool);
+    if (existsSync(candidate)) return candidate;
+  }
+  throw new Error(`Could not find ${tool} under ${buildToolsRoot}.`);
+};
+
+// The GitHub Android APK is signed with this fork's upload certificate, so the
+// release gate must pin that continuity explicitly rather than fall back to the
+// upstream Play app-signing certificate.
+export const FORK_ANDROID_UPLOAD_SIGNER_SHA256 =
+  "e800ac6f71d12ddb80ceb2b03845d38e49d12b8dd9886c8138f7b2464687f462";
+
+const verifyDraftGithubAndroidApk = ({
+  repository,
+  tag,
+  version,
+  versionCode,
+  signerSha256 = FORK_ANDROID_UPLOAD_SIGNER_SHA256,
+}) => {
+  const assetName = androidReleaseAssetName(tag);
+  const temporaryDirectory = mkdtempSync(join(tmpdir(), "edgeever-android-apk-"));
+  try {
+    run("gh", [
+      "release",
+      "download",
+      tag,
+      "--repo",
+      repository,
+      "--pattern",
+      assetName,
+      "--dir",
+      temporaryDirectory,
+    ]);
+    const apkPath = join(temporaryDirectory, assetName);
+    if (!existsSync(apkPath)) {
+      throw new Error(`Draft Release is missing ${assetName}.`);
+    }
+    const apkSigner = findAndroidBuildTool("apksigner");
+    const signerOutput = run(
+      apkSigner,
+      ["verify", "--verbose", "--print-certs", apkPath],
+      { capture: true, allowFailure: true },
+    );
+    if (!/^Verifies$/m.test(signerOutput)) {
+      throw new Error("Draft Android APK failed signature verification.");
+    }
+    const reportedSigner = /certificate SHA-256 digest:\s*([0-9a-fA-F: ]+)/.exec(signerOutput)?.[1]
+      ?.toLowerCase()
+      .replace(/[^0-9a-f]/g, "");
+    if (reportedSigner !== signerSha256) {
+      throw new Error(
+        `Draft Android APK signer ${reportedSigner ?? "unknown"} does not match the pinned fork upload certificate ${signerSha256}.`,
+      );
+    }
+    const aapt2 = findAndroidBuildTool("aapt2");
+    const badging = parseAndroidApkBadging(
+      run(aapt2, ["dump", "badging", apkPath], { capture: true }),
+    );
+    assertAndroidApkMatchesRelease({ badging, version, versionCode });
+    console.log(
+      `[release] Draft Android APK verified: ${badging.packageName} ${badging.versionName} (${badging.versionCode}), signer ${reportedSigner}`,
+    );
+  } finally {
+    if (temporaryDirectory.startsWith(tmpdir())) {
+      rmSync(temporaryDirectory, { recursive: true, force: true });
+    }
+  }
+};
+
+// Builds the GitHub-distributed Android APK from the release commit and uploads
+// it to the Draft. The fork has no self-hosted Android runner, so the release
+// must fail closed when the artifact is missing instead of publishing a stale
+// binary.
+const ensureGithubAndroidDraftApk = async ({ repository, tag, rebuild, version, versionCode }) => {
+  const assetName = androidReleaseAssetName(tag);
+  const draftAssets = ghJson([
+    "release", "view", tag, "--repo", repository, "--json", "assets",
+  ]).assets;
+  if (draftAssets.some((asset) => asset.name === assetName)) {
+    console.log(`[release] Draft already contains ${assetName}; reusing it`);
+    return;
+  }
+  if (!rebuild) {
+    throw new Error(
+      `Draft Release is missing ${assetName}; upload the compatible Android APK before publishing.`,
+    );
+  }
+  console.log("[release] building the GitHub Android APK from this release commit");
+  const buildExit = await new Promise((resolveBuild) => {
+    const child = spawn(process.execPath, ["run", "build:android:apk:local"], {
+      cwd: resolve("."),
+      env: {
+        ...process.env,
+        EDGE_EVER_ANDROID_ALLOWED_SIGNER_SHA256: [
+          process.env.EDGE_EVER_ANDROID_ALLOWED_SIGNER_SHA256,
+          FORK_ANDROID_UPLOAD_SIGNER_SHA256,
+        ].filter(Boolean).join(","),
+      },
+      stdio: "inherit",
+    });
+    child.on("error", () => resolveBuild(1));
+    child.on("exit", (code) => resolveBuild(code ?? 1));
+  });
+  if (buildExit !== 0) {
+    throw new Error(
+      `Android APK build exited with status ${buildExit}; the Draft stays unpublished.`,
+    );
+  }
+  const apkPath = "apps/mobile/android/app/build/outputs/apk/release/app-release.apk";
+  if (!existsSync(apkPath)) {
+    throw new Error(`Android APK build did not produce ${apkPath}.`);
+  }
+  const aapt2 = findAndroidBuildTool("aapt2");
+  const badging = parseAndroidApkBadging(run(aapt2, ["dump", "badging", apkPath], { capture: true }));
+  assertAndroidApkMatchesRelease({ badging, version, versionCode });
+  const temporaryDirectory = mkdtempSync(join(tmpdir(), "edgeever-android-asset-"));
+  try {
+    const uploadPath = join(temporaryDirectory, assetName);
+    copyFileSync(apkPath, uploadPath);
+    run("gh", [
+      "release", "upload", tag, uploadPath, "--repo", repository, "--clobber",
+    ]);
+    console.log(`[release] uploaded ${assetName} to the Draft`);
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+};
+
 const assertDraftAssets = ({
   assets,
   previousAssets,
@@ -1234,6 +1467,7 @@ const assertDraftAssets = ({
   version,
   desktopRebuild,
   mobileRebuild,
+  githubAndroid = false,
 }) => {
   const assetNames = assets.map((asset) => asset.name);
   if (!nativeReleaseAssetsReady({
@@ -1267,6 +1501,26 @@ const assertDraftAssets = ({
       )
     ) {
       throw new Error("Reused desktop asset filename, size, or checksum changed.");
+    }
+  }
+  if (githubAndroid) {
+    if (!nativeReleaseAssetsReady({
+      platform: "mobile",
+      rebuild: mobileRebuild,
+      currentTag: tag,
+      assetNames,
+    })) {
+      throw new Error(
+        `Draft Release GitHub Android APK is missing or does not match ${androidReleaseAssetName(tag)}.`,
+      );
+    }
+    if (!mobileRebuild) {
+      const previousApk = previousAssets.find((asset) =>
+        /^edgeever-android-v.*-arm64-v8a\.apk$/.test(asset.name)
+      );
+      if (!previousApk || !reusedAssetMatches(previousAssets, assets, previousApk.name)) {
+        throw new Error("Reused Android APK filename, size, or checksum changed.");
+      }
     }
   }
 };
@@ -1490,14 +1744,11 @@ const releaseMain = async (options) => {
     ignoredCommits: options.ignoredCommits,
   });
   printReleaseCoverageAudit({ audit: commitCoverageAudit, changesEn: options.changesEn });
-  const desktopPlan = planNativeRelease("desktop", changedFiles);
-  const plannedMobilePlan = planNativeRelease("mobile", changedFiles);
-  const plannedIosPlan = planNativeRelease("ios", changedFiles);
-  // This fork ships Windows and Linux desktop clients only. Store delivery
-  // needs the mobile/iOS pipelines, which are absent here, so desktop-only
-  // releases must not treat shared-package changes as a mobile rebuild.
-  const mobilePlan = options.desktopOnly ? { ...plannedMobilePlan, rebuild: false } : plannedMobilePlan;
-  const iosPlan = options.desktopOnly ? { ...plannedIosPlan, rebuild: false } : plannedIosPlan;
+  const { desktopPlan, mobilePlan, iosPlan } = resolveReleasePlans({
+    changedFiles,
+    desktopOnly: options.desktopOnly,
+    githubAndroid: options.githubAndroid,
+  });
 
   console.log(`[release] ${releaseBaseTag} -> ${tag}`);
   console.log(`[release] desktop: ${desktopPlan.rebuild ? "rebuild" : "reuse"}`);
@@ -1505,6 +1756,9 @@ const releaseMain = async (options) => {
   console.log(`[release] iOS: ${iosPlan.rebuild ? "rebuild" : "reuse"}`);
   if (options.desktopOnly) {
     console.log("[release] desktop-only: skipping Android and iOS store delivery");
+  }
+  if (options.githubAndroid) {
+    console.log("[release] github-android: publishing the arm64 APK to GitHub, skipping Play and iOS store delivery");
   }
 
   if (options.dryRun) {
@@ -1683,6 +1937,16 @@ const releaseMain = async (options) => {
     });
   }
 
+  const androidDraftReady = options.githubAndroid
+    ? ensureGithubAndroidDraftApk({
+        repository: options.repository,
+        tag,
+        rebuild: mobilePlan.rebuild,
+        version: releaseVersion,
+        versionCode: readJson("apps/mobile/app.json").expo.android.versionCode,
+      })
+    : Promise.resolve();
+
   await Promise.all([
     waitForRun({
       repository: options.repository,
@@ -1697,6 +1961,7 @@ const releaseMain = async (options) => {
       // the dispatched run completes as "skipped" without building anything.
       tolerateSkipped: true,
     }),
+    androidDraftReady,
   ]);
 
   let windowsUpdateAuditRunId;
@@ -1752,7 +2017,17 @@ const releaseMain = async (options) => {
     version: releaseVersion,
     desktopRebuild: desktopPlan.rebuild,
     mobileRebuild: mobilePlan.rebuild,
+    githubAndroid: options.githubAndroid,
   });
+
+  if (options.githubAndroid) {
+    verifyDraftGithubAndroidApk({
+      repository: options.repository,
+      tag,
+      version: releaseVersion,
+      versionCode: readJson("apps/mobile/app.json").expo.android.versionCode,
+    });
+  }
 
   const publishedAt = Date.now();
   const releaseUrl = run("gh", [
