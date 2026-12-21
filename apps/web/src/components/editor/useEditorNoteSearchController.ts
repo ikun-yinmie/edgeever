@@ -17,10 +17,14 @@ import {
   NOTE_SEARCH_HIGHLIGHT_PLUGIN_KEY,
   shouldResetNoteSearchForMemoChange,
   type NoteSearchMatch,
+  type NoteSearchOptions,
 } from "./note-search";
 
 type EditorNoteSearchControllerOptions = {
   contentSearchQuery: string;
+  contentSearchCaseSensitive: boolean;
+  contentSearchWholeWord: boolean;
+  contentSearchHandoffToken: number;
   hydratedMemoId: string | null;
   editor: Editor | null;
   editorInstanceKey: string | null;
@@ -36,6 +40,9 @@ const isEditorReady = (editor: Editor | null | undefined): editor is Editor =>
 
 export const useEditorNoteSearchController = ({
   contentSearchQuery,
+  contentSearchCaseSensitive,
+  contentSearchWholeWord,
+  contentSearchHandoffToken,
   hydratedMemoId,
   editor,
   editorInstanceKey,
@@ -55,6 +62,9 @@ export const useEditorNoteSearchController = ({
   searchContextRef.current = { noteSearchOpen, contentSearchQuery };
   const automaticSelectionRef = useRef<{ editor: Editor; identity: string } | null>(null);
   const navigationRequestRef = useRef(0);
+  const cancelPendingNavigation = useCallback(() => {
+    navigationRequestRef.current += 1;
+  }, []);
   const previousEditorInstanceKeyRef = useRef(editorInstanceKey);
   // Reset on a real note switch, not when desktop sync remaps a local id.
   // The editor instance key stays stable across that handoff.
@@ -75,8 +85,13 @@ export const useEditorNoteSearchController = ({
     [searchDocument, noteSearchQuery],
   );
   const contentSearchMatches = useMemo(
-    () => searchDocument ? getSearchMatchesFromDocument(searchDocument, contentSearchQuery) : [],
-    [searchDocument, contentSearchQuery],
+    () => searchDocument
+      ? getSearchMatchesFromDocument(searchDocument, contentSearchQuery, {
+          caseSensitive: contentSearchCaseSensitive,
+          wholeWord: contentSearchWholeWord,
+        })
+      : [],
+    [searchDocument, contentSearchQuery, contentSearchCaseSensitive, contentSearchWholeWord],
   );
   const activeQuery = noteSearchOpen ? noteSearchQuery : contentSearchQuery;
   const activeMatches = noteSearchOpen ? noteSearchMatches : contentSearchMatches;
@@ -128,6 +143,10 @@ export const useEditorNoteSearchController = ({
     const searchHighlightPlugin = createNoteSearchHighlightPlugin({
       getQuery: () => activeQuery,
       getActiveIndex: () => noteSearchIndex,
+      getOptions: () => noteSearchOpen ? {} : {
+        caseSensitive: contentSearchCaseSensitive,
+        wholeWord: contentSearchWholeWord,
+      },
     });
 
     editor.registerPlugin(searchHighlightPlugin);
@@ -137,7 +156,14 @@ export const useEditorNoteSearchController = ({
         editor.unregisterPlugin(NOTE_SEARCH_HIGHLIGHT_PLUGIN_KEY);
       }
     };
-  }, [activeQuery, editor, noteSearchIndex]);
+  }, [
+    activeQuery,
+    contentSearchCaseSensitive,
+    contentSearchWholeWord,
+    editor,
+    noteSearchIndex,
+    noteSearchOpen,
+  ]);
 
   const focusSearchInput = useCallback(() => {
     window.requestAnimationFrame(() => {
@@ -181,11 +207,12 @@ export const useEditorNoteSearchController = ({
   }, [openSearch, readOnly]);
 
   const closeSearch = useCallback(() => {
+    cancelPendingNavigation();
     setNoteSearchOpen(false);
     if (isEditorReady(editor)) {
       editor.commands.focus();
     }
-  }, [editor, setNoteSearchOpen]);
+  }, [cancelPendingNavigation, editor, setNoteSearchOpen]);
 
   useEffect(() => {
     if (!noteSearchOpen) {
@@ -193,7 +220,7 @@ export const useEditorNoteSearchController = ({
     }
 
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) {
+      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[role="dialog"]')) {
         return;
       }
 
@@ -229,15 +256,30 @@ export const useEditorNoteSearchController = ({
   }, [openReplace, replaceFocusToken]);
 
   useEffect(() => {
+    if (contentSearchHandoffToken === 0) return;
+    cancelPendingNavigation();
+    setNoteSearchOpen(false);
+    setNoteSearchReplaceOpen(false);
+    setNoteSearchIndex(0);
+  }, [cancelPendingNavigation, contentSearchHandoffToken]);
+
+  useEffect(() => {
     if (!isEditorReady(editor) || !searchDocument) {
       return;
     }
 
     const source = noteSearchOpen ? "note" : "content";
-    const identity = getSearchNavigationIdentity(memoId, source, activeQuery);
+    const matchOptions: NoteSearchOptions | undefined = noteSearchOpen ? undefined : {
+      caseSensitive: contentSearchCaseSensitive,
+      wholeWord: contentSearchWholeWord,
+    };
+    const identity = getSearchNavigationIdentity(memoId, source, activeQuery, matchOptions);
     const previousSelection = automaticSelectionRef.current;
 
     if (previousSelection?.editor === editor && previousSelection.identity === identity) {
+      if (activeMatches.length === 0) {
+        cancelPendingNavigation();
+      }
       return;
     }
 
@@ -246,10 +288,15 @@ export const useEditorNoteSearchController = ({
 
     if (activeMatches[0]) {
       selectMatch(0, activeMatches);
+    } else {
+      cancelPendingNavigation();
     }
   }, [
     activeMatches,
     activeQuery,
+    cancelPendingNavigation,
+    contentSearchCaseSensitive,
+    contentSearchWholeWord,
     editor,
     memoId,
     noteSearchOpen,

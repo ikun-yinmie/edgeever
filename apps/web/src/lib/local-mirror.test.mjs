@@ -706,12 +706,218 @@ describe("local mirror", () => {
     expect(result.memos[0]?.excerpt).toContain("Hello local first");
   });
 
+  test("searches local memo IDs and respects selected title/content fields", async () => {
+    const scope = createLocalDataScope("https://demo.edgeever.org", "user-1");
+    await seedNotebook(scope, "nb-inbox");
+    const byId = await createLocalMemo(scope, { notebookId: "nb-inbox", title: "Unrelated", contentMarkdown: "Other" });
+    const byTitle = await createLocalMemo(scope, { notebookId: "nb-inbox", title: "title-search-token", contentMarkdown: "Other" });
+    const byContent = await createLocalMemo(scope, { notebookId: "nb-inbox", title: "Unrelated", contentMarkdown: "content-search-token" });
+
+    const idMatches = await listLocalMemos(scope, {
+      q: byId.id, searchId: true, searchTitle: false, searchContent: false,
+      caseSensitive: false, wholeWord: false,
+    });
+    const titleMatches = await listLocalMemos(scope, {
+      q: "title-search-token", searchId: false, searchTitle: true, searchContent: false,
+      caseSensitive: false, wholeWord: false,
+    });
+    const contentMatches = await listLocalMemos(scope, {
+      q: "content-search-token", searchId: false, searchTitle: false, searchContent: true,
+      caseSensitive: false, wholeWord: false,
+    });
+    const excludedTitleMatches = await listLocalMemos(scope, {
+      q: "title-search-token", searchId: false, searchTitle: false, searchContent: true,
+      caseSensitive: false, wholeWord: false,
+    });
+
+    expect(idMatches.memos.map((memo) => memo.id)).toEqual([byId.id]);
+    expect(titleMatches.memos.map((memo) => memo.id)).toEqual([byTitle.id]);
+    expect(contentMatches.memos.map((memo) => memo.id)).toEqual([byContent.id]);
+    expect(excludedTitleMatches.memos).toEqual([]);
+  });
+
+  test("defaults to title and content when match options omit field flags", async () => {
+    const scope = createLocalDataScope("https://demo.edgeever.org", "user-1");
+    await seedNotebook(scope, "nb-inbox");
+    const byTitle = await createLocalMemo(scope, {
+      notebookId: "nb-inbox", title: "Needle in title", contentMarkdown: "Other",
+    });
+    const byContent = await createLocalMemo(scope, {
+      notebookId: "nb-inbox", title: "Other title", contentMarkdown: "Needle in body",
+    });
+
+    const result = await listLocalMemos(scope, { q: "Needle", caseSensitive: true });
+
+    expect(result.memos.map((memo) => memo.id).sort()).toEqual([byContent.id, byTitle.id].sort());
+  });
+
+  test("treats a partial field mask as explicit and does not search omitted fields", async () => {
+    const scope = createLocalDataScope("https://demo.edgeever.org", "user-1");
+    await seedNotebook(scope, "nb-inbox");
+    const byTitle = await createLocalMemo(scope, {
+      notebookId: "nb-inbox", title: "title-token", contentMarkdown: "Other",
+    });
+    await createLocalMemo(scope, {
+      notebookId: "nb-inbox", title: "Other", contentMarkdown: "content-token",
+    });
+
+    const titleMatches = await listLocalMemos(scope, { q: "title-token", searchTitle: true });
+    const omittedContentMatches = await listLocalMemos(scope, { q: "content-token", searchTitle: true });
+
+    expect(titleMatches.memos.map((memo) => memo.id)).toEqual([byTitle.id]);
+    expect(omittedContentMatches.memos).toEqual([]);
+  });
+
+  test("finds later whole-word phrases after an earlier overlapping boundary miss", async () => {
+    const scope = createLocalDataScope("https://demo.edgeever.org", "user-1");
+    await seedNotebook(scope, "nb-inbox");
+    const memo = await createLocalMemo(scope, {
+      notebookId: "nb-inbox", title: "xa a a", contentMarkdown: "Other",
+    });
+
+    const result = await listLocalMemos(scope, {
+      q: "a a", searchTitle: true, wholeWord: true,
+    });
+
+    expect(result.memos.map((item) => item.id)).toEqual([memo.id]);
+  });
+
+  test("keeps long repeated whole-word searches bounded", async () => {
+    const scope = createLocalDataScope("https://demo.edgeever.org", "user-1");
+    await seedNotebook(scope, "nb-inbox");
+    const memo = await createLocalMemo(scope, {
+      notebookId: "nb-inbox", title: `${"a".repeat(6000)}!`, contentMarkdown: "Other",
+    });
+
+    const startedAt = performance.now();
+    const result = await listLocalMemos(scope, {
+      q: "a", searchTitle: true, wholeWord: true,
+    });
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(result.memos).toEqual([]);
+    expect(elapsedMs).toBeLessThan(1500);
+  });
+
+  test("clamps local memo list page limits to the remote range", async () => {
+    const scope = createLocalDataScope("https://demo.edgeever.org", "user-page-limits");
+    await seedNotebook(scope, "inbox");
+    const template = await createLocalMemo(scope, { notebookId: "inbox" });
+    await localDb.memos.delete([scope, template.id]);
+    await localDb.memos.bulkPut(Array.from({ length: 201 }, (_, index) => ({
+      ...template,
+      scope,
+      id: `page-${String(index).padStart(3, "0")}`,
+      title: `Page ${index}`,
+    })));
+
+    const zero = await listLocalMemos(scope, { limit: 0 });
+    const negative = await listLocalMemos(scope, { limit: -10 });
+    const oversized = await listLocalMemos(scope, { limit: 500 });
+    const defaultLimit = await listLocalMemos(scope, {});
+
+    expect(zero.memos).toHaveLength(1);
+    expect(zero.nextCursor).toBe("1");
+    expect(negative.memos).toHaveLength(1);
+    expect(oversized.memos).toHaveLength(200);
+    expect(oversized.nextCursor).toBe("200");
+    expect(defaultLimit.memos).toHaveLength(100);
+  });
+
+  test("applies Unicode-safe case and whole-word rules to local memo search", async () => {
+    const scope = createLocalDataScope("https://demo.edgeever.org", "user-1");
+    await seedNotebook(scope, "nb-inbox");
+    const exactCase = await createLocalMemo(scope, { notebookId: "nb-inbox", title: "Needle", contentMarkdown: "Other" });
+    await createLocalMemo(scope, { notebookId: "nb-inbox", title: "needle", contentMarkdown: "Other" });
+    await createLocalMemo(scope, { notebookId: "nb-inbox", title: "concatenate", contentMarkdown: "Other" });
+    const wholeWord = await createLocalMemo(scope, { notebookId: "nb-inbox", title: "CAT!", contentMarkdown: "Other" });
+    await createLocalMemo(scope, { notebookId: "nb-inbox", title: "我的笔记本", contentMarkdown: "Other" });
+    const accentUpper = await createLocalMemo(scope, { notebookId: "nb-inbox", title: "Éclair", contentMarkdown: "Other" });
+    const accentLower = await createLocalMemo(scope, { notebookId: "nb-inbox", title: "éclair", contentMarkdown: "Other" });
+    const accentInside = await createLocalMemo(scope, { notebookId: "nb-inbox", title: "caté", contentMarkdown: "Other" });
+    const sharpS = await createLocalMemo(scope, { notebookId: "nb-inbox", title: "ẞeta", contentMarkdown: "Other" });
+    const finalSigma = await createLocalMemo(scope, { notebookId: "nb-inbox", title: "ςigma", contentMarkdown: "Other" });
+    const kelvin = await createLocalMemo(scope, { notebookId: "nb-inbox", title: "Kelvin", contentMarkdown: "Other" });
+    await createLocalMemo(scope, { notebookId: "nb-inbox", title: "cafe\u0301", contentMarkdown: "Other" });
+    const hyphenated = await createLocalMemo(scope, { notebookId: "nb-inbox", title: "foo-bar", contentMarkdown: "Other" });
+    const spaced = await createLocalMemo(scope, { notebookId: "nb-inbox", title: "foo bar", contentMarkdown: "Other" });
+    await createLocalMemo(scope, { notebookId: "nb-inbox", title: "foo𐐀", contentMarkdown: "Other" });
+    const temporaryId = await createLocalMemo(scope, { notebookId: "nb-inbox", title: "Other", contentMarkdown: "Other" });
+    await localDb.memos.delete([scope, temporaryId.id]);
+    await putLocalMemo(scope, { ...temporaryId, id: "memo-123" });
+
+    const caseSensitiveMatches = await listLocalMemos(scope, {
+      q: "Needle", searchId: false, searchTitle: true, searchContent: false,
+      caseSensitive: true, wholeWord: false,
+    });
+    const wholeWordMatches = await listLocalMemos(scope, {
+      q: "cat", searchId: false, searchTitle: true, searchContent: false,
+      caseSensitive: false, wholeWord: true,
+    });
+    const cjkWholeWordMatches = await listLocalMemos(scope, {
+      q: "笔记", searchId: false, searchTitle: true, searchContent: false,
+      caseSensitive: false, wholeWord: true,
+    });
+    const accentMatches = await listLocalMemos(scope, {
+      q: "é", searchId: false, searchTitle: true, searchContent: false,
+      caseSensitive: false, wholeWord: false,
+    });
+    const sharpSMatches = await listLocalMemos(scope, {
+      q: "ß", searchId: false, searchTitle: true, searchContent: false,
+      caseSensitive: false, wholeWord: false,
+    });
+    const sigmaMatches = await listLocalMemos(scope, {
+      q: "Σ", searchId: false, searchTitle: true, searchContent: false,
+      caseSensitive: false, wholeWord: false,
+    });
+    const kelvinMatches = await listLocalMemos(scope, {
+      q: "k", searchId: false, searchTitle: true, searchContent: false,
+      caseSensitive: false, wholeWord: false,
+    });
+    const accentedWordMatches = await listLocalMemos(scope, {
+      q: "cat", searchId: false, searchTitle: true, searchContent: false,
+      caseSensitive: true, wholeWord: true,
+    });
+    const combiningMarkMatches = await listLocalMemos(scope, {
+      q: "cafe", searchId: false, searchTitle: true, searchContent: false,
+      caseSensitive: false, wholeWord: true,
+    });
+    const punctuationMatches = await listLocalMemos(scope, {
+      q: "foo-bar", searchId: false, searchTitle: true, searchContent: false,
+      caseSensitive: false, wholeWord: true,
+    });
+    const supplementaryMatches = await listLocalMemos(scope, {
+      q: "foo", searchId: false, searchTitle: true, searchContent: false,
+      caseSensitive: false, wholeWord: true,
+    });
+    const partialIdMatches = await listLocalMemos(scope, {
+      q: "memo", searchId: true, searchTitle: false, searchContent: false,
+      caseSensitive: false, wholeWord: true,
+    });
+
+    expect(caseSensitiveMatches.memos.map((memo) => memo.id)).toEqual([exactCase.id]);
+    expect(wholeWordMatches.memos.map((memo) => memo.id)).toEqual([wholeWord.id]);
+    expect(cjkWholeWordMatches.memos).toEqual([]);
+    expect(accentMatches.memos.map((memo) => memo.id).sort()).toEqual([
+      accentLower.id, accentUpper.id, accentInside.id,
+    ].sort());
+    expect(sharpSMatches.memos.map((memo) => memo.id)).toContain(sharpS.id);
+    expect(sigmaMatches.memos.map((memo) => memo.id)).toContain(finalSigma.id);
+    expect(kelvinMatches.memos.map((memo) => memo.id)).toContain(kelvin.id);
+    expect(accentedWordMatches.memos).toEqual([]);
+    expect(combiningMarkMatches.memos).toEqual([]);
+    expect(punctuationMatches.memos.map((memo) => memo.id)).toEqual([hyphenated.id]);
+    expect(supplementaryMatches.memos.map((memo) => memo.id).sort()).toEqual([hyphenated.id, spaced.id].sort());
+    expect(partialIdMatches.memos.map((memo) => memo.id)).toEqual(["memo-123"]);
+  });
+
   test("filters memos for direct notebook vs sub-notebook hierarchy", async () => {
     const scope = createLocalDataScope("https://demo.edgeever.org", "user-1");
     await Promise.all([
       seedNotebook(scope, "nb-parent"),
       seedNotebook(scope, "nb-child"),
     ]);
+    await localDb.notebooks.update([scope, "nb-child"], { parentId: "nb-parent" });
 
     const parentMemo = await createLocalMemo(scope, { notebookId: "nb-parent", title: "Parent Note" });
     const childMemo = await createLocalMemo(scope, { notebookId: "nb-child", title: "Child Note" });
@@ -726,8 +932,14 @@ describe("local mirror", () => {
       notebookId: "nb-parent",
       notebookIds: ["nb-parent", "nb-child"],
     });
+    const implicitDescendantsResult = await listLocalMemos(scope, {
+      notebookId: "nb-parent",
+      includeDescendants: true,
+    });
     expect(allDescendantsResult.totalCount).toBe(2);
     expect(allDescendantsResult.memos.map((m) => m.id).sort()).toEqual([parentMemo.id, childMemo.id].sort());
+    expect(implicitDescendantsResult.totalCount).toBe(2);
+    expect(implicitDescendantsResult.memos.map((m) => m.id).sort()).toEqual([parentMemo.id, childMemo.id].sort());
   });
 
   test("filters local memos by an exact tag across notebooks", async () => {

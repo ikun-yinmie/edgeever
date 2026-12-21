@@ -3,7 +3,8 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { FileText } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { getNotebookDescendantIds, type MemoSummary, type Notebook } from "@edgeever/shared";
-import type { EdgeEverRepository } from "@/lib/repository";
+import { resolveMemoListPageParams, type EdgeEverRepository } from "@/lib/repository";
+import type { MemoSearchOptions } from "@/lib/local-mirror";
 import { getMemoTitle } from "@/lib/app-helpers";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -35,7 +36,7 @@ type QuickMemoSwitcherProps = {
   repository: EdgeEverRepository;
   onOpenChange: (open: boolean) => void;
   onQueryChange: (query: string) => void;
-  onOpenMemo: (memo: MemoSummary) => void;
+  onOpenMemo: (memo: MemoSummary, searchOptions?: MemoSearchOptions) => void;
 };
 
 export const QuickMemoSwitcher = ({
@@ -55,6 +56,13 @@ export const QuickMemoSwitcher = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const [selectedMemoId, setSelectedMemoId] = useState("");
   const [scope, setScope] = useState(initialScope);
+  const [searchOptions, setSearchOptions] = useState<MemoSearchOptions>({
+    searchId: false,
+    searchTitle: true,
+    searchContent: true,
+    caseSensitive: false,
+    wholeWord: false,
+  });
   const [visiblePageCount, setVisiblePageCount] = useState(1);
   const deferredQuery = useDeferredValue(query.trim());
   const currentNotebook = notebooks.find((notebook) => notebook.id === notebookId) ?? null;
@@ -64,16 +72,21 @@ export const QuickMemoSwitcher = ({
     : [], [notebooks, scopedNotebookId]);
   const notebookNames = useMemo(() => new Map(notebooks.map((notebook) => [notebook.id, notebook.name])), [notebooks]);
   const memoQuery = useInfiniteQuery({
-    queryKey: ["memos", "notebook", scopedNotebookId, deferredQuery, "all", "updated-desc", notebookIds, null, Boolean(scopedNotebookId), "search-dialog", dataScope],
+    queryKey: ["memos", "notebook", scopedNotebookId, deferredQuery, "all", "updated-desc", notebookIds, null, Boolean(scopedNotebookId), "search-dialog", dataScope, mode === "search" ? searchOptions : null],
     queryFn: ({ pageParam }) => repository.listMemos({
       notebookId: scopedNotebookId,
       notebookIds: scopedNotebookId ? notebookIds : undefined,
       includeDescendants: Boolean(scopedNotebookId),
       q: deferredQuery,
+      searchId: mode === "search" ? searchOptions.searchId : undefined,
+      searchTitle: mode === "search" ? searchOptions.searchTitle : undefined,
+      searchContent: mode === "search" ? searchOptions.searchContent : undefined,
+      caseSensitive: mode === "search" ? searchOptions.caseSensitive : undefined,
+      wholeWord: mode === "search" ? searchOptions.wholeWord : undefined,
       trash: false,
       filter: "all",
       sort: "updated-desc",
-      offset: pageParam ? Number(pageParam) : 0,
+      ...resolveMemoListPageParams(pageParam),
       limit: 50,
     }),
     initialPageParam: null as string | null,
@@ -90,7 +103,7 @@ export const QuickMemoSwitcher = ({
   const loadMoreError = memoQuery.isFetchNextPageError && !hasCachedMore;
   const loading = memoQuery.isPending || query.trim() !== deferredQuery;
   const copyKey = mode === "search" ? "memoSearch" : "quickSwitcher";
-  const paginationContext = JSON.stringify([mode, scopedNotebookId, deferredQuery, notebookIds, dataScope]);
+  const paginationContext = JSON.stringify([mode, scopedNotebookId, deferredQuery, notebookIds, dataScope, mode === "search" ? searchOptions : null]);
 
   // Cached pages may be reused, but "load more" is local to this opening/search.
   useEffect(() => {
@@ -111,6 +124,13 @@ export const QuickMemoSwitcher = ({
   useEffect(() => {
     if (open) setScope(initialScope);
   }, [open, initialScope]);
+
+  const toggleSearchField = (field: "searchId" | "searchTitle" | "searchContent") => {
+    setSearchOptions((current) => {
+      const next = { ...current, [field]: !current[field] };
+      return next.searchId || next.searchTitle || next.searchContent ? next : current;
+    });
+  };
 
   useEffect(() => {
     setSelectedMemoId((current) => (
@@ -164,12 +184,65 @@ export const QuickMemoSwitcher = ({
             aria-label={t(`${copyKey}.title`)}
             className={mode === "search" ? "h-11" : "pr-9"}
             wrapperClassName={mode === "search"
-              ? "mx-4 mb-4 h-11 shrink-0 rounded-lg border border-slate-200 bg-slate-50 focus-within:border-emerald-500 focus-within:ring-2 focus-within:ring-emerald-500/15 [&>svg]:text-slate-600"
+              ? "mx-4 mb-2 h-11 shrink-0 rounded-lg border border-slate-200 bg-slate-50 focus-within:border-emerald-500 focus-within:ring-2 focus-within:ring-emerald-500/15 [&>svg]:text-slate-600"
               : "shrink-0"}
             placeholder={t("quickSwitcher.placeholder")}
             value={query}
             onValueChange={onQueryChange}
           />
+          {mode === "search" && (
+            <div className="shrink-0 px-4 pb-3" onKeyDown={(event) => event.stopPropagation()}>
+              <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-2.5 py-2">
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t("memoSearch.fields")}>
+                  <span className="mr-1 text-[11px] font-medium text-slate-400">{t("memoSearch.fields")}</span>
+                  {([
+                    ["searchId", "id"],
+                    ["searchTitle", "titleField"],
+                    ["searchContent", "contentField"],
+                  ] as const).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-pressed={searchOptions[key]}
+                      onClick={() => toggleSearchField(key)}
+                      className={cn(
+                        "rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50",
+                        searchOptions[key]
+                          ? "border-emerald-200 bg-emerald-100 text-emerald-700"
+                          : "border-transparent bg-transparent text-slate-500 hover:border-slate-200 hover:bg-white",
+                      )}
+                    >
+                      {t(`memoSearch.${label}`)}
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-200/70 pt-2" role="group" aria-label={t("memoSearch.matchOptions")}>
+                  <span className="mr-1 text-[11px] font-medium text-slate-400">{t("memoSearch.matchOptions")}</span>
+                  {([
+                    ["caseSensitive", "caseSensitive", "Aa"],
+                    ["wholeWord", "wholeWord", "W"],
+                  ] as const).map(([key, label, symbol]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-label={t(`memoSearch.${label}`)}
+                      aria-pressed={searchOptions[key]}
+                      onClick={() => setSearchOptions((current) => ({ ...current, [key]: !current[key] }))}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50",
+                        searchOptions[key]
+                          ? "border-emerald-200 bg-white text-emerald-700 shadow-sm"
+                          : "border-transparent text-slate-500 hover:border-slate-200 hover:bg-white",
+                      )}
+                    >
+                      <span aria-hidden="true" className="font-mono text-[11px] font-bold tracking-tight">{symbol}</span>
+                      <span>{t(`memoSearch.${label}`)}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
           <CommandList className="min-h-0 max-h-[min(26rem,50dvh)] flex-1 p-1.5">
             {memoQuery.isError && !memoQuery.data ? (
               <div className="space-y-2 py-8 text-center text-sm text-slate-500" role="alert">
@@ -187,7 +260,7 @@ export const QuickMemoSwitcher = ({
                       key={memo.id}
                       className={COMMAND_ITEM_STRONG_SELECTED_CLASS_NAME}
                       value={memo.id}
-                      onSelect={() => onOpenMemo(memo)}
+                      onSelect={() => onOpenMemo(memo, mode === "search" ? searchOptions : undefined)}
                     >
                       <FileText className="h-4 w-4 shrink-0 text-slate-500" />
                       <div className="min-w-0 flex-1 py-0.5">

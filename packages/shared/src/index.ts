@@ -22,6 +22,7 @@ export * from "./image-referrer";
 export * from "./markdown-image";
 export * from "./memo-safety";
 export * from "./memo-conflict";
+export * from "./memo-search";
 export * from "./memo-content-style";
 export * from "./memo-timestamps";
 export * from "./memo-template-seeds";

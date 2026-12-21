@@ -70,6 +70,12 @@ export type DesktopMemoListParams = {
   notebookId?: string | null;
   notebookIds?: string[];
   q?: string;
+  searchId?: boolean;
+  searchTitle?: boolean;
+  searchContent?: boolean;
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
+  wordCharacterGlobClass?: string;
   tag?: string;
   trash?: boolean;
   sort?:

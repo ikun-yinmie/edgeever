@@ -73,6 +73,7 @@ afterAll(() => {
 });
 
 const { createDesktopRepository } = await import("./desktop-repository.ts");
+const { MEMO_SEARCH_WORD_GLOB_CLASS } = await import("@edgeever/shared");
 
 describe("desktop repository notebook filters", () => {
   test("uses the notebook subtree without also restricting results to the parent", async () => {
@@ -98,6 +99,31 @@ describe("desktop repository notebook filters", () => {
       params: {
         notebookId: null,
         tag: "AI-RSS",
+      },
+    });
+  });
+
+  test("forwards every search flag, including explicit false values, to the sidecar", async () => {
+    await createDesktopRepository().listMemos({
+      q: "Memo-42",
+      searchId: true,
+      searchTitle: false,
+      searchContent: true,
+      caseSensitive: false,
+      wholeWord: true,
+    });
+
+    expect(lastRequest).toEqual({
+      method: "memo.list",
+      params: {
+        notebookId: null,
+        q: "Memo-42",
+        searchId: true,
+        searchTitle: false,
+        searchContent: true,
+        caseSensitive: false,
+        wholeWord: true,
+        wordCharacterGlobClass: MEMO_SEARCH_WORD_GLOB_CLASS,
       },
     });
   });

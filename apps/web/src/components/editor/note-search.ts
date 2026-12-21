@@ -1,17 +1,24 @@
 import type { Editor } from "@tiptap/react";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { foldMemoSearchCase, isMemoSearchWordCharacter } from "@edgeever/shared";
 
 export type NoteSearchMatch = {
   from: number;
   to: number;
 };
 
+export type NoteSearchOptions = {
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
+};
+
 export const getSearchNavigationIdentity = (
   memoId: string | null,
   source: "note" | "content",
   query: string,
-) => JSON.stringify([memoId, source, query]);
+  options?: NoteSearchOptions,
+) => JSON.stringify([memoId, source, query, options?.caseSensitive ?? false, options?.wholeWord ?? false]);
 
 export const CLOSED_NOTE_SEARCH_STATE = {
   open: false,
@@ -33,11 +40,30 @@ export const shouldDiscardPluginNoteSearchRequest = (
 
 export const NOTE_SEARCH_HIGHLIGHT_PLUGIN_KEY = new PluginKey("edgeever-note-search-highlight");
 
+const getCodePointBefore = (value: string, index: number) => {
+  if (index <= 0) return undefined;
+  const last = value.charCodeAt(index - 1);
+  const previous = value.charCodeAt(index - 2);
+  return last >= 0xdc00 && last <= 0xdfff && previous >= 0xd800 && previous <= 0xdbff
+    ? value.slice(index - 2, index)
+    : value.slice(index - 1, index);
+};
+
+const getCodePointAt = (value: string, index: number) => {
+  if (index >= value.length) return undefined;
+  const first = value.charCodeAt(index);
+  const next = value.charCodeAt(index + 1);
+  return first >= 0xd800 && first <= 0xdbff && next >= 0xdc00 && next <= 0xdfff
+    ? value.slice(index, index + 2)
+    : value.slice(index, index + 1);
+};
 export const getSearchMatchesFromDocument = (
   doc: Editor["state"]["doc"],
   query: string,
+  options: NoteSearchOptions = {},
 ): NoteSearchMatch[] => {
-  const needle = query.trim().toLocaleLowerCase();
+  const trimmedQuery = query.trim();
+  const needle = options.caseSensitive ? trimmedQuery : foldMemoSearchCase(trimmedQuery);
   if (needle.length === 0) return [];
 
   const characters: Array<{ char: string; pos: number }> = [];
@@ -53,16 +79,21 @@ export const getSearchMatchesFromDocument = (
     previousTextEnd = pos + node.text.length;
   });
 
-  const haystack = characters.map((item) => item.char).join("").toLocaleLowerCase();
+  const rawHaystack = characters.map((item) => item.char).join("");
+  const haystack = options.caseSensitive ? rawHaystack : foldMemoSearchCase(rawHaystack);
   const matches: NoteSearchMatch[] = [];
   let index = haystack.indexOf(needle);
   while (index !== -1) {
     const start = characters[index];
     const end = characters[index + needle.length - 1];
-    if (start && end && start.pos >= 0 && end.pos >= 0) {
+    const previous = getCodePointBefore(rawHaystack, index);
+    const next = getCodePointAt(rawHaystack, index + needle.length);
+    const isWholeWord = !options.wholeWord
+      || (!isMemoSearchWordCharacter(previous) && !isMemoSearchWordCharacter(next));
+    if (isWholeWord && start && end && start.pos >= 0 && end.pos >= 0) {
       matches.push({ from: start.pos, to: end.pos + 1 });
     }
-    index = haystack.indexOf(needle, index + needle.length);
+    index = haystack.indexOf(needle, index + (isWholeWord ? needle.length : 1));
   }
   return matches;
 };
@@ -70,11 +101,12 @@ export const getSearchMatchesFromDocument = (
 export const createNoteSearchHighlightPlugin = (options: {
   getQuery: () => string;
   getActiveIndex: () => number;
+  getOptions?: () => NoteSearchOptions;
 }) => new Plugin({
   key: NOTE_SEARCH_HIGHLIGHT_PLUGIN_KEY,
   props: {
     decorations: (state) => {
-      const matches = getSearchMatchesFromDocument(state.doc, options.getQuery());
+      const matches = getSearchMatchesFromDocument(state.doc, options.getQuery(), options.getOptions?.());
       if (matches.length === 0) return DecorationSet.empty;
       const activeIndex = options.getActiveIndex();
       return DecorationSet.create(

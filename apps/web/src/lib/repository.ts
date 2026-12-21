@@ -3,7 +3,6 @@ import type { ShareDisplayPolicySummary, SharedMemoAccess } from "@edgeever/clie
 import { api } from "@/lib/api";
 import {
   getLocalMemo,
-  hasLocalMirrorData,
   isLocalMirrorInitialized,
   listLocalMemos,
   listLocalNotebooks,
@@ -521,22 +520,50 @@ export const createWebRepository = (scope: string): EdgeEverRepository => {
     if (!canPullFromServer(scope)) {
       return listLocalMemos(scope, params);
     }
-    if (await isLocalMirrorInitialized(scope) || await hasLocalMirrorData(scope)) {
+    const hasOpaqueRemoteCursor = Boolean(params.cursor && !/^\d+$/.test(params.cursor));
+    if (!hasOpaqueRemoteCursor && await isLocalMirrorInitialized(scope)) {
       return listLocalMemos(scope, params);
     }
 
-    const remote = await api.listMemos({
+    const remoteParams = {
       notebookId: params.notebookId,
       includeDescendants: params.includeDescendants !== undefined
         ? params.includeDescendants
         : Boolean(params.notebookIds?.length),
       q: params.q,
+      searchId: params.searchId,
+      searchTitle: params.searchTitle,
+      searchContent: params.searchContent,
+      caseSensitive: params.caseSensitive,
+      wholeWord: params.wholeWord,
       tag: params.tag,
       trash: params.trash,
       filter: params.filter,
       sort: params.sort,
-      cursor: params.cursor ?? (params.offset ? String(params.offset) : null),
       limit: params.limit,
+    };
+    const cursor = params.cursor && !/^\d+$/.test(params.cursor) ? params.cursor : null;
+    let remainingOffset = cursor
+      ? 0
+      : params.cursor && /^\d+$/.test(params.cursor)
+        ? Number(params.cursor)
+        : Math.max(0, params.offset ?? 0);
+    let remoteCursor = cursor;
+    while (remainingOffset > 0) {
+      const skipped = await api.listMemos({
+        ...remoteParams,
+        cursor: remoteCursor,
+        limit: Math.min(remainingOffset, 200),
+      });
+      remainingOffset -= skipped.memos.length;
+      remoteCursor = skipped.nextCursor;
+      if (!skipped.memos.length || !remoteCursor) {
+        return { memos: [], totalCount: skipped.totalCount, nextCursor: null };
+      }
+    }
+    const remote = await api.listMemos({
+      ...remoteParams,
+      cursor: remoteCursor,
     });
     return { ...remote, memos: remote.memos.map((memo) => ({ ...memo, status: memo.status ?? null })) };
   },

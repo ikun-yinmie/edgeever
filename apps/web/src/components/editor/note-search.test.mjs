@@ -39,6 +39,57 @@ describe("note search", () => {
     ]);
   });
 
+  test("respects case sensitivity and whole-word boundaries", () => {
+    const caseMatches = getSearchMatchesFromDocument(
+      documentWithParagraphs("Needle needle"),
+      "Needle",
+      { caseSensitive: true, wholeWord: false },
+    );
+    expect(caseMatches).toEqual([{ from: 1, to: 7 }]);
+
+    const text = "concatenate CAT! 我的笔记本";
+    const wholeWordMatches = getSearchMatchesFromDocument(
+      documentWithParagraphs(text),
+      "cat",
+      { caseSensitive: false, wholeWord: true },
+    );
+    const catStart = text.indexOf("CAT") + 1;
+    expect(wholeWordMatches).toEqual([{ from: catStart, to: catStart + 3 }]);
+    expect(getSearchMatchesFromDocument(
+      documentWithParagraphs(text),
+      "笔记",
+      { caseSensitive: false, wholeWord: true },
+    )).toEqual([]);
+  });
+
+  test("keeps whole-word boundaries Unicode-aware without changing source offsets", () => {
+    const text = "caté cafe\u0301 foo𐐀 İstanbul";
+    expect(getSearchMatchesFromDocument(documentWithParagraphs(text), "cat", { wholeWord: true })).toEqual([]);
+    expect(getSearchMatchesFromDocument(documentWithParagraphs(text), "cafe", { wholeWord: true })).toEqual([]);
+    expect(getSearchMatchesFromDocument(documentWithParagraphs(text), "foo", { wholeWord: true })).toEqual([]);
+    expect(getSearchMatchesFromDocument(documentWithParagraphs("İstanbul"), "i")).toEqual([]);
+  });
+
+  test("matches Unicode upper/lower case pairs in case-insensitive search", () => {
+    expect(getSearchMatchesFromDocument(
+      documentWithParagraphs("Éclair"),
+      "é",
+      { caseSensitive: false },
+    )).toEqual([{ from: 1, to: 2 }]);
+  });
+
+  test("uses Unicode simple case folding for special one-code-point pairs", () => {
+    expect(getSearchMatchesFromDocument(documentWithParagraphs("ẞ ß"), "ß")).toEqual([
+      { from: 1, to: 2 },
+      { from: 3, to: 4 },
+    ]);
+    expect(getSearchMatchesFromDocument(documentWithParagraphs("Σςσ"), "ς")).toEqual([
+      { from: 1, to: 2 },
+      { from: 2, to: 3 },
+      { from: 3, to: 4 },
+    ]);
+  });
+
   test("does not match across block boundaries", () => {
     const doc = documentWithParagraphs("beta", "alpha");
     expect(getSearchMatchesFromDocument(doc, "betaalpha")).toEqual([]);
@@ -52,6 +103,14 @@ describe("note search", () => {
     ]);
   });
 
+  test("finds a later whole-word phrase after an earlier overlapping boundary miss", () => {
+    expect(getSearchMatchesFromDocument(
+      documentWithParagraphs("xa a a"),
+      "a a",
+      { wholeWord: true },
+    )).toEqual([{ from: 4, to: 7 }]);
+  });
+
   test("matches across formatting boundaries within a paragraph", () => {
     const doc = schema.node("doc", null, [schema.node("paragraph", null, [
       schema.text("alp", [schema.mark("strong")]),
@@ -60,6 +119,18 @@ describe("note search", () => {
     expect(getSearchMatchesFromDocument(doc, "alpha")).toEqual([
       { from: 1, to: 6 },
       { from: 7, to: 12 },
+    ]);
+  });
+
+  test("uses match options when building content highlight decorations", () => {
+    const state = EditorState.create({ doc: documentWithParagraphs("concatenate CAT!") });
+    const plugin = createNoteSearchHighlightPlugin({
+      getQuery: () => "cat",
+      getActiveIndex: () => 0,
+      getOptions: () => ({ caseSensitive: false, wholeWord: true }),
+    });
+    expect(plugin.props.decorations(state).find()).toEqual([
+      expect.objectContaining({ from: 13, to: 16 }),
     ]);
   });
 
@@ -126,5 +197,7 @@ describe("note search", () => {
     expect(matchesAfterEdit).not.toEqual(matchesBeforeEdit);
     expect(identityAfterEdit).toBe(identityBeforeEdit);
     expect(getSearchNavigationIdentity("memo-1", "note", "beta")).not.toBe(identityBeforeEdit);
+    expect(getSearchNavigationIdentity("memo-1", "content", "cat", { wholeWord: true }))
+      .not.toBe(getSearchNavigationIdentity("memo-1", "content", "cat", { wholeWord: false }));
   });
 });

@@ -710,6 +710,60 @@ describe("web repository sync pause", () => {
 });
 
 describe("web repository remote page cursors", () => {
+  test("uses remote search while only partial notebook mirror data exists", async () => {
+    const restoreWindow = installTestWindow();
+    const scope = "https://demo.edgeever.org|user-partial-mirror";
+    await localDb.notebooks.put({
+      scope,
+      id: "cached-inbox",
+      name: "Inbox",
+      parentId: null,
+      sortOrder: 0,
+      isDeleted: false,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const original = api.listMemos;
+    let remoteCalls = 0;
+    api.listMemos = async () => {
+      remoteCalls += 1;
+      return { memos: [], totalCount: 0, nextCursor: null };
+    };
+
+    try {
+      await createWebRepository(scope).listMemos({ q: "needle", searchTitle: true });
+      expect(remoteCalls).toBe(1);
+    } finally {
+      api.listMemos = original;
+      restoreWindow();
+    }
+  });
+
+  test("keeps an opaque remote cursor on the remote source after the mirror warms", async () => {
+    const restoreWindow = installTestWindow();
+    const scope = "https://demo.edgeever.org|user-warming-mirror";
+    const original = api.listMemos;
+    const cursors = [];
+    api.listMemos = async (params) => {
+      cursors.push(params.cursor ?? null);
+      if (!params.cursor) {
+        await localDb.syncMeta.put({ scope, key: "identity", value: "account-1", updatedAt: "2026-01-01T00:00:00.000Z" });
+        return { memos: [], totalCount: 2, nextCursor: "opaque-page-2" };
+      }
+      return { memos: [], totalCount: 2, nextCursor: null };
+    };
+
+    try {
+      const repository = createWebRepository(scope);
+      const first = await repository.listMemos({ ...resolveMemoListPageParams(null), q: "needle", limit: 1 });
+      await repository.listMemos({ ...resolveMemoListPageParams(first.nextCursor), q: "needle", limit: 1 });
+      expect(cursors).toEqual([null, "opaque-page-2"]);
+    } finally {
+      api.listMemos = original;
+      restoreWindow();
+    }
+  });
+
   test("forwards an opaque keyset cursor when the local mirror is cold", async () => {
     const restoreWindow = installTestWindow();
     const scope = "https://demo.edgeever.org|user-cold-pages";
@@ -732,6 +786,40 @@ describe("web repository remote page cursors", () => {
       const second = await repository.listMemos({ ...resolveMemoListPageParams(first.nextCursor), limit: 1 });
       expect(second.nextCursor).toBeNull();
       expect(cursors).toEqual([null, "opaque-page-2"]);
+    } finally {
+      api.listMemos = original;
+      restoreWindow();
+    }
+  });
+
+  test("translates a numeric cold-mirror offset into remote keyset pages", async () => {
+    const restoreWindow = installTestWindow();
+    const scope = "https://demo.edgeever.org|user-cold-offset";
+    const original = api.listMemos;
+    const calls = [];
+    api.listMemos = async (params) => {
+      calls.push({ cursor: params.cursor ?? null, limit: params.limit });
+      if (!params.cursor) {
+        return {
+          memos: Array.from({ length: 20 }, (_, index) => ({ id: `skip-${index}`, status: null })),
+          totalCount: 21,
+          nextCursor: "opaque-after-20",
+        };
+      }
+      return {
+        memos: [{ id: "page-21", status: null }],
+        totalCount: 21,
+        nextCursor: null,
+      };
+    };
+
+    try {
+      const page = await createWebRepository(scope).listMemos({ offset: 20, limit: 1 });
+      expect(calls).toEqual([
+        { cursor: null, limit: 20 },
+        { cursor: "opaque-after-20", limit: 1 },
+      ]);
+      expect(page.memos.map((memo) => memo.id)).toEqual(["page-21"]);
     } finally {
       api.listMemos = original;
       restoreWindow();

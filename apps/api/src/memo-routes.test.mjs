@@ -91,7 +91,7 @@ describe("memo route contracts", () => {
       },
     });
     const response = await createApp(dependencies).request(
-      "/api/v1/memos?notebookId=nb_1&includeDescendants=1&q=hello&tag=Demo&trash=1&sort=title-asc&filter=pinned&limit=25&cursor=opaque",
+      "/api/v1/memos?notebookId=nb_1&includeDescendants=1&q=hello&tag=Demo&trash=1&sort=title-asc&filter=pinned&limit=25&cursor=opaque&searchId=1&searchTitle=0&searchContent=1&caseSensitive=1&wholeWord=0",
       {},
       environment,
     );
@@ -108,6 +108,11 @@ describe("memo route contracts", () => {
       filter: "pinned",
       limit: 25,
       cursor: "opaque",
+      searchId: true,
+      searchTitle: false,
+      searchContent: true,
+      caseSensitive: true,
+      wholeWord: false,
     });
   });
 

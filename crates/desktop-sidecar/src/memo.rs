@@ -1,4 +1,7 @@
-use rusqlite::{Connection, OptionalExtension};
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::{
@@ -536,6 +539,147 @@ fn sidecar_doc_has_non_text_content(value: &Value) -> bool {
         .is_some_and(|children| children.iter().any(sidecar_doc_has_non_text_content))
 }
 
+fn escape_search_glob(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| match character {
+            '*' => "[*]".to_owned(),
+            '?' => "[?]".to_owned(),
+            '[' => "[[]".to_owned(),
+            ']' => "[]]".to_owned(),
+            other => other.to_string(),
+        })
+        .collect()
+}
+
+const SIMPLE_CASE_FOLD_DATA: &str =
+    include_str!("../../../packages/shared/src/unicode-simple-case-fold.json");
+
+type SimpleCaseFoldTables = (HashMap<u32, u32>, HashMap<u32, Vec<u32>>);
+
+fn simple_case_fold_tables() -> &'static SimpleCaseFoldTables {
+    static TABLES: OnceLock<SimpleCaseFoldTables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let data: Value =
+            serde_json::from_str(SIMPLE_CASE_FOLD_DATA).expect("shared Unicode fold data is valid");
+        let ranges = data["simpleCaseFoldRanges"]
+            .as_array()
+            .expect("shared Unicode fold ranges exist");
+        let mut direct = HashMap::new();
+        for range in ranges {
+            let values = range.as_array().expect("fold range is an array");
+            let start = values[0].as_u64().expect("fold range start is numeric") as u32;
+            let end = values[1].as_u64().expect("fold range end is numeric") as u32;
+            let delta = values[2].as_i64().expect("fold range delta is numeric");
+            for code_point in start..=end {
+                direct.insert(code_point, (i64::from(code_point) + delta) as u32);
+            }
+        }
+
+        let mut code_points: Vec<u32> = direct.keys().chain(direct.values()).copied().collect();
+        code_points.sort_unstable();
+        code_points.dedup();
+        let canonical = |code_point: u32| {
+            let mut folded = code_point;
+            for _ in 0..8 {
+                let Some(next) = direct.get(&folded).copied() else {
+                    break;
+                };
+                if next == folded {
+                    break;
+                }
+                folded = next;
+            }
+            folded
+        };
+        let mut folds = HashMap::new();
+        for code_point in code_points {
+            folds.insert(code_point, canonical(code_point));
+        }
+        let mut variants: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (code_point, folded) in &folds {
+            variants.entry(*folded).or_default().push(*code_point);
+        }
+        for (folded, characters) in &mut variants {
+            if !characters.contains(folded) {
+                characters.push(*folded);
+            }
+            characters.sort_unstable();
+        }
+        (folds, variants)
+    })
+}
+
+fn case_insensitive_search_glob(value: &str) -> String {
+    let (folds, variants) = simple_case_fold_tables();
+    value
+        .chars()
+        .map(|character| {
+            let code_point = character as u32;
+            let Some(folded) = folds.get(&code_point) else {
+                return escape_search_glob(&character.to_string());
+            };
+            let Some(characters) = variants.get(folded) else {
+                return escape_search_glob(&character.to_string());
+            };
+            if characters.len() < 2 {
+                return escape_search_glob(&character.to_string());
+            }
+            let class: String = characters
+                .iter()
+                .filter_map(|code_point| char::from_u32(*code_point))
+                .collect();
+            format!("[{class}]")
+        })
+        .collect()
+}
+
+fn add_search_condition(
+    column: &str,
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+    word_character_glob_class: &str,
+    bindings: &mut Vec<SqlValue>,
+) -> String {
+    if !whole_word {
+        if case_sensitive {
+            return format!("instr({column}, ?2) > 0");
+        }
+        bindings.push(SqlValue::Text(format!(
+            "*{}*",
+            case_insensitive_search_glob(query)
+        )));
+        return format!("{column} GLOB ?{}", bindings.len());
+    }
+
+    let literal = if case_sensitive {
+        escape_search_glob(query)
+    } else {
+        case_insensitive_search_glob(query)
+    };
+    let word_class = if word_character_glob_class.is_empty() {
+        "0-9A-Z_a-z"
+    } else {
+        word_character_glob_class
+    };
+    let non_word = format!("[^{word_class}]");
+    let patterns = [
+        literal.clone(),
+        format!("{literal}{non_word}*"),
+        format!("*{non_word}{literal}"),
+        format!("*{non_word}{literal}{non_word}*"),
+    ];
+    let conditions = patterns
+        .iter()
+        .map(|pattern| {
+            bindings.push(SqlValue::Text(pattern.clone()));
+            format!("{column} GLOB ?{}", bindings.len())
+        })
+        .collect::<Vec<_>>();
+    format!("({})", conditions.join(" OR "))
+}
+
 pub(crate) fn list_memos(database: &Connection, params: &Value) -> Result<Value, String> {
     let trash = bool_param(params, "trash", false);
     let q = params
@@ -557,6 +701,9 @@ pub(crate) fn list_memos(database: &Connection, params: &Value) -> Result<Value,
     } else {
         None
     };
+    let include_descendants = bool_param(params, "includeDescendants", false)
+        && notebook_id.is_some()
+        && notebook_ids.is_empty();
     let notebook_ids_json = Value::Array(notebook_ids).to_string();
     let tag = params
         .get("tag")
@@ -594,52 +741,132 @@ pub(crate) fn list_memos(database: &Connection, params: &Value) -> Result<Value,
     let limit = params
         .get("limit")
         .and_then(Value::as_i64)
-        .unwrap_or(50)
+        .unwrap_or(100)
         .clamp(1, 200);
     let offset = params
         .get("offset")
         .and_then(Value::as_i64)
         .unwrap_or(0)
         .max(0);
+    let has_advanced_search = [
+        "searchId",
+        "searchTitle",
+        "searchContent",
+        "caseSensitive",
+        "wholeWord",
+    ]
+    .iter()
+    .any(|key| params.get(*key).is_some());
+    let has_field_selection = ["searchId", "searchTitle", "searchContent"]
+        .iter()
+        .any(|key| params.get(*key).is_some());
+    let search_id = bool_param(params, "searchId", false);
+    let search_title = if has_field_selection {
+        bool_param(params, "searchTitle", false)
+    } else {
+        true
+    };
+    let search_content = if has_field_selection {
+        bool_param(params, "searchContent", false)
+    } else {
+        true
+    };
+    let case_sensitive = bool_param(params, "caseSensitive", false);
+    let whole_word = bool_param(params, "wholeWord", false);
+    let word_character_glob_class = params
+        .get("wordCharacterGlobClass")
+        .and_then(Value::as_str)
+        .unwrap_or("0-9A-Z_a-z");
+    let mut bindings = vec![
+        SqlValue::Integer(trash as i64),
+        SqlValue::Text(q.clone()),
+        notebook_id
+            .map(|value| SqlValue::Text(value.to_owned()))
+            .unwrap_or(SqlValue::Null),
+        SqlValue::Text(notebook_ids_json),
+        SqlValue::Text(tag),
+        SqlValue::Integer(include_descendants as i64),
+    ];
+    let search_clause = if q.is_empty() {
+        String::new()
+    } else if has_advanced_search {
+        let mut conditions = Vec::new();
+        if search_id {
+            conditions.push(add_search_condition(
+                "m.id",
+                &q,
+                case_sensitive,
+                whole_word,
+                word_character_glob_class,
+                &mut bindings,
+            ));
+        }
+        if search_title {
+            conditions.push(add_search_condition(
+                "m.title",
+                &q,
+                case_sensitive,
+                whole_word,
+                word_character_glob_class,
+                &mut bindings,
+            ));
+        }
+        if search_content {
+            conditions.push(add_search_condition(
+                "c.content_text",
+                &q,
+                case_sensitive,
+                whole_word,
+                word_character_glob_class,
+                &mut bindings,
+            ));
+        }
+        if conditions.is_empty() {
+            " AND 0".to_owned()
+        } else {
+            format!(" AND ({})", conditions.join(" OR "))
+        }
+    } else {
+        " AND (?2 = '' OR lower(COALESCE(m.title, '') || ' ' || m.excerpt || ' ' || c.content_text || ' ' || m.tags_json) LIKE '%' || lower(?2) || '%')".to_owned()
+    };
     let where_clause = format!(
-        "m.is_deleted = ?1 AND (?2 = '' OR lower(COALESCE(m.title, '') || ' ' || m.excerpt || ' ' || c.content_text || ' ' || m.tags_json) LIKE '%' || lower(?2) || '%')
-            AND (?3 IS NULL OR m.notebook_id = ?3)
+        "m.is_deleted = ?1{search_clause}
+            AND (?3 IS NULL OR m.notebook_id = ?3 OR (?6 = 1 AND m.notebook_id IN (SELECT id FROM notebook_descendants)))
             AND (?4 = '[]' OR m.notebook_id IN (SELECT value FROM json_each(?4)))
             AND (?5 = '' OR EXISTS (
                 SELECT 1 FROM json_each(m.tags_json) AS memo_tag
                 WHERE LOWER(TRIM(CAST(memo_tag.value AS TEXT))) = LOWER(?5)
             )){filter}"
     );
-    let query = format!("SELECT m.id, m.notebook_id, m.title, m.excerpt, m.tags_json, m.is_pinned, m.theme, m.status, m.is_archived, m.is_deleted,
+    let limit_parameter = bindings.len() + 1;
+    let offset_parameter = bindings.len() + 2;
+    let notebook_descendants = "WITH RECURSIVE notebook_descendants(id) AS (
+        SELECT id FROM notebooks WHERE ?6 = 1 AND parent_id = ?3 AND is_deleted = 0
+        UNION
+        SELECT child.id FROM notebooks child
+        INNER JOIN notebook_descendants parent ON child.parent_id = parent.id
+        WHERE child.is_deleted = 0
+    ) ";
+    let query = format!("{notebook_descendants}SELECT m.id, m.notebook_id, m.title, m.excerpt, m.tags_json, m.is_pinned, m.theme, m.status, m.is_archived, m.is_deleted,
                 c.revision, m.created_at, m.updated_at, m.deleted_at
            FROM memos m JOIN memo_contents c ON c.memo_id = m.id
           WHERE {where_clause}
-          ORDER BY {order} LIMIT ?6 OFFSET ?7");
+          ORDER BY {order} LIMIT ?{limit_parameter} OFFSET ?{offset_parameter}");
+    let mut query_bindings = bindings.clone();
+    query_bindings.push(SqlValue::Integer(limit));
+    query_bindings.push(SqlValue::Integer(offset));
     let mut statement = database.prepare(&query).map_err(|e| e.to_string())?;
     let rows = statement
-        .query_map(
-            rusqlite::params![
-                trash as i64,
-                q,
-                notebook_id,
-                notebook_ids_json,
-                tag,
-                limit,
-                offset
-            ],
-            summary_from_row,
-        )
+        .query_map(params_from_iter(query_bindings.iter()), summary_from_row)
         .map_err(|e| e.to_string())?;
     let memos: Result<Vec<_>, _> = rows.collect();
     let count_query = format!(
-        "SELECT COUNT(*) FROM memos m JOIN memo_contents c ON c.memo_id = m.id WHERE {where_clause}"
+        "{notebook_descendants}SELECT COUNT(*) FROM memos m JOIN memo_contents c ON c.memo_id = m.id WHERE {where_clause}"
     );
     let total: i64 = database
-        .query_row(
-            &count_query,
-            rusqlite::params![trash as i64, q, notebook_id, notebook_ids_json, tag],
-            |row| row.get(0),
-        )
+        .query_row(&count_query, params_from_iter(bindings.iter()), |row| {
+            row.get(0)
+        })
         .map_err(|e| e.to_string())?;
     let memos = memos.map_err(|e| e.to_string())?;
     let next_cursor = if offset + (memos.len() as i64) < total {
@@ -688,23 +915,18 @@ pub(crate) fn create_memo(database: &Connection, params: &Value) -> Result<Value
     tx.execute("INSERT INTO memo_contents (memo_id, content_json, content_markdown, content_text, content_hash) VALUES (?1, ?2, ?3, ?4, ?5)", rusqlite::params![id, content_json_text, markdown, text, hash]).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     let memo = memo_value(database, &id, true)?;
-    enqueue_change(
-        database,
-        "memo.create",
-        &id,
-        &{
-            let mut payload = json!({
-                "temporaryId": id, "notebookId": notebook_id, "title": title, "contentJson": content_json,
-                "contentMarkdown": markdown,
-                "tags": tags, "createdAt": memo.get("createdAt").and_then(Value::as_str).unwrap_or(""),
-                "updatedAt": memo.get("updatedAt").and_then(Value::as_str).unwrap_or("")
-            });
-            if let Some(status) = status.as_deref() {
-                payload["status"] = json!(status);
-            }
-            payload
-        },
-    )?;
+    enqueue_change(database, "memo.create", &id, &{
+        let mut payload = json!({
+            "temporaryId": id, "notebookId": notebook_id, "title": title, "contentJson": content_json,
+            "contentMarkdown": markdown,
+            "tags": tags, "createdAt": memo.get("createdAt").and_then(Value::as_str).unwrap_or(""),
+            "updatedAt": memo.get("updatedAt").and_then(Value::as_str).unwrap_or("")
+        });
+        if let Some(status) = status.as_deref() {
+            payload["status"] = json!(status);
+        }
+        payload
+    })?;
     Ok(memo)
 }
 
@@ -927,4 +1149,297 @@ pub(crate) fn restore_memo_revision(
         }),
     )?;
     memo_value(database, &memo_id, true).map(|memo| json!({ "memo": memo }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::{params, Connection};
+
+    fn test_database(rows: &[(&str, &str, &str)]) -> Connection {
+        let database = Connection::open_in_memory().expect("open test database");
+        database
+            .execute_batch(
+                "CREATE TABLE memos (
+               id TEXT PRIMARY KEY,
+               notebook_id TEXT NOT NULL,
+               title TEXT,
+               excerpt TEXT NOT NULL DEFAULT '',
+               tags_json TEXT NOT NULL DEFAULT '[]',
+               is_pinned INTEGER NOT NULL DEFAULT 0,
+               theme TEXT,
+               status TEXT,
+               is_archived INTEGER NOT NULL DEFAULT 0,
+               is_deleted INTEGER NOT NULL DEFAULT 0,
+               created_at TEXT NOT NULL,
+               updated_at TEXT NOT NULL,
+               deleted_at TEXT
+             );
+             CREATE TABLE notebooks (
+               id TEXT PRIMARY KEY,
+               parent_id TEXT,
+               is_deleted INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE memo_contents (
+               memo_id TEXT PRIMARY KEY,
+               revision INTEGER NOT NULL DEFAULT 1,
+               content_text TEXT NOT NULL DEFAULT ''
+             );",
+            )
+            .expect("create search fixture schema");
+        for (id, title, content) in rows {
+            database.execute(
+                "INSERT INTO memos (id, notebook_id, title, excerpt, created_at, updated_at) VALUES (?1, 'inbox', ?2, '', '2026-01-01', '2026-01-01')",
+                params![id, title],
+            ).expect("insert memo summary");
+            database
+                .execute(
+                    "INSERT INTO memo_contents (memo_id, content_text) VALUES (?1, ?2)",
+                    params![id, content],
+                )
+                .expect("insert memo content");
+        }
+        database
+    }
+
+    fn memo_ids(result: &Value) -> Vec<String> {
+        result["memos"]
+            .as_array()
+            .expect("memo array")
+            .iter()
+            .map(|memo| memo["id"].as_str().expect("memo id").to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn memo_list_expands_a_parent_notebook_when_descendants_are_requested() {
+        let database = test_database(&[("memo-child", "Child memo", "Ordinary")]);
+        database
+            .execute_batch(
+                "INSERT INTO notebooks (id, parent_id) VALUES ('parent', NULL), ('child', 'parent'), ('grandchild', 'child');
+                 UPDATE memos SET notebook_id = 'grandchild' WHERE id = 'memo-child';",
+            )
+            .expect("seed notebook hierarchy");
+
+        let result = list_memos(
+            &database,
+            &json!({ "notebookId": "parent", "includeDescendants": true }),
+        )
+        .expect("list child notebook memo");
+
+        assert_eq!(memo_ids(&result), vec!["memo-child"]);
+    }
+
+    #[test]
+    fn memo_list_clamps_page_limits_and_uses_the_shared_default() {
+        let rows: Vec<(String, String, String)> = (0..201)
+            .map(|index| {
+                (
+                    format!("memo-{index:03}"),
+                    format!("Memo {index}"),
+                    "Ordinary".to_owned(),
+                )
+            })
+            .collect();
+        let row_refs: Vec<(&str, &str, &str)> = rows
+            .iter()
+            .map(|(id, title, content)| (id.as_str(), title.as_str(), content.as_str()))
+            .collect();
+        let database = test_database(&row_refs);
+
+        let default = list_memos(&database, &json!({})).expect("default memo page");
+        let zero = list_memos(&database, &json!({ "limit": 0 })).expect("zero limit page");
+        let negative =
+            list_memos(&database, &json!({ "limit": -10 })).expect("negative limit page");
+        let oversized = list_memos(&database, &json!({ "limit": 500 })).expect("oversized page");
+
+        assert_eq!(default["memos"].as_array().unwrap().len(), 100);
+        assert_eq!(default["nextCursor"], "100");
+        assert_eq!(zero["memos"].as_array().unwrap().len(), 1);
+        assert_eq!(negative["memos"].as_array().unwrap().len(), 1);
+        assert_eq!(oversized["memos"].as_array().unwrap().len(), 200);
+        assert_eq!(oversized["nextCursor"], "200");
+    }
+
+    #[test]
+    fn advanced_search_uses_only_selected_fields_including_note_ids() {
+        let database = test_database(&[
+            ("memo-needle-id", "Ordinary title", "Ordinary content"),
+            ("memo-title", "Needle in title", "Ordinary content"),
+            ("memo-content", "Ordinary title", "Needle in content"),
+        ]);
+
+        let id_only = list_memos(
+            &database,
+            &json!({
+                "q": "needle-id", "searchId": true, "searchTitle": false,
+                "searchContent": false, "caseSensitive": false, "wholeWord": false,
+            }),
+        )
+        .expect("search note IDs");
+        let title_only = list_memos(
+            &database,
+            &json!({
+                "q": "Needle", "searchId": false, "searchTitle": true,
+                "searchContent": false, "caseSensitive": false, "wholeWord": false,
+            }),
+        )
+        .expect("search titles only");
+
+        assert_eq!(memo_ids(&id_only), vec!["memo-needle-id"]);
+        assert_eq!(memo_ids(&title_only), vec!["memo-title"]);
+    }
+
+    #[test]
+    fn advanced_search_honors_case_and_unicode_whole_word_boundaries() {
+        let database = test_database(&[
+            ("memo-case-hit", "Needle!", "Ordinary"),
+            ("memo-case-miss", "needle!", "Ordinary"),
+            ("memo-accent-upper", "Éclair", "Ordinary"),
+            ("memo-accent-lower", "éclair", "Ordinary"),
+            ("memo-accented", "cafe\u{301}!", "Ordinary"),
+            ("memo-separated", "cafe!", "Ordinary"),
+        ]);
+        let word_class = "0-9A-Z_a-z\u{300}-\u{36f}";
+
+        let case_sensitive = list_memos(
+            &database,
+            &json!({
+                "q": "Needle", "searchTitle": true, "searchContent": false,
+                "caseSensitive": true, "wholeWord": false,
+            }),
+        )
+        .expect("case-sensitive title search");
+        let whole_word = list_memos(
+            &database,
+            &json!({
+                "q": "cafe", "searchTitle": true, "searchContent": false,
+                "caseSensitive": false, "wholeWord": true,
+                "wordCharacterGlobClass": word_class,
+            }),
+        )
+        .expect("Unicode whole-word title search");
+        let unicode_case = list_memos(
+            &database,
+            &json!({
+                "q": "é", "searchTitle": true, "searchContent": false,
+                "caseSensitive": false, "wholeWord": false,
+            }),
+        )
+        .expect("Unicode case-insensitive title search");
+
+        assert_eq!(memo_ids(&case_sensitive), vec!["memo-case-hit"]);
+        assert_eq!(memo_ids(&whole_word), vec!["memo-separated"]);
+        let mut unicode_case_ids = memo_ids(&unicode_case);
+        unicode_case_ids.sort();
+        assert_eq!(
+            unicode_case_ids,
+            vec!["memo-accent-lower", "memo-accent-upper"]
+        );
+    }
+
+    #[test]
+    fn case_insensitive_search_uses_unicode_simple_case_folding() {
+        let database = test_database(&[
+            ("memo-sharp-s", "ẞeta", "Ordinary"),
+            ("memo-final-sigma", "ςigma", "Ordinary"),
+            ("memo-kelvin", "Kelvin", "Ordinary"),
+        ]);
+        let search = |query: &str| {
+            list_memos(
+                &database,
+                &json!({
+                    "q": query, "searchTitle": true, "searchContent": false,
+                    "caseSensitive": false, "wholeWord": false,
+                }),
+            )
+            .expect("Unicode case-insensitive search")
+        };
+
+        assert_eq!(memo_ids(&search("ß")), vec!["memo-sharp-s"]);
+        assert_eq!(memo_ids(&search("Σ")), vec!["memo-final-sigma"]);
+        assert_eq!(memo_ids(&search("k")), vec!["memo-kelvin"]);
+    }
+
+    #[test]
+    fn case_insensitive_search_glob_matches_every_shared_unicode_fold_mapping() {
+        let database = Connection::open_in_memory().expect("open Unicode-fold test database");
+        let data: Value = serde_json::from_str(SIMPLE_CASE_FOLD_DATA).expect("shared fold data");
+        let mut checked = 0;
+        for range in data["simpleCaseFoldRanges"]
+            .as_array()
+            .expect("fold ranges")
+        {
+            let values = range.as_array().expect("fold range array");
+            let start = values[0].as_u64().expect("range start") as u32;
+            let end = values[1].as_u64().expect("range end") as u32;
+            let delta = values[2].as_i64().expect("range delta");
+            for source in start..=end {
+                let target = (i64::from(source) + delta) as u32;
+                let source_char = char::from_u32(source).expect("valid source character");
+                let target_char = char::from_u32(target).expect("valid target character");
+                let pattern = case_insensitive_search_glob(&source_char.to_string());
+                let matches: bool = database
+                    .query_row(
+                        "SELECT ?1 GLOB ?2",
+                        params![target_char.to_string(), pattern],
+                        |row| row.get(0),
+                    )
+                    .expect("evaluate Unicode fold pattern");
+                assert!(matches, "U+{source:04X} must match U+{target:04X}");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 1484);
+    }
+
+    #[test]
+    fn whole_word_search_rejects_matches_inside_unicode_words() {
+        let database = test_database(&[
+            ("memo-ascii-word", "concatenate", "Ordinary"),
+            ("memo-unicode-word", "caté", "Ordinary"),
+            ("memo-standalone", "cat!", "Ordinary"),
+        ]);
+
+        let result = list_memos(
+            &database,
+            &json!({
+                "q": "cat", "searchTitle": true, "searchContent": false,
+                "caseSensitive": false, "wholeWord": true,
+                "wordCharacterGlobClass": "0-9A-Z_a-z\u{00c0}-\u{02ff}\u{0300}-\u{036f}",
+            }),
+        )
+        .expect("Unicode whole-word search");
+
+        assert_eq!(memo_ids(&result), vec!["memo-standalone"]);
+    }
+
+    #[test]
+    fn whole_word_search_treats_glob_metacharacters_as_literals() {
+        let database = test_database(&[
+            ("memo-literal", "literal * character", "Ordinary"),
+            ("memo-wildcard", "literal x character", "Ordinary"),
+        ]);
+
+        let result = list_memos(
+            &database,
+            &json!({
+                "q": "*", "searchTitle": true, "searchContent": false,
+                "caseSensitive": false, "wholeWord": true,
+                "wordCharacterGlobClass": "0-9A-Z_a-z",
+            }),
+        )
+        .expect("literal wildcard search");
+        let contains = list_memos(
+            &database,
+            &json!({
+                "q": "*", "searchTitle": true, "searchContent": false,
+                "caseSensitive": false, "wholeWord": false,
+            }),
+        )
+        .expect("literal wildcard contains search");
+
+        assert_eq!(memo_ids(&result), vec!["memo-literal"]);
+        assert_eq!(memo_ids(&contains), vec!["memo-literal"]);
+    }
 }

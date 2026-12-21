@@ -8,6 +8,8 @@ import {
   markdownToDoc,
   mergeMemoDocs,
   getDiagramSummary,
+  isMemoSearchWordCharacter,
+  foldMemoSearchCase,
   resolveMemoContentDoc,
   resolveMergedMemoTitle,
   type MemoDetail,
@@ -30,11 +32,24 @@ import { canPullFromServer } from "@/lib/sync-preferences";
 import { parseTagsText } from "@/lib/utils";
 import { createClientUuid } from "@/lib/client-id";
 
+export type MemoSearchOptions = {
+  searchId: boolean;
+  searchTitle: boolean;
+  searchContent: boolean;
+  caseSensitive: boolean;
+  wholeWord: boolean;
+};
+
 export type LocalMemoListParams = {
   notebookId?: string | null;
   notebookIds?: string[];
   includeDescendants?: boolean;
   q?: string;
+  searchId?: boolean;
+  searchTitle?: boolean;
+  searchContent?: boolean;
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
   tag?: string;
   trash?: boolean;
   sort?: MemoSortMode;
@@ -390,16 +405,77 @@ const compareMemoSortText = (left: string, right: string): number => {
 const getMemoSortTitle = (memo: LocalMemo) =>
   (memo.title || DEFAULT_MEMO_TITLE).replace(/[A-Z]/g, (character) => character.toLowerCase());
 
+const getSearchCharacterBefore = (value: string, index: number) => {
+  if (index <= 0) return undefined;
+  const last = value.charCodeAt(index - 1);
+  const previous = value.charCodeAt(index - 2);
+  return last >= 0xdc00 && last <= 0xdfff && previous >= 0xd800 && previous <= 0xdbff
+    ? value.slice(index - 2, index)
+    : value.slice(index - 1, index);
+};
+
+const getSearchCharacterAt = (value: string, index: number) => {
+  if (index >= value.length) return undefined;
+  const first = value.charCodeAt(index);
+  const next = value.charCodeAt(index + 1);
+  return first >= 0xd800 && first <= 0xdbff && next >= 0xdc00 && next <= 0xdfff
+    ? value.slice(index, index + 2)
+    : value.slice(index, index + 1);
+};
+
+const matchesSearchField = (
+  value: string | null | undefined,
+  query: string,
+  options: { caseSensitive: boolean; wholeWord: boolean },
+) => {
+  if (!value) return false;
+  const candidate = options.caseSensitive ? value : foldMemoSearchCase(value);
+  const needle = options.caseSensitive ? query : foldMemoSearchCase(query);
+  if (!options.wholeWord) return candidate.includes(needle);
+
+  let index = candidate.indexOf(needle);
+  while (index !== -1) {
+    const previous = getSearchCharacterBefore(value, index);
+    const next = getSearchCharacterAt(value, index + needle.length);
+    if (!isMemoSearchWordCharacter(previous) && !isMemoSearchWordCharacter(next)) return true;
+    index = candidate.indexOf(needle, index + 1);
+  }
+  return false;
+};
+
 export const listLocalMemos = async (scope: string, params: LocalMemoListParams): Promise<LocalMemoListResponse> => {
   let memos = await localDb.memos.where("scope").equals(scope).toArray();
-  const notebookIds = params.notebookIds ?? (params.notebookId ? [params.notebookId] : null);
-  const q = params.q?.trim().toLocaleLowerCase();
+  const q = params.q?.trim() ?? "";
+  const hasAdvancedSearch = params.searchId !== undefined || params.searchTitle !== undefined ||
+    params.searchContent !== undefined || params.caseSensitive !== undefined || params.wholeWord !== undefined;
+  const hasSearchFieldSelection = params.searchId !== undefined || params.searchTitle !== undefined ||
+    params.searchContent !== undefined;
+  const searchOptions = {
+    caseSensitive: params.caseSensitive === true,
+    wholeWord: params.wholeWord === true,
+  };
   const tag = params.tag?.trim().toLocaleLowerCase();
 
   // Notes cached from a group share carry their author's notebook id, which is
   // unknown to this workspace's notebook tree. They belong to the group share,
   // not to the viewer's notebooks, so they never appear in the personal lists.
-  const ownNotebookIds = new Set((await localDb.notebooks.where("scope").equals(scope).toArray()).map((notebook) => notebook.id));
+  const notebookRows = await localDb.notebooks.where("scope").equals(scope).toArray();
+  const ownNotebookIds = new Set(notebookRows.map((notebook) => notebook.id));
+  let notebookIds = params.notebookIds ?? (params.notebookId ? [params.notebookId] : null);
+  if (params.includeDescendants && params.notebookId && params.notebookIds === undefined) {
+    const descendantIds = new Set([params.notebookId]);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const notebook of notebookRows) {
+        if (notebook.parentId && descendantIds.has(notebook.parentId) && !descendantIds.has(notebook.id)) {
+          descendantIds.add(notebook.id);
+          changed = true;
+        }
+      }
+    }
+    notebookIds = [...descendantIds];
+  }
   memos = memos.filter((memo) => {
     if (!memo.isDeleted && !ownNotebookIds.has(memo.notebookId)) return false;
     if (memo.isDeleted !== Boolean(params.trash)) return false;
@@ -410,7 +486,19 @@ export const listLocalMemos = async (scope: string, params: LocalMemoListParams)
     if (params.filter === "pinned" && !memo.isPinned) return false;
     if (params.filter === "no-status" && memo.status != null) return false;
     if ((params.filter === "in_progress" || params.filter === "completed" || params.filter === "cancelled") && memo.status !== params.filter) return false;
-    if (q && ![memo.title, memo.excerpt, memo.contentText, memo.tags.join(" ")].some((value) => value?.toLocaleLowerCase().includes(q))) return false;
+    if (q) {
+      if (hasAdvancedSearch) {
+        const searchableFields = [
+          params.searchId ? memo.id : null,
+          (params.searchTitle ?? !hasSearchFieldSelection) ? memo.title : null,
+          (params.searchContent ?? !hasSearchFieldSelection) ? memo.contentText : null,
+        ];
+        if (!searchableFields.some((value) => matchesSearchField(value, q, searchOptions))) return false;
+      } else {
+        const legacyQuery = q.toLocaleLowerCase();
+        if (![memo.title, memo.excerpt, memo.contentText, memo.tags.join(" ")].some((value) => value?.toLocaleLowerCase().includes(legacyQuery))) return false;
+      }
+    }
     return true;
   });
 
@@ -432,7 +520,9 @@ export const listLocalMemos = async (scope: string, params: LocalMemoListParams)
 
   const totalCount = memos.length;
   const offset = Math.max(0, params.offset ?? 0);
-  const page = memos.slice(offset, offset + (params.limit ?? 50));
+  const requestedLimit = params.limit ?? 100;
+  const limit = Number.isNaN(requestedLimit) ? 1 : Math.min(Math.max(requestedLimit, 1), 200);
+  const page = memos.slice(offset, offset + limit);
   return {
     memos: page.map(toSummary),
     totalCount,

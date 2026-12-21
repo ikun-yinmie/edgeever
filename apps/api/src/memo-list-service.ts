@@ -4,6 +4,8 @@ import {
   docToText,
   markdownToDoc,
   getDiagramSummary,
+  MEMO_SEARCH_WORD_GLOB_CLASS,
+  memoSearchCaseInsensitiveGlobLiteral,
   type MemoSummary,
   type MemoStatus,
 } from "@edgeever/shared";
@@ -52,6 +54,11 @@ export type ListMemosInput = {
   notebookId?: string;
   includeNotebookDescendants?: boolean;
   query?: string;
+  searchId?: boolean;
+  searchTitle?: boolean;
+  searchContent?: boolean;
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
   tag?: string;
   includeTrash?: boolean;
   sort?: string;
@@ -158,6 +165,35 @@ export const toFtsQuery = (value: string) => {
 export const escapeLike = (value: string) =>
   value.replace(/[\\%_]/g, (character) => `\\${character}`);
 
+const escapeGlob = (value: string) => value.replace(/[*?\[\]]/g, (character) => {
+  if (character === "*") return "[*]";
+  if (character === "?") return "[?]";
+  if (character === "[") return "[[]";
+  return "[]]";
+});
+
+const wholeWordGlobPatterns = (literal: string) => {
+  const nonWord = `[^${MEMO_SEARCH_WORD_GLOB_CLASS}]`;
+  return [literal, `${literal}${nonWord}*`, `*${nonWord}${literal}`, `*${nonWord}${literal}${nonWord}*`];
+};
+
+const getTextSearchCondition = (
+  column: string,
+  query: string,
+  options: { caseSensitive: boolean; wholeWord: boolean },
+): { condition: string; binds: string[] } => {
+  const literal = options.caseSensitive ? escapeGlob(query) : memoSearchCaseInsensitiveGlobLiteral(query);
+  if (options.wholeWord) {
+    const patterns = wholeWordGlobPatterns(literal);
+    return {
+      condition: `(${patterns.map(() => `${column} GLOB ?`).join(" OR ")})`,
+      binds: patterns,
+    };
+  }
+  if (options.caseSensitive) return { condition: `instr(${column}, ?) > 0`, binds: [query] };
+  return { condition: `${column} GLOB ?`, binds: [`*${literal}*`] };
+};
+
 export const listMemos = async (
   database: DatabaseAdapter,
   input: ListMemosInput,
@@ -261,6 +297,58 @@ export const listMemos = async (
         : null,
     };
   };
+
+  const hasAdvancedSearch = input.searchId !== undefined || input.searchTitle !== undefined ||
+    input.searchContent !== undefined || input.caseSensitive !== undefined || input.wholeWord !== undefined;
+  const hasSearchFieldSelection = input.searchId !== undefined || input.searchTitle !== undefined ||
+    input.searchContent !== undefined;
+
+  if (query && hasAdvancedSearch) {
+    const conditions: string[] = [];
+    const searchBinds: string[] = [];
+    const options = {
+      caseSensitive: input.caseSensitive === true,
+      wholeWord: input.wholeWord === true,
+    };
+    const searchId = input.searchId === true;
+    const searchTitle = input.searchTitle ?? !hasSearchFieldSelection;
+    const searchContent = input.searchContent ?? !hasSearchFieldSelection;
+    if (searchId) {
+      const match = getTextSearchCondition("m.id", query, options);
+      conditions.push(match.condition);
+      searchBinds.push(...match.binds);
+    }
+    if (searchTitle) {
+      const match = getTextSearchCondition("m.title", query, options);
+      conditions.push(match.condition);
+      searchBinds.push(...match.binds);
+    }
+    if (searchContent) {
+      const match = getTextSearchCondition("mc.content_text", query, options);
+      conditions.push(match.condition);
+      searchBinds.push(...match.binds);
+    }
+    const searchClause = conditions.length ? `(${conditions.join(" OR ")})` : "0";
+    const [rows, totalRow] = await Promise.all([
+      database.prepare(
+        `SELECT m.id, m.notebook_id, m.title, m.excerpt, m.tags_json, m.is_pinned, m.theme, m.status,
+                m.is_archived, m.is_deleted, m.created_at, m.updated_at, m.deleted_at, mc.revision,
+                mc.content_text, mc.content_markdown, ${titleSortExpression} AS sort_title
+         FROM memos m
+         INNER JOIN memo_contents mc ON mc.memo_id = m.id
+         WHERE ${cursorConditions.join(" AND ")} AND ${searchClause}
+         ORDER BY ${getOrderBy()}
+         LIMIT ?`,
+      ).bind(...cursorBinds, ...searchBinds, pageLimit).all<MemoListRow>(),
+      database.prepare(
+        `SELECT COUNT(*) AS count
+         FROM memos m
+         INNER JOIN memo_contents mc ON mc.memo_id = m.id
+         WHERE ${baseConditions.join(" AND ")} AND ${searchClause}`,
+      ).bind(...baseBinds, ...searchBinds).first<{ count: number }>(),
+    ]);
+    return finish(rows.results, totalRow?.count);
+  }
 
   if (query) {
     const ftsQuery = toFtsQuery(query);

@@ -1943,6 +1943,11 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
       notebookId?: string | null;
       includeDescendants?: boolean;
       q?: string;
+      searchId?: boolean;
+      searchTitle?: boolean;
+      searchContent?: boolean;
+      caseSensitive?: boolean;
+      wholeWord?: boolean;
       tag?: string;
       trash?: boolean;
       sort?: MemoSortMode;
@@ -1962,6 +1967,16 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
 
       if (params.q?.trim()) {
         search.set("q", params.q.trim());
+      }
+
+      for (const [key, value] of [
+        ["searchId", params.searchId],
+        ["searchTitle", params.searchTitle],
+        ["searchContent", params.searchContent],
+        ["caseSensitive", params.caseSensitive],
+        ["wholeWord", params.wholeWord],
+      ] as const) {
+        if (value !== undefined) search.set(key, value ? "1" : "0");
       }
 
       if (params.tag?.trim()) {
@@ -1984,7 +1999,7 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
         search.set("cursor", params.cursor);
       }
 
-      if (params.limit) {
+      if (params.limit !== undefined) {
         search.set("limit", String(params.limit));
       }
 

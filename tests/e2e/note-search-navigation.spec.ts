@@ -1,7 +1,7 @@
 import { expect, test, type Locator } from "@playwright/test";
 
 test("navigates global search highlights and hands off to in-note search", async ({ page }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(180_000);
   const marker = `search-navigation-${Date.now()}`;
   const notebooksResponse = await page.request.get("/api/v1/notebooks");
   expect(notebooksResponse.ok()).toBe(true);
@@ -91,6 +91,12 @@ test("navigates global search highlights and hands off to in-note search", async
     await expect(noteSearch.locator('[aria-live="polite"]')).toHaveText("1/3");
     await noteSearchInput.fill("Middle");
     await expect(noteSearch.locator('[aria-live="polite"]')).toHaveText("1/1");
+    await page.locator("#edgeever-notebook-sidebar").getByRole("button", { name: "搜索笔记", exact: true }).click();
+    const searchDialog = page.getByRole("dialog", { name: "搜索笔记", exact: true });
+    await expect(searchDialog.getByRole("combobox")).toBeFocused();
+    await searchDialog.getByRole("combobox").press("Escape");
+    await expect(searchDialog).toHaveCount(0);
+    await expect(noteSearchInput).toBeVisible();
     await noteSearchInput.press("Escape");
     await expect(navigation).toBeVisible();
     await expect(counter).toHaveText("1/3");
@@ -135,5 +141,146 @@ test("navigates global search highlights and hands off to in-note search", async
       await page.request.delete(`/api/v1/memos/${id}`);
       await page.request.delete(`/api/v1/memos/${id}?permanent=1`);
     }
+  }
+});
+
+test("clearing a content search does not restore stale editor scroll memory", async ({ page }) => {
+  test.setTimeout(180_000);
+  const marker = `search-scroll-${Date.now()}`;
+  const notebooksResponse = await page.request.get("/api/v1/notebooks");
+  expect(notebooksResponse.ok()).toBe(true);
+  const { notebooks } = await notebooksResponse.json() as { notebooks: Array<{ id: string }> };
+  const notebookId = notebooks[0]?.id;
+  expect(notebookId).toBeTruthy();
+  const createResponse = await page.request.post("/api/v1/memos", {
+    data: {
+      notebookId,
+      title: `Scroll restoration ${Date.now()}`,
+      contentMarkdown: [
+        `Match ${marker}.`,
+        ...Array.from({ length: 45 }, (_, index) => `Filler paragraph ${index}.`),
+      ].join("\n\n"),
+    },
+  });
+  expect(createResponse.status()).toBe(201);
+  const { memo } = await createResponse.json() as { memo: { id: string } };
+
+  try {
+    await page.addInitScript(({ memoId, entry }) => {
+      sessionStorage.setItem("edgeever.editor.scroll-memory:v1", JSON.stringify({ [memoId]: entry }));
+    }, {
+      memoId: memo.id,
+      entry: { progress: 0.9, scrollHeight: 2000, scrollTop: 1500, updatedAt: Date.now() },
+    });
+    await page.goto("/");
+    await page.getByRole("button", { name: "全部笔记", exact: true }).click();
+    const globalSearch = page.getByPlaceholder("搜索笔记", { exact: true });
+    await globalSearch.fill(marker);
+    await page.locator(`[data-memo-id="${memo.id}"]`).locator("button").first().click();
+
+    const editor = page.locator(".ProseMirror").first();
+    const container = editor.locator('xpath=ancestor::*[@data-handwriting-host="true"][1]');
+    const navigation = page.locator('[data-note-search-mode="content"]');
+    await expect(editor).toContainText(`Match ${marker}.`);
+    await expect(navigation).toBeVisible();
+    await expect.poll(async () => editor.evaluate((element) => {
+      const active = element.querySelector(".edgeever-search-match-active");
+      const scrollContainer = element.closest("[data-handwriting-host='true']");
+      if (!active || !scrollContainer) return false;
+      const activeRect = active.getBoundingClientRect();
+      const containerRect = scrollContainer.getBoundingClientRect();
+      return activeRect.top >= containerRect.top && activeRect.bottom <= containerRect.bottom;
+    })).toBe(true);
+    await expect.poll(() => container.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(100);
+    const scrollBeforeClear = await container.evaluate((element) => element.scrollTop);
+
+    await page.evaluate(({ memoId, scrollTop }) => {
+      sessionStorage.setItem("edgeever.editor.scroll-memory:v1", JSON.stringify({
+        [memoId]: { progress: 0.9, scrollHeight: 2000, scrollTop: 1500, updatedAt: Date.now() + 1000 },
+      }));
+      const scrollContainer = document.querySelector<HTMLElement>("[data-handwriting-host='true']");
+      if (scrollContainer) scrollContainer.scrollTop = scrollTop;
+    }, { memoId: memo.id, scrollTop: scrollBeforeClear });
+    await globalSearch.fill("");
+    await expect(navigation).toHaveCount(0);
+    await expect.poll(() => container.evaluate((element) => element.scrollTop)).toBeLessThan(100);
+  } finally {
+    await page.request.delete(`/api/v1/memos/${memo.id}`);
+    await page.request.delete(`/api/v1/memos/${memo.id}?permanent=1`);
+  }
+});
+
+test("clearing a content search cancels an already scheduled stale navigation frame", async ({ page }) => {
+  test.setTimeout(180_000);
+  const marker = `search-stale-frame-${Date.now()}`;
+  const notebooksResponse = await page.request.get("/api/v1/notebooks");
+  expect(notebooksResponse.ok()).toBe(true);
+  const { notebooks } = await notebooksResponse.json() as { notebooks: Array<{ id: string }> };
+  const notebookId = notebooks[0]?.id;
+  expect(notebookId).toBeTruthy();
+  const createResponse = await page.request.post("/api/v1/memos", {
+    data: {
+      notebookId,
+      title: `Stale search frame ${Date.now()}`,
+      contentMarkdown: [
+        `Match ${marker}.`,
+        ...Array.from({ length: 60 }, (_, index) => `Stale frame filler ${index}.`),
+      ].join("\n\n"),
+    },
+  });
+  expect(createResponse.status()).toBe(201);
+  const { memo } = await createResponse.json() as { memo: { id: string } };
+
+  try {
+    await page.addInitScript(() => {
+      const target = window as typeof window & { __heldSearchNavigationFrames?: FrameRequestCallback[] };
+      const frames = target.__heldSearchNavigationFrames ?? [];
+      target.__heldSearchNavigationFrames = frames;
+      const requestFrame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+        if (callback.toString().includes("coordsAtPos")) {
+          frames.push(callback);
+          return frames.length;
+        }
+        return requestFrame(callback);
+      }) as typeof window.requestAnimationFrame;
+    });
+
+    await page.goto("/");
+    await page.getByRole("button", { name: "全部笔记", exact: true }).click();
+    const globalSearch = page.getByPlaceholder("搜索笔记", { exact: true });
+    await globalSearch.fill(marker);
+    await page.locator(`[data-memo-id="${memo.id}"]`).locator("button").first().click();
+
+    const editor = page.locator(".ProseMirror").first();
+    const navigation = page.locator('[data-note-search-mode="content"]');
+    const container = editor.locator('xpath=ancestor::*[@data-handwriting-host="true"][1]');
+    await expect(editor).toContainText(`Match ${marker}.`);
+    await expect(navigation).toBeVisible();
+    await expect(editor.locator(".edgeever-search-match-active")).toHaveCount(1);
+    await expect.poll(() => page.evaluate(() =>
+      (window as typeof window & { __heldSearchNavigationFrames?: FrameRequestCallback[] })
+        .__heldSearchNavigationFrames?.length ?? 0
+    )).toBeGreaterThan(0);
+
+    await expect.poll(() => container.evaluate((element) => element.scrollHeight - element.clientHeight))
+      .toBeGreaterThan(100);
+    await globalSearch.fill("");
+    await expect(navigation).toHaveCount(0);
+
+    const parkedScrollTop = await container.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+      return element.scrollTop;
+    });
+    expect(parkedScrollTop).toBeGreaterThan(100);
+    await page.evaluate(() => {
+      const target = window as typeof window & { __heldSearchNavigationFrames?: FrameRequestCallback[] };
+      target.__heldSearchNavigationFrames?.shift()?.(performance.now());
+    });
+    await expect.poll(() => container.evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(parkedScrollTop - 10);
+  } finally {
+    await page.request.delete(`/api/v1/memos/${memo.id}`);
+    await page.request.delete(`/api/v1/memos/${memo.id}?permanent=1`);
   }
 });

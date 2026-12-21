@@ -128,6 +128,7 @@ import {
   createLocalDataScope,
   putLocalMemo,
   putLocalNotebook,
+  type MemoSearchOptions,
 } from "@/lib/local-mirror";
 import { getPersistentDataScopeOrigin } from "@/lib/app-page-path";
 import { createRepository, resolveMemoListPageParams } from "@/lib/repository";
@@ -738,6 +739,7 @@ const WorkspaceAppForUser = ({
   const [quickSwitcherMode, setQuickSwitcherMode] = useState<"switcher" | "search">("switcher");
   const [quickSwitcherInitialScope, setQuickSwitcherInitialScope] = useState<"notebook" | "all">("all");
   const [noteSearchFocusToken, setNoteSearchFocusToken] = useState(0);
+  const [contentSearchHandoffToken, setContentSearchHandoffToken] = useState(0);
   const [noteReplaceFocusToken, setNoteReplaceFocusToken] = useState(0);
   const [noteAiAssistantOpenToken, setNoteAiAssistantOpenToken] = useState(0);
   const [noteSaveAndSyncToken, setNoteSaveAndSyncToken] = useState(0);
@@ -746,6 +748,7 @@ const WorkspaceAppForUser = ({
   const [noteOutlineToggleToken, setNoteOutlineToggleToken] = useState(0);
   const [taskNavigationRequest, setTaskNavigationRequest] = useState<{ id: number; memoId: string; path: number[]; text: string } | null>(null);
   const [search, setSearch] = useState("");
+  const [memoSearchOptions, setMemoSearchOptions] = useState<MemoSearchOptions | null>(null);
   const [memoFilterMode, setMemoFilterMode] = useState<MemoFilterMode>("all");
   const [memoSortMode, setMemoSortMode] = useState<MemoSortMode>("updated-desc");
   const [includeSubNotebooks, setIncludeSubNotebooks] = useState<boolean>(() => {
@@ -1346,7 +1349,7 @@ const WorkspaceAppForUser = ({
   const memosQuery = useInfiniteQuery({
     queryKey: memberNotesView
       ? ["member-notes-memos", memberNotesView.id, search, memoFilterMode, memoSortMode]
-      : ["memos", memoView, selectedNotebookId, search, memoFilterMode, memoSortMode, selectedNotebookDescendantIds, selectedTag, includeSubNotebooks],
+      : ["memos", memoView, selectedNotebookId, search, memoFilterMode, memoSortMode, selectedNotebookDescendantIds, selectedTag, includeSubNotebooks, memoSearchOptions],
     queryFn: ({ pageParam }) => memberNotesView
       ? api.listMemberNotes(memberNotesView.id, {
           q: search,
@@ -1360,6 +1363,7 @@ const WorkspaceAppForUser = ({
           notebookIds: memoView === "notebook" && !selectedTag && includeSubNotebooks ? selectedNotebookDescendantIds : undefined,
           includeDescendants: memoView === "notebook" && !selectedTag && includeSubNotebooks,
           q: search,
+          ...(memoSearchOptions ?? {}),
           tag: memoView === "notebook" ? selectedTag ?? undefined : undefined,
           trash: memoView === "trash",
           filter: memoFilterMode,
@@ -3015,8 +3019,11 @@ const WorkspaceAppForUser = ({
     handleMobileSearch();
   }, [clearMemoSelection, handleMobileSearch, handleOpenMemoSearch, navigateWorkspaceHome, setSelectedNotebookId]);
 
-  const handleOpenQuickSwitcherMemo = useCallback((memo: MemoSummary) => {
+  const handleOpenQuickSwitcherMemo = useCallback((memo: MemoSummary, searchOptions?: MemoSearchOptions) => {
     pendingQuickSwitcherMemoIdRef.current = memo.id;
+    if (quickSwitcherMode === "search") {
+      setContentSearchHandoffToken((value) => value + 1);
+    }
     setQuickSwitcherOpen(false);
     setQuickSwitcherQuery("");
     navigateWorkspaceHome();
@@ -3024,10 +3031,10 @@ const WorkspaceAppForUser = ({
     setSelectedTag(null);
     setSelectedNotebookId(memo.notebookId);
     setMemberNotesView(null);
+    setMemoSearchOptions(quickSwitcherMode === "search" ? searchOptions ?? null : null);
     // Opening a note from the quick switcher or the search dialog must keep
     // the open tabs; the picked note joins the strip via the auto-open effect.
-    // Search results use the same body highlights and match navigation as list search.
-    // The quick switcher only changes notes and must not start a content search.
+    // Search results reuse their matching settings for body highlights.
     setSearch(quickSwitcherMode === "search" ? quickSwitcherQuery.trim() : "");
     setMemoFilterMode("all");
     setRightView("editor");
@@ -4145,7 +4152,10 @@ const WorkspaceAppForUser = ({
               multiSelectKeyDown={multiSelectKeyDown}
               onRetry={() => void memosQuery.refetch()}
               onOpenNotebookPicker={() => setMobileNotebookPickerOpen(true)}
-              onSearch={setSearch}
+              onSearch={(nextSearch) => {
+                setMemoSearchOptions(null);
+                setSearch(nextSearch);
+              }}
               onCancelMobileSearch={handleCancelMobileSearch}
               onCreateMemo={handleCreateMemo}
               onImportMarkdownFiles={(files) => void handleImportMarkdownFiles(files)}
@@ -4455,7 +4465,10 @@ const WorkspaceAppForUser = ({
                     collabDisplayName={user?.displayName || user?.username || ""}
                     realtimeCapable={realtimeCapable}
                     onSaveSharedCopy={handleSaveSharedCopy}
-                    contentSearchQuery={search}
+                    contentSearchQuery={memoSearchOptions && !memoSearchOptions.searchContent ? "" : search}
+                    contentSearchCaseSensitive={memoSearchOptions?.caseSensitive ?? false}
+                    contentSearchWholeWord={memoSearchOptions?.wholeWord ?? false}
+                    contentSearchHandoffToken={contentSearchHandoffToken}
                     searchFocusToken={noteSearchFocusToken}
                     replaceFocusToken={noteReplaceFocusToken}
                     aiAssistantOpenToken={noteAiAssistantOpenToken}
@@ -4497,6 +4510,7 @@ const WorkspaceAppForUser = ({
                                   selectedNotebookDescendantIds,
                                   selectedTag,
                                   includeSubNotebooks,
+                                  memoSearchOptions,
                                 ],
                                 exact: true,
                                 refetchType: "active",

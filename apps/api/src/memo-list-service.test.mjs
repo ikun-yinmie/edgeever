@@ -359,4 +359,190 @@ describe("memo list service", () => {
     expect(database.calls[0].sql).toContain("m.title LIKE ?");
     expect(database.calls[0].parameters).toContain("%---%");
   });
+
+  test("searches note IDs and honors title/content field selection", async () => {
+    const rows = [
+      memoRow("memo_id-only-token", { title: "Unrelated title", content_text: "Unrelated body" }),
+      memoRow("memo_title-only", { title: "title-only-token", content_text: "Other text" }),
+      memoRow("memo_body-only", { title: "Other title", content_text: "body-only-token" }),
+    ];
+    const { sqlite, database } = createSqliteDatabase(rows);
+    try {
+      const idMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "id-only-token",
+        searchId: true, searchTitle: false, searchContent: false,
+      });
+      const titleMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "title-only-token",
+        searchId: false, searchTitle: true, searchContent: false,
+      });
+      const bodyMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "body-only-token",
+        searchId: false, searchTitle: false, searchContent: true,
+      });
+      const excludedTitleMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "title-only-token",
+        searchId: false, searchTitle: false, searchContent: true,
+      });
+
+      expect(idMatches.memos.map((memo) => memo.id)).toEqual(["memo_id-only-token"]);
+      expect(titleMatches.memos.map((memo) => memo.id)).toEqual(["memo_title-only"]);
+      expect(bodyMatches.memos.map((memo) => memo.id)).toEqual(["memo_body-only"]);
+      expect(excludedTitleMatches.memos).toEqual([]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("defaults to title and content when match options omit field flags", async () => {
+    const rows = [
+      memoRow("memo_title", { title: "Needle in title", content_text: "Other" }),
+      memoRow("memo_content", { title: "Other title", content_text: "Needle in body" }),
+      memoRow("memo_Needle", { title: "Other title", content_text: "Other" }),
+    ];
+    const { sqlite, database } = createSqliteDatabase(rows);
+    try {
+      const result = await listMemos(database, {
+        workspaceId: "ws_1", query: "Needle", caseSensitive: true,
+      });
+
+      expect(result.memos.map((memo) => memo.id).sort()).toEqual(["memo_content", "memo_title"]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("treats a partial field mask as explicit and does not search omitted fields", async () => {
+    const { sqlite, database } = createSqliteDatabase([
+      memoRow("memo_title", { title: "title-token", content_text: "Other" }),
+      memoRow("memo_content", { title: "Other", content_text: "content-token" }),
+    ]);
+    try {
+      const titleMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "title-token", searchTitle: true,
+      });
+      const omittedContentMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "content-token", searchTitle: true,
+      });
+
+      expect(titleMatches.memos.map((memo) => memo.id)).toEqual(["memo_title"]);
+      expect(omittedContentMatches.memos).toEqual([]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("finds later whole-word phrases after an earlier overlapping boundary miss", async () => {
+    const { sqlite, database } = createSqliteDatabase([
+      memoRow("memo_overlap", { title: "xa a a", content_text: "Other" }),
+    ]);
+    try {
+      const result = await listMemos(database, {
+        workspaceId: "ws_1", query: "a a", searchTitle: true, wholeWord: true,
+      });
+
+      expect(result.memos.map((memo) => memo.id)).toEqual(["memo_overlap"]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("treats GLOB metacharacters as literals in case-insensitive contains search", async () => {
+    const { sqlite, database } = createSqliteDatabase([
+      memoRow("memo-literal", { title: "literal * character", content_text: "Other" }),
+      memoRow("memo-wildcard", { title: "literal x character", content_text: "Other" }),
+    ]);
+    try {
+      const result = await listMemos(database, {
+        workspaceId: "ws_1", query: "*", searchTitle: true, searchContent: false,
+        caseSensitive: false, wholeWord: false,
+      });
+      expect(result.memos.map((memo) => memo.id)).toEqual(["memo-literal"]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("matches Unicode case variants and literal whole-word boundaries", async () => {
+    const rows = [
+      memoRow("memo_accent_upper", { title: "Éclair", content_text: "Unrelated" }),
+      memoRow("memo_sharp_s_upper", { title: "ẞeta", content_text: "Unrelated" }),
+      memoRow("memo_final_sigma", { title: "ςigma", content_text: "Unrelated" }),
+      memoRow("memo_kelvin", { title: "Kelvin", content_text: "Unrelated" }),
+      memoRow("memo_accent_lower", { title: "éclair", content_text: "Unrelated" }),
+      memoRow("memo_cat_accent", { title: "caté", content_text: "Unrelated" }),
+      memoRow("memo_cjk_inside", { title: "我的笔记本", content_text: "Unrelated" }),
+      memoRow("memo_cafe_combining", { title: "cafe\u0301", content_text: "Unrelated" }),
+      memoRow("memo_hyphenated", { title: "foo-bar", content_text: "Unrelated" }),
+      memoRow("memo_spaced", { title: "foo bar", content_text: "Unrelated" }),
+      memoRow("memo_supplementary", { title: "foo𐐀", content_text: "Unrelated" }),
+      memoRow("memo_identifier", { title: "Unrelated", content_text: "Unrelated" }),
+    ];
+    rows[11].id = "memo-123";
+    const { sqlite, database } = createSqliteDatabase(rows);
+    try {
+      const accentMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "é",
+        searchId: false, searchTitle: true, searchContent: false,
+        caseSensitive: false, wholeWord: false,
+      });
+      const sharpSMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "ß", searchId: false, searchTitle: true, searchContent: false,
+        caseSensitive: false, wholeWord: false,
+      });
+      const sigmaMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "Σ", searchId: false, searchTitle: true, searchContent: false,
+        caseSensitive: false, wholeWord: false,
+      });
+      const kelvinMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "k", searchId: false, searchTitle: true, searchContent: false,
+        caseSensitive: false, wholeWord: false,
+      });
+      const accentedWordMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "cat",
+        searchId: false, searchTitle: true, searchContent: false,
+        caseSensitive: true, wholeWord: true,
+      });
+      const cjkWholeWordMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "笔记",
+        searchId: false, searchTitle: true, searchContent: false,
+        caseSensitive: false, wholeWord: true,
+      });
+      const combiningMarkMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "cafe",
+        searchId: false, searchTitle: true, searchContent: false,
+        caseSensitive: false, wholeWord: true,
+      });
+      const punctuationMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "foo-bar",
+        searchId: false, searchTitle: true, searchContent: false,
+        caseSensitive: false, wholeWord: true,
+      });
+      const supplementaryMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "foo",
+        searchId: false, searchTitle: true, searchContent: false,
+        caseSensitive: false, wholeWord: true,
+      });
+      const partialIdMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "memo",
+        searchId: true, searchTitle: false, searchContent: false,
+        caseSensitive: false, wholeWord: true,
+      });
+
+      expect(accentMatches.memos.map((memo) => memo.id).sort()).toEqual([
+        "memo_accent_lower", "memo_accent_upper", "memo_cat_accent",
+      ].sort());
+      expect(sharpSMatches.memos.map((memo) => memo.id)).toContain("memo_sharp_s_upper");
+      expect(sigmaMatches.memos.map((memo) => memo.id)).toContain("memo_final_sigma");
+      expect(kelvinMatches.memos.map((memo) => memo.id)).toContain("memo_kelvin");
+      expect(accentedWordMatches.memos).toEqual([]);
+      expect(cjkWholeWordMatches.memos).toEqual([]);
+      expect(combiningMarkMatches.memos).toEqual([]);
+      expect(punctuationMatches.memos.map((memo) => memo.id)).toEqual(["memo_hyphenated"]);
+      expect(supplementaryMatches.memos.map((memo) => memo.id).sort()).toEqual(["memo_hyphenated", "memo_spaced"]);
+      expect(partialIdMatches.memos.map((memo) => memo.id)).toEqual(["memo-123"]);
+    } finally {
+      sqlite.close();
+    }
+  });
 });

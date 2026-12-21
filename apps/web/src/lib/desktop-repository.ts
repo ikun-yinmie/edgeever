@@ -6,7 +6,7 @@ import type {
   DesktopRpcParams,
   DesktopRpcResponses,
 } from "@edgeever/shared";
-import { docToMarkdown, docToText, type MemoDetail } from "@edgeever/shared";
+import { docToMarkdown, docToText, MEMO_SEARCH_WORD_GLOB_CLASS, type MemoDetail } from "@edgeever/shared";
 import type { EdgeEverRepository } from "@/lib/repository";
 import { api, getConfiguredDesktopApiBaseUrl } from "@/lib/api";
 import { createStagedResourceListItem, mapMarkdownResourceUrls, mapTiptapResourceUrls, stageDesktopResource, toApiResourceUrl, toDesktopResourceUrl } from "@/lib/desktop-resources";
@@ -302,6 +302,7 @@ export const createDesktopRepository = (): EdgeEverRepository => ({
     const rpcParams: DesktopMemoListParams = {
       ...params,
       notebookId: params.notebookIds?.length ? null : (params.notebookId ?? null),
+      wordCharacterGlobClass: params.wholeWord ? MEMO_SEARCH_WORD_GLOB_CLASS : undefined,
     };
     return request("memo.list", rpcParams);
   },

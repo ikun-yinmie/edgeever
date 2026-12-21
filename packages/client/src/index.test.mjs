@@ -545,6 +545,20 @@ describe("EdgeEver client HTTP contract", () => {
     expect(requestUrl).toBe("/api/v1/memos?tag=%E4%BA%A7%E5%93%81+%E5%92%8C+%E4%BA%A4%E4%BA%92");
   });
 
+  test("serializes an explicit zero memo limit", async () => {
+    let requestUrl;
+    const client = createEdgeEverClient({
+      fetch: async (input) => {
+        requestUrl = String(input);
+        return jsonResponse({ memos: [], totalCount: 0, nextCursor: null });
+      },
+    });
+
+    await client.listMemos({ limit: 0 });
+
+    expect(requestUrl).toBe("/api/v1/memos?limit=0");
+  });
+
   test("includes a status filter in the memo list request", async () => {
     let requestUrl;
     const client = createEdgeEverClient({
@@ -557,6 +571,30 @@ describe("EdgeEver client HTTP contract", () => {
     await client.listMemos({ filter: "completed" });
 
     expect(requestUrl).toBe("/api/v1/memos?filter=completed");
+  });
+
+  test("serializes all memo-search flags including explicit false values and opaque cursors", async () => {
+    let requestUrl;
+    const client = createEdgeEverClient({
+      fetch: async (input) => {
+        requestUrl = String(input);
+        return jsonResponse({ memos: [], totalCount: 0, nextCursor: null });
+      },
+    });
+
+    await client.listMemos({
+      q: "Memo-42",
+      searchId: true,
+      searchTitle: false,
+      searchContent: true,
+      caseSensitive: false,
+      wholeWord: true,
+      cursor: "opaque-page-2",
+    });
+
+    expect(requestUrl).toBe(
+      "/api/v1/memos?q=Memo-42&searchId=1&searchTitle=0&searchContent=1&caseSensitive=0&wholeWord=1&cursor=opaque-page-2",
+    );
   });
 
   test("updates the workspace AI tag suggestion prompt", async () => {

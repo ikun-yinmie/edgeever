@@ -405,6 +405,9 @@ type EditorPaneProps = {
   notebooks: Notebook[];
   isLoading: boolean;
   contentSearchQuery?: string;
+  contentSearchCaseSensitive?: boolean;
+  contentSearchWholeWord?: boolean;
+  contentSearchHandoffToken: number;
   imageCompressionEnabled: boolean;
   onBackToList: () => void;
   onSaved: (memo: MemoDetail) => Promise<void>;
@@ -485,6 +488,9 @@ const RichEditorPane = ({
   notebooks,
   isLoading,
   contentSearchQuery = "",
+  contentSearchCaseSensitive = false,
+  contentSearchWholeWord = false,
+  contentSearchHandoffToken,
   imageCompressionEnabled,
   onBackToList,
   onSaved,
@@ -1725,6 +1731,13 @@ const RichEditorPane = ({
 
     if (useMarkdownSourceEditor || useMobilePlainTextEditor) return;
 
+    if (contentSearchQuery.trim()) {
+      // A list/content search owns the reading position: keep the active match
+      // in view instead of jumping back to the note's old scroll offset.
+      initialScrollRestoreDoneRef.current = true;
+      return;
+    }
+
     const entry = readEditorScrollMemory(currentMemoId);
     if (!entry) return;
 
@@ -1741,7 +1754,7 @@ const RichEditorPane = ({
       window.cancelAnimationFrame(firstFrame);
       if (secondFrame !== null) window.cancelAnimationFrame(secondFrame);
     };
-  }, [editor, editorScrollContainer, hydratedEditorMemoId, memo?.id, useMarkdownSourceEditor, useMobilePlainTextEditor]);
+  }, [contentSearchQuery, editor, editorScrollContainer, hydratedEditorMemoId, memo?.id, useMarkdownSourceEditor, useMobilePlainTextEditor]);
 
   // A workspace restored from bfcache keeps its frozen scroll position and has
   // already consumed the one-shot restore above. On a fresh mount the restore
@@ -2340,6 +2353,9 @@ const RichEditorPane = ({
     setReplacement: setNoteSearchReplacement,
   } = useEditorNoteSearchController({
     contentSearchQuery,
+    contentSearchCaseSensitive,
+    contentSearchWholeWord,
+    contentSearchHandoffToken,
     hydratedMemoId: hydratedEditorMemoId,
     editor,
     editorInstanceKey: editorInstanceMemoKey,
