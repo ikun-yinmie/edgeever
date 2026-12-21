@@ -1,17 +1,17 @@
 {
-  "version": "1.124.0",
+  "version": "1.125.0",
   "changes": {
     "en-US": [
-      "\"Upload these local drafts\" now actually settles them: drafts confirmed on the server are removed, the result and remaining count are reported, and pausing \"pull from server\" no longer strands confirmation",
-      "Sync details sections collapse and remember the choice, the title row stays pinned while scrolling, and drafts or queue items can open their note directly"
+      "The search dialog now lets you pick which fields to match (note ID, title, or content) and choose case-sensitive or whole-word matching, consistently across web, desktop, and Android",
+      "Opening a note from a search result, or searching inside a note, now jumps to the match and keeps the reading position instead of restoring a stale scroll offset"
     ],
     "zh-CN": [
-      "「上传这些本地草稿」现在会真正完成清理：服务器已确认的草稿自动删除，上传后显示处理结果和剩余数量；暂停「从服务器拉取」时不再卡住草稿确认",
-      "同步详情支持分块展开收起并记住选择，标题行固定不随内容滚动；草稿和队列条目可以直接打开对应笔记"
+      "「搜索」弹窗现在可以选择搜索字段（笔记 ID、标题、内容）和匹配方式（区分大小写、全字匹配），Web、桌面端与 Android 客户端行为一致",
+      "从搜索结果打开笔记或在笔记内搜索时，会跳到匹配位置并保持阅读位置，不再被旧的滚动位置覆盖"
     ],
     "ja": [
-      "「これらのローカル下書きをアップロード」が実際に完了するようになりました。サーバーで確認された下書きは削除され、結果と残数が表示されます。「サーバーから取得」の一時停止中でも確認が止まりません",
-      "同期の詳細はセクションごとに折りたたみでき（選択を記憶）、タイトル行はスクロールしても固定され、下書きやキューの項目から直接ノートを開けます"
+      "検索ダイアログで検索対象（ノート ID・タイトル・内容）と一致条件（大文字小文字の区別・単語単位）を選べるようになり、Web・デスクトップ・Android で同じ動作になります",
+      "検索結果からノートを開いたときやノート内検索のときに一致位置へ移動し、古いスクロール位置に戻されず読書位置を保つようになりました"
     ]
   }
 }
