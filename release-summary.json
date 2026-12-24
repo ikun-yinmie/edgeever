@@ -1,17 +1,20 @@
 {
-  "version": "1.125.0",
+  "version": "1.126.0",
   "changes": {
     "en-US": [
-      "The search dialog now lets you pick which fields to match (note ID, title, or content) and choose case-sensitive or whole-word matching, consistently across web, desktop, and Android",
-      "Opening a note from a search result, or searching inside a note, now jumps to the match and keeps the reading position instead of restoring a stale scroll offset"
+      "Editor toolbar now collapses or expands every task list and heading section in one click, and each heading with tasks shows its own checklist toggle.",
+      "Attachments open inline in a new window (PDF, images, audio/video, plain text) and right-clicking an attachment shows its own actions menu instead of the note body menu.",
+      "Pressing Enter at the start of a task title now inserts an empty task above it instead of leaving its sub-items under an empty parent; list labels now read Unordered checklist and Ordered checklist."
     ],
     "zh-CN": [
-      "「搜索」弹窗现在可以选择搜索字段（笔记 ID、标题、内容）和匹配方式（区分大小写、全字匹配），Web、桌面端与 Android 客户端行为一致",
-      "从搜索结果打开笔记或在笔记内搜索时，会跳到匹配位置并保持阅读位置，不再被旧的滚动位置覆盖"
+      "编辑器工具栏新增“收起/展开全部待办”和“收起/展开全部标题”按钮，含待办的标题旁也提供一键收起/展开。",
+      "附件可在新窗口内联打开（PDF、图片、音视频、纯文本），右键附件会弹出附件操作菜单（下载、新窗口打开、另存为、重命名、删除），不再弹出正文菜单。",
+      "在待办标题开头按回车会在上方插入一个空待办，子项不再被留在空父项下；列表名称统一为“无序清单”和“有序清单”。"
     ],
     "ja": [
-      "検索ダイアログで検索対象（ノート ID・タイトル・内容）と一致条件（大文字小文字の区別・単語単位）を選べるようになり、Web・デスクトップ・Android で同じ動作になります",
-      "検索結果からノートを開いたときやノート内検索のときに一致位置へ移動し、古いスクロール位置に戻されず読書位置を保つようになりました"
+      "エディタツールバーに「すべてのタスクを折りたたむ/展開」と「すべての見出しを折りたたむ/展開」を追加し、タスクを含む見出しの横にも開閉トグルを表示します。",
+      "添付ファイルを新しいウィンドウでインライン表示でき（PDF・画像・音声/動画・テキスト）、右クリックで添付ファイル専用の操作メニューが開きます。",
+      "タスクタイトル先頭で Enter を押すと上に空のタスクを挿入し、子項目が空の親項目の下に残らないようにしました。リスト名を「順序なしチェックリスト」「順序付きチェックリスト」に統一しました。"
     ]
   }
 }
