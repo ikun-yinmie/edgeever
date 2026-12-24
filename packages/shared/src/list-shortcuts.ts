@@ -470,6 +470,30 @@ export const splitTaskItemWithoutInheritedMarks = (
     }
   }
 
+  // Enter at the very start of a task title must not orphan its children:
+  // insert an empty sibling above the task so the title moves down together
+  // with its sub-list instead of leaving the children on an empty parent.
+  if (
+    inLeadingTitle
+    && taskItem.childCount > 1
+    && selection.empty
+    && selection.$from.parentOffset === 0
+    && selection.$from.parent.content.size > 0
+  ) {
+    if (!dispatch) return true;
+    const sibling = taskItem.type.create(
+      { checked: false, collapsed: false },
+      state.schema.nodes.paragraph.create(),
+    );
+    const itemPos = selection.$from.before(taskItemDepth);
+    const tr = state.tr.insert(itemPos, sibling);
+    const cursor = itemPos + 2;
+    tr.setSelection(TextSelection.create(tr.doc, cursor));
+    tr.setStoredMarks([]);
+    dispatch(tr.scrollIntoView());
+    return true;
+  }
+
   if (inLeadingTitle && taskItem.childCount > 1) {
     if (!dispatch) return true;
 

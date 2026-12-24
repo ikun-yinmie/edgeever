@@ -15,6 +15,7 @@ import { VideoAttachmentPlayer } from "@/components/attachments/VideoAttachmentP
 import { ButtonTooltip } from "@/components/ui/button-tooltip";
 import { useAttachmentByteSize } from "@/hooks/useAttachmentByteSize";
 import { isDesktopResourceRuntime, toApiResourceUrl, toDesktopResourceDownloadUrl } from "@/lib/desktop-resources";
+import { toInlineResourceUrl } from "@/lib/resource-open";
 import { cn } from "@/lib/utils";
 
 const FileAttachmentNodeView = ({ node, updateAttributes }: NodeViewProps) => {
@@ -26,6 +27,7 @@ const FileAttachmentNodeView = ({ node, updateAttributes }: NodeViewProps) => {
     : getAttachmentFilenameFromLabel(label);
   const mimeType = typeof node.attrs.mimeType === "string" ? node.attrs.mimeType : "";
   const resolvedUrl = isDesktopResourceRuntime() ? url : toApiResourceUrl(url);
+  const externalUrl = isDesktopResourceRuntime() ? resolvedUrl : toInlineResourceUrl(resolvedUrl);
   const downloadUrl = toDesktopResourceDownloadUrl(resolvedUrl, filename || label);
   const byteSize = useAttachmentByteSize(resolvedUrl, node.attrs.byteSize);
   const metadata = formatAttachmentMetadata(mimeType, filename || label, byteSize);
@@ -82,7 +84,7 @@ const FileAttachmentNodeView = ({ node, updateAttributes }: NodeViewProps) => {
             </a>
           </ButtonTooltip>
           <ButtonTooltip title={t("pdfViewer.openExternal")}>
-            <a className="pdf-viewer-action" href={resolvedUrl} target="_blank" rel="noreferrer" aria-label={t("pdfViewer.openExternal")}>
+            <a className="pdf-viewer-action" href={externalUrl} target="_blank" rel="noreferrer" aria-label={t("pdfViewer.openExternal")}>
               <ExternalLink aria-hidden="true" />
             </a>
           </ButtonTooltip>

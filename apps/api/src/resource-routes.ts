@@ -10,6 +10,7 @@ import { apiError, badRequest, notFound } from "./http-errors";
 import { resolveMemoAccess } from "./group-service";
 import { resolveObjectStorage } from "./object-storage";
 import {
+  RESOURCE_DISPOSITION_QUERY_PARAM,
   SUPPORTED_IMAGE_MIME_TYPES,
   contentDispositionAttachment,
   contentDispositionInline,
@@ -17,6 +18,8 @@ import {
   mapResourceListItem,
   mapResourceStorageSummary,
   normalizeFilename,
+  resolveResourceBlobDisposition,
+  resolveResourceInlineContentType,
   type ResourceListRow,
   type ResourceRow,
   type ResourceStatsRow,
@@ -334,11 +337,20 @@ export const registerResourceRoutes = (
     const headers = new Headers();
     object.writeHttpMetadata(headers);
     const playableMimeType = resolvePlayableMediaMimeType(resource.mime_type, resource.filename);
+    const inlineContentType = resolveResourceInlineContentType(resource.mime_type, resource.filename);
+    const disposition = resolveResourceBlobDisposition({
+      kind: resource.kind,
+      mimeType: resource.mime_type,
+      filename: resource.filename,
+      requestedDisposition: context.req.query(RESOURCE_DISPOSITION_QUERY_PARAM),
+    });
     headers.set(
       "Content-Type",
-      isPdfAttachment(resource.mime_type, resource.filename)
-        ? "application/pdf"
-        : playableMimeType ?? resource.mime_type ?? headers.get("Content-Type") ?? "application/octet-stream",
+      disposition === "inline" && inlineContentType
+        ? inlineContentType
+        : isPdfAttachment(resource.mime_type, resource.filename)
+          ? "application/pdf"
+          : playableMimeType ?? resource.mime_type ?? headers.get("Content-Type") ?? "application/octet-stream",
     );
     headers.set("Cache-Control", headers.get("Cache-Control") ?? "private, max-age=3600");
     headers.set("Accept-Ranges", "bytes");
@@ -354,7 +366,7 @@ export const registerResourceRoutes = (
     }
     headers.set(
       "Content-Disposition",
-      resource.kind === "image" || isPdfAttachment(resource.mime_type, resource.filename) || playableMimeType
+      disposition === "inline"
         ? contentDispositionInline(resource.filename)
         : contentDispositionAttachment(resource.filename),
     );

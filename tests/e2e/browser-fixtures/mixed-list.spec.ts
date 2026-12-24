@@ -433,7 +433,7 @@ for (const viewport of viewports) {
       });
 
       for (const conversion of ["native shortcut", "toolbar"] as const) {
-      test(`native Enter then ${conversion} Task list then Tab restores the complete sibling numbering and exact undo`, async ({ page }, info) => {
+      test(`native Enter then ${conversion} Unordered checklist then Tab restores the complete sibling numbering and exact undo`, async ({ page }, info) => {
         await seed(page, listType, "keyboard");
         await page.getByRole("button", { name: "Show more editing tools", exact: true }).click();
         await setCaret(page, "Ordinary parent");
@@ -446,7 +446,7 @@ for (const viewport of viewports) {
           return { text: selection.$from.parent.textContent, item: selection.$from.node(-1).type.name };
         })).toEqual({ text: "", item: "listItem" });
         if (conversion === "toolbar") {
-          const taskListControl = page.getByRole("button", { name: /^Task list ·/ });
+          const taskListControl = page.getByRole("button", { name: /^Unordered checklist ·/ });
           await info.attach("task-list-toolbar-capability", {
             contentType: "application/json",
             body: JSON.stringify(await page.evaluate(() => {
@@ -457,11 +457,11 @@ for (const viewport of viewports) {
                 taskList: capability(() => editor.can().toggleTaskList()),
                 focusedTaskList: capability(() => editor.can().chain().focus().toggleTaskList().run()),
                 editorReady: { isInitialized: editor.isInitialized, isDestroyed: editor.isDestroyed, editable: editor.isEditable },
-                control: Array.from(document.querySelectorAll<HTMLButtonElement>("#toolbar button")).filter(button => button.getAttribute("aria-label")?.startsWith("Task list ·")).map(button => ({ label: button.getAttribute("aria-label"), disabled: button.disabled })),
+                control: Array.from(document.querySelectorAll<HTMLButtonElement>("#toolbar button")).filter(button => button.getAttribute("aria-label")?.startsWith("Unordered checklist ·")).map(button => ({ label: button.getAttribute("aria-label"), disabled: button.disabled })),
               };
             })),
           });
-          await expect(taskListControl, "the real production Task list action must be enabled at the empty sibling after Enter").toBeEnabled();
+          await expect(taskListControl, "the real production Unordered checklist action must be enabled at the empty sibling after Enter").toBeEnabled();
           await taskListControl.click();
         } else {
           await page.keyboard.press("Control+Shift+9");

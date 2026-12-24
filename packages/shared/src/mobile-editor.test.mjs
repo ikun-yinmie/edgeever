@@ -34,7 +34,7 @@ describe("mobile editor contract", () => {
     expect(getMobileEditorToolbarLabel("zh-CN")).toBe("编辑器工具栏");
     expect(getMobileEditorToolbarActionLabel("bulletList", "en-US")).toBe("Bullet list");
     expect(getMobileEditorToolbarActionLabel("handwritingCanvas", "zh-CN")).toBe("插入手写画布");
-    expect(getMobileEditorToolbarActionLabel("taskList", "zh-CN")).toBe("任务清单");
+    expect(getMobileEditorToolbarActionLabel("taskList", "zh-CN")).toBe("无序清单");
     expect(getMobileEditorToolbarActionLabel("increaseListIndent", "zh-CN")).toBe("增加列表层级（Tab）");
     expect(getMobileEditorToolbarActionLabel("decreaseListIndent", "en-US")).toBe("Decrease list level (Shift + Tab)");
     expect(getMobileEditorImageScaleLabel("zh-CN")).toBe("图片显示尺寸");

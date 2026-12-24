@@ -1184,7 +1184,7 @@ function setToolbarVisible(visible: boolean) {
       handwritingCanvas: ["手写画布", "Handwriting canvas"],
       bold: ["粗体", "Bold"],
       bullet: ["项目符号列表", "Bullet list"],
-      task: ["任务清单", "Task list"],
+      task: ["无序清单", "Unordered checklist"],
       indent: ["增加列表缩进", "Increase list indent"],
       outdent: ["减少列表缩进", "Decrease list indent"],
       quote: ["引用", "Block quote"],

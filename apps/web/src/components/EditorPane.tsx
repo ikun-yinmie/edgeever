@@ -153,6 +153,7 @@ import { ExportNoteHtmlDialog } from "./dialogs/ExportNoteHtmlDialog";
 import { AiAssistantDialog, type AiAssistantAnchor } from "./dialogs/AiAssistantDialog";
 import { api, getOrCreateClientDeviceId } from "@/lib/api";
 import { isDesktopResourceRuntime, stageDesktopResource, toDesktopResourceDownloadUrl, toDesktopResourceUrl } from "@/lib/desktop-resources";
+import { isInlineOpenableResource, toInlineResourceUrl } from "@/lib/resource-open";
 import { contentReferencesStagedResourceUrl, findMatchingMemoResource, repairMemoStagedResourceUrls, repairTiptapStagedResourceUrls } from "@/lib/staged-resource-repair";
 import { cn, formatDateTime, parseTagsText } from "@/lib/utils";
 import { EDITOR_CONTENT_MAX_WIDTH, EDITOR_CONTENT_MAX_WIDTH_COLLAPSED } from "@/lib/workspace-ui";
@@ -170,6 +171,9 @@ import {
   wrapDetailsContentHtml,
   isPdfAttachment,
   resolveMemoContentDoc,
+  getCollapsedHeadingPositions,
+  resolveCollapsibleHeadingPositions,
+  toggleAllHeadingsCollapsed,
   type Notebook,
   type MemoDetail,
   type MemoStatus,
@@ -290,6 +294,8 @@ import { ImageViewer } from "./editor/ImageViewer";
 import { PdfAttachment } from "./editor/PdfAttachment";
 import { FileAttachment } from "./editor/FileAttachment";
 import { CollapsibleTaskItem } from "./editor/CollapsibleTaskItem";
+import { HeadingTaskToggle } from "./editor/heading-task-toggle";
+import { summarizeTaskCollapse, toggleAllTaskItemsCollapsed } from "./editor/task-collapse-controls";
 import { createMobileListPreview, mobileListPreviewKey } from "./editor/mobile-list-preview";
 import {
   copySelectionAsPlainText,
@@ -582,6 +588,10 @@ const RichEditorPane = ({
   const [imagePreview, setImagePreview] = useState<ImagePreviewRequestDetail | null>(null);
   const [imageContextMenu, setImageContextMenu] = useState<{
     target: ImageMenuTarget;
+    point: { x: number; y: number };
+  } | null>(null);
+  const [attachmentContextMenu, setAttachmentContextMenu] = useState<{
+    target: AttachmentMenuTarget;
     point: { x: number; y: number };
   } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -1390,6 +1400,7 @@ const RichEditorPane = ({
         table: { table: { renderWrapper: true } },
       }),
       EdgeEverLink.configure({ openOnClick: false }),
+      HeadingTaskToggle,
       inlineFieldExtension,
       ArithmeticHints,
       EdgeEverTextBackgroundColor,
@@ -2098,6 +2109,9 @@ const RichEditorPane = ({
     if (isMobileViewport) return false;
     const hover = getAttachmentHoverTarget(target);
     if (!hover) return false;
+    // The right-click menu owns the attachment while it is open; pinning the
+    // hover toolbar under it would stack two action sets on one click.
+    if (attachmentContextMenu) return true;
 
     const href = hover.link.getAttribute("href") || "";
     cancelResourceMenuHide();
@@ -2111,7 +2125,45 @@ const RichEditorPane = ({
       position: hover.toolbar ? { left: 0, top: 0, placement: "above" } : getNoteLinkHintPosition(hover.link),
     });
     return true;
-  }, [cancelResourceMenuHide, isMobileViewport, showResourceMenu]);
+  }, [attachmentContextMenu, cancelResourceMenuHide, isMobileViewport, showResourceMenu]);
+
+  const handleEditorContextMenuCapture = useCallback((event: ReactMouseEvent<HTMLElement>) => {
+    if (useNativeEditorContextMenu) return;
+
+    // Images open their own pointer-anchored menu from the node view.
+    if (event.target instanceof Element && event.target.closest(".edgeever-image-node")) return;
+
+    const hover = getAttachmentHoverTarget(event.target);
+    if (!hover) {
+      if (!editor || editor.isDestroyed || effectiveReadOnly) return;
+      const position = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
+      if (!position) return;
+      const { from, to, empty } = editor.state.selection;
+      if (empty || position.pos < from || position.pos > to) {
+        editor.commands.setTextSelection(position.pos);
+      }
+      return;
+    }
+
+    // An attachment is not note body text: the body menu (cut, copy, paragraph
+    // format, undo) must not open over a card or chip. Show the resource actions
+    // the attachment itself offers instead.
+    event.preventDefault();
+    event.stopPropagation();
+    hideResourceMenu();
+    const href = hover.link.getAttribute("href") || "";
+    setAttachmentContextMenu({
+      target: {
+        kind: "attachment",
+        element: hover.toolbar ?? undefined,
+        url: href,
+        filename: resolveAttachmentMenuFilename(hover, href),
+        resourceId: getAttachmentResourceId(href),
+        position: { left: event.clientX, top: event.clientY, placement: "below" },
+      },
+      point: { x: event.clientX, y: event.clientY },
+    });
+  }, [editor, effectiveReadOnly, hideResourceMenu, useNativeEditorContextMenu]);
 
   const showEditorLinkOpenHint = useCallback((target: EventTarget | null) => {
     const link = getEditorNavigableLinkFromEventTarget(target);
@@ -2257,8 +2309,25 @@ const RichEditorPane = ({
   }, [imageContextMenu]);
 
   useEffect(() => {
+    if (!attachmentContextMenu) return;
+    const hideMenu = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest("[data-attachment-actions-menu]")) {
+        return;
+      }
+      setAttachmentContextMenu(null);
+    };
+    window.addEventListener("resize", hideMenu);
+    window.addEventListener("scroll", hideMenu, true);
+    return () => {
+      window.removeEventListener("resize", hideMenu);
+      window.removeEventListener("scroll", hideMenu, true);
+    };
+  }, [attachmentContextMenu]);
+
+  useEffect(() => {
     setNoteLinkHintPosition(null);
     setImageContextMenu(null);
+    setAttachmentContextMenu(null);
     resetResourceActions();
   }, [memo?.id, isMarkdownMode, resetResourceActions]);
 
@@ -3931,10 +4000,21 @@ const RichEditorPane = ({
       window.open(url, "_blank");
       return;
     }
+    const direct = /^(?:edgeever-resource:|edgeever-staged:|blob:|data:)/.test(url);
+    if (!direct) {
+      const mimeType = target.kind === "image" ? "image/*" : undefined;
+      if (isInlineOpenableResource(mimeType, target.filename)) {
+        // Open synchronously inside the click gesture so popup blockers allow it.
+        window.open(toInlineResourceUrl(url), "_blank");
+        return;
+      }
+      // Non-renderable types keep the download path instead of opening a blank tab.
+      downloadResourceDirectly(target);
+      return;
+    }
     void (async () => {
       try {
-        const direct = /^(?:edgeever-resource:|edgeever-staged:|blob:|data:)/.test(url);
-        const response = direct ? await fetch(url) : await api.getResourceResponse(url);
+        const response = await fetch(url);
         if (!response.ok) return;
         const blob = await response.blob();
         const objectUrl = URL.createObjectURL(blob);
@@ -3944,7 +4024,7 @@ const RichEditorPane = ({
         // ignore open failures
       }
     })();
-  }, [clearResourceActionError, hideResourceMenu]);
+  }, [clearResourceActionError, downloadResourceDirectly, hideResourceMenu]);
 
   const showResourceCopyNotice = useCallback((status: "copied" | "error") => {
     setResourceCopyNotice(status);
@@ -5159,6 +5239,23 @@ const RichEditorPane = ({
             onMemoThemeChange={effectiveReadOnly ? undefined : handleMemoThemeChange}
             memoStatus={memo.status}
             onMemoStatusChange={effectiveReadOnly ? undefined : memoStatusMutation.mutateAsync}
+            canToggleAllTasks={Boolean(editor && summarizeTaskCollapse(editor.state.doc).total > 0)}
+            onToggleAllTasks={() => {
+              if (!editor || editor.isDestroyed) return;
+              editor.commands.command(({ state, dispatch }) => toggleAllTaskItemsCollapsed(state, dispatch));
+            }}
+            toggleAllTasksLabel={editor && summarizeTaskCollapse(editor.state.doc).allCollapsed
+              ? t("editorToolbar.expandAllTasks")
+              : t("editorToolbar.collapseAllTasks")}
+            canToggleAllHeadings={Boolean(editor && resolveCollapsibleHeadingPositions(editor.state.doc).length > 0)}
+            onToggleAllHeadings={() => {
+              if (!editor || editor.isDestroyed) return;
+              editor.commands.command(({ state, dispatch }) => toggleAllHeadingsCollapsed(state, dispatch));
+            }}
+            toggleAllHeadingsLabel={editor && resolveCollapsibleHeadingPositions(editor.state.doc)
+              .every((pos) => getCollapsedHeadingPositions(editor.state).includes(pos))
+              ? t("editorToolbar.expandAllHeadings")
+              : t("editorToolbar.collapseAllHeadings")}
           />
         )}
         <EditorSaveRecoveryBanner
@@ -5371,15 +5468,7 @@ const RichEditorPane = ({
                     disabled={useNativeEditorContextMenu}
                     // Radix disables the iOS callout even on a disabled trigger.
                     style={useNativeEditorContextMenu ? { WebkitTouchCallout: "default" } : undefined}
-                    onContextMenuCapture={(event) => {
-                      if (useNativeEditorContextMenu || !editor || editor.isDestroyed || effectiveReadOnly) return;
-                      const position = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
-                      if (!position) return;
-                      const { from, to, empty } = editor.state.selection;
-                      if (empty || position.pos < from || position.pos > to) {
-                        editor.commands.setTextSelection(position.pos);
-                      }
-                    }}
+                    onContextMenuCapture={handleEditorContextMenuCapture}
                   >
                     <div className="contents">
                       <EditorContent editor={editor} />
@@ -5618,6 +5707,91 @@ const RichEditorPane = ({
                 onClick={() => {
                   const target = imageContextMenu.target;
                   setImageContextMenu(null);
+                  openResourceDialog("delete", target);
+                }}
+              >
+                <Trash2 className="h-4 w-4" />
+                {resourceMenuLabels.delete}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>,
+        document.body,
+      ) : null}
+
+      {attachmentContextMenu && typeof document !== "undefined" ? createPortal(
+        <div style={{ position: "fixed", left: attachmentContextMenu.point.x, top: attachmentContextMenu.point.y, zIndex: 100 }}>
+          <DropdownMenu
+            modal={false}
+            open={true}
+            onOpenChange={(open) => { if (!open) setAttachmentContextMenu(null); }}
+          >
+            <DropdownMenuTrigger asChild>
+              <span className="sr-only" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              ref={(el) => alignContextMenuToPoint(el, attachmentContextMenu.point)}
+              align="start"
+              className="w-52 max-h-[min(26rem,70vh)] overflow-y-auto bg-card border border-slate-200 rounded-md py-1 shadow-md duration-0 data-[state=open]:animate-none data-[state=closed]:animate-none"
+              data-attachment-actions-menu
+              onCloseAutoFocus={(event) => event.preventDefault()}
+              // ProseMirror refocuses the editor after a right click on a leaf
+              // node (selectClickedLeaf), which would otherwise dismiss this
+              // menu immediately; keep it open until a real click closes it.
+              onFocusOutside={(event) => event.preventDefault()}
+            >
+              <DropdownMenuItem
+                className="flex h-9 w-full items-center gap-2 px-3 text-left text-sm text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
+                onClick={() => {
+                  const target = attachmentContextMenu.target;
+                  setAttachmentContextMenu(null);
+                  void handleResourceDownload(target);
+                }}
+              >
+                <FileDown className="h-4 w-4" />
+                {resourceMenuLabels.download}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className="flex h-9 w-full items-center gap-2 px-3 text-left text-sm text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
+                onClick={() => {
+                  const target = attachmentContextMenu.target;
+                  setAttachmentContextMenu(null);
+                  handleResourceOpenInNewWindow(target);
+                }}
+              >
+                <ExternalLinkIcon className="h-3.5 w-3.5" />
+                {resourceMenuLabels.openInNewWindow}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className="flex h-9 w-full items-center gap-2 px-3 text-left text-sm text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
+                onClick={() => {
+                  const target = attachmentContextMenu.target;
+                  setAttachmentContextMenu(null);
+                  void handleResourceSaveAs(target);
+                }}
+              >
+                <Save className="h-3.5 w-3.5" />
+                {resourceMenuLabels.saveAs}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator className="my-1 h-px bg-slate-100" />
+              <DropdownMenuItem
+                className="flex h-9 w-full items-center gap-2 px-3 text-left text-sm text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
+                disabled={!canRenameResource(attachmentContextMenu.target)}
+                onClick={() => {
+                  const target = attachmentContextMenu.target;
+                  setAttachmentContextMenu(null);
+                  openResourceDialog("rename", target);
+                }}
+              >
+                <Pencil className="h-4 w-4" />
+                {resourceMenuLabels.rename}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className="flex h-9 w-full items-center gap-2 px-3 text-left text-sm text-rose-600 hover:bg-rose-50 cursor-pointer outline-none"
+                disabled={!canDeleteResource(attachmentContextMenu.target)}
+                onClick={() => {
+                  const target = attachmentContextMenu.target;
+                  setAttachmentContextMenu(null);
                   openResourceDialog("delete", target);
                 }}
               >

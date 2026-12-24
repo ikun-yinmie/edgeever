@@ -7,6 +7,8 @@ import {
   mapResourceListItem,
   normalizeFilename,
   replaceResourceContent,
+  resolveResourceBlobDisposition,
+  resolveResourceInlineContentType,
   validateAttachmentUpload,
   validateImageUpload,
 } from "./resource-service.ts";
@@ -67,6 +69,84 @@ describe("resource service contracts", () => {
   test("infers normalized image extensions", () => {
     expect(inferImageExtension("photo.JPEG", "application/octet-stream")).toBe(".jpg");
     expect(inferImageExtension("photo", "image/avif")).toBe(".avif");
+  });
+
+  test("only whitelists browser-safe types for inline rendering", () => {
+    expect(resolveResourceInlineContentType("application/pdf", "report.pdf")).toBe("application/pdf");
+    expect(resolveResourceInlineContentType("image/png", "diagram.png")).toBe("image/png");
+    expect(resolveResourceInlineContentType("audio/mpeg", "track.mp3")).toBe("audio/mpeg");
+    expect(resolveResourceInlineContentType("video/mp4", "clip.mp4")).toBe("video/mp4");
+    expect(resolveResourceInlineContentType("text/plain", "brief.txt")).toBe("text/plain; charset=utf-8");
+    expect(resolveResourceInlineContentType("text/markdown", "notes.md")).toBe("text/markdown; charset=utf-8");
+    expect(resolveResourceInlineContentType("text/csv", "rows.csv")).toBe("text/csv; charset=utf-8");
+    expect(resolveResourceInlineContentType("application/json", "data.json")).toBe("application/json; charset=utf-8");
+    expect(resolveResourceInlineContentType("application/octet-stream", "notes.md")).toBe("text/markdown; charset=utf-8");
+    expect(resolveResourceInlineContentType("application/octet-stream", "data.csv")).toBe("text/csv; charset=utf-8");
+    expect(resolveResourceInlineContentType("application/octet-stream", "payload.json")).toBe("application/json; charset=utf-8");
+
+    expect(resolveResourceInlineContentType("text/html", "page.html")).toBeNull();
+    expect(resolveResourceInlineContentType("application/octet-stream", "page.html")).toBeNull();
+    expect(resolveResourceInlineContentType("image/svg+xml", "icon.svg")).toBeNull();
+    expect(resolveResourceInlineContentType("application/octet-stream", "icon.svg")).toBeNull();
+    expect(resolveResourceInlineContentType("image/png", "icon.svg")).toBeNull();
+    expect(resolveResourceInlineContentType("application/zip", "archive.zip")).toBeNull();
+    expect(resolveResourceInlineContentType(
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "doc.docx",
+    )).toBeNull();
+  });
+
+  test("requires the inline disposition opt-in for text types but keeps media inline by default", () => {
+    expect(resolveResourceBlobDisposition({
+      kind: "attachment",
+      mimeType: "text/plain",
+      filename: "brief.txt",
+      requestedDisposition: "inline",
+    })).toBe("inline");
+    expect(resolveResourceBlobDisposition({
+      kind: "attachment",
+      mimeType: "text/plain",
+      filename: "brief.txt",
+    })).toBe("attachment");
+    expect(resolveResourceBlobDisposition({
+      kind: "attachment",
+      mimeType: "text/html",
+      filename: "page.html",
+      requestedDisposition: "inline",
+    })).toBe("attachment");
+    expect(resolveResourceBlobDisposition({
+      kind: "attachment",
+      mimeType: "image/svg+xml",
+      filename: "icon.svg",
+      requestedDisposition: "inline",
+    })).toBe("attachment");
+    expect(resolveResourceBlobDisposition({
+      kind: "attachment",
+      mimeType: "application/zip",
+      filename: "archive.zip",
+      requestedDisposition: "inline",
+    })).toBe("attachment");
+    expect(resolveResourceBlobDisposition({
+      kind: "attachment",
+      mimeType: "application/pdf",
+      filename: "report.pdf",
+    })).toBe("inline");
+    expect(resolveResourceBlobDisposition({
+      kind: "image",
+      mimeType: "image/png",
+      filename: "diagram.png",
+    })).toBe("inline");
+    expect(resolveResourceBlobDisposition({
+      kind: "image",
+      mimeType: "image/svg+xml",
+      filename: "icon.svg",
+    })).toBe("attachment");
+    expect(resolveResourceBlobDisposition({
+      kind: "image",
+      mimeType: "image/png",
+      filename: "diagram.png",
+      requestedDisposition: "attachment",
+    })).toBe("attachment");
   });
 
   test("enforces upload type and size boundaries", () => {

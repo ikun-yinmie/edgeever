@@ -29,6 +29,8 @@ import {
   Sigma,
   ChevronDown,
   ChevronUp,
+  ChevronsDownUp,
+  ListTree,
   Baseline,
   Highlighter,
   Paintbrush,
@@ -231,6 +233,12 @@ export const EditorToolbar = ({
   onMemoThemeChange,
   memoStatus = null,
   onMemoStatusChange,
+  canToggleAllTasks = false,
+  onToggleAllTasks,
+  toggleAllTasksLabel,
+  canToggleAllHeadings = false,
+  onToggleAllHeadings,
+  toggleAllHeadingsLabel,
 }: {
   editor: Editor | null;
   readOnly: boolean;
@@ -250,6 +258,12 @@ export const EditorToolbar = ({
   onMemoThemeChange?: (theme: string | null) => void;
   memoStatus?: MemoStatus | null;
   onMemoStatusChange?: (status: MemoStatus | null) => void | Promise<unknown>;
+  canToggleAllTasks?: boolean;
+  onToggleAllTasks?: () => void;
+  toggleAllTasksLabel?: string;
+  canToggleAllHeadings?: boolean;
+  onToggleAllHeadings?: () => void;
+  toggleAllHeadingsLabel?: string;
 }) => {
   const { t } = useTranslation();
   const { markdownThemePreference, setMarkdownTheme } = useMarkdownTheme();
@@ -487,6 +501,27 @@ export const EditorToolbar = ({
           {onMemoStatusChange && (
             <>
               <MemoStatusMenu status={memoStatus} disabled={readOnly} onStatusChange={onMemoStatusChange} />
+              <MemoEditorToolbarDivider className="hidden sm:block" />
+            </>
+          )}
+          {(onToggleAllTasks || onToggleAllHeadings) && !markdownMode && (
+            <>
+              <EditorToolbarButton
+                title={toggleAllTasksLabel ?? t("editorToolbar.collapseAllTasks")}
+                active={false}
+                disabled={disabled || !canToggleAllTasks}
+                onClick={() => onToggleAllTasks?.()}
+              >
+                <ChevronsDownUp className="h-4 w-4" />
+              </EditorToolbarButton>
+              <EditorToolbarButton
+                title={toggleAllHeadingsLabel ?? t("editorToolbar.collapseAllHeadings")}
+                active={false}
+                disabled={disabled || !canToggleAllHeadings}
+                onClick={() => onToggleAllHeadings?.()}
+              >
+                <ListTree className="h-4 w-4" />
+              </EditorToolbarButton>
               <MemoEditorToolbarDivider className="hidden sm:block" />
             </>
           )}

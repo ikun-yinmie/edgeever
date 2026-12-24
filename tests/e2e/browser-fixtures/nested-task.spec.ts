@@ -506,7 +506,7 @@ test("the subtask toolbar action is disabled for a code caret inside a task", as
 test("the production list toolbar places the five list actions in the requested order", async ({ page }) => {
   const labels = await page.locator('[role="toolbar"] button').evaluateAll((buttons) =>
     buttons.map((button) => button.getAttribute("aria-label") ?? ""));
-  const requested = ["Bulleted list", "Numbered list", "Task list", "Add subtask", "Mark / clear crossed-out task"];
+  const requested = ["Bulleted list", "Numbered list", "Unordered checklist", "Add subtask", "Mark / clear crossed-out task"];
   const positions = requested.map((label) => labels.findIndex((name) => name.startsWith(label)));
   expect(positions.every((position) => position >= 0)).toBe(true);
   expect(positions).toEqual([...positions].sort((left, right) => left - right));
@@ -549,8 +549,8 @@ for (const viewport of [{ name: "desktop1280", width: 1280, height: 900 }, { nam
   test(`plain child task inside a numbered parent stays independent (${viewport.name})`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
     await setCaret(page, "Numbered parent");
-    const numbered = page.getByRole("button", { name: /^Numbered task list/ });
-    const plain = page.getByRole("button", { name: /^Task list/ });
+    const numbered = page.getByRole("button", { name: /^Ordered checklist/ });
+    const plain = page.getByRole("button", { name: /^Unordered checklist/ });
     const before = await page.evaluate(() => window.nestedTaskFixture.snapshot());
     await page.getByRole("button", { name: "Add subtask", exact: true }).click();
     await page.keyboard.type("Plain child task");
@@ -608,8 +608,8 @@ for (const [listType, parentNumbered, numbered] of [
       editor.chain().setContent(doc).command(({ tr }) => { tr.setMeta("addToHistory", false); return true; }).run();
     }, { listType, parentNumbered });
     const before = await setCaret(page, "Ordinary child");
-    const plain = page.getByRole("button", { name: /^Task list/ });
-    const ordered = page.getByRole("button", { name: /^Numbered task list/ });
+    const plain = page.getByRole("button", { name: /^Unordered checklist/ });
+    const ordered = page.getByRole("button", { name: /^Ordered checklist/ });
     await (numbered ? ordered : plain).click();
     const after = await page.evaluate(() => window.nestedTaskFixture.snapshot());
     expect(after.json.content![4]!.attrs?.numbered, "the enclosing task list keeps its numbering").toBe(parentNumbered);
@@ -636,7 +636,7 @@ test("toggle numbering on a selected task list node without changing descendants
     return snapshot();
   });
   expect(before.selection.type).toBe("node");
-  const numbered = page.getByRole("button", { name: /^Numbered task list/ });
+  const numbered = page.getByRole("button", { name: /^Ordered checklist/ });
   await numbered.click();
   const expected = structuredClone(before);
   expected.json.content![4]!.attrs!.numbered = false;
@@ -667,7 +667,7 @@ for (const [boundary, range] of [
       editor.commands.setTextSelection({ from, to: editor.state.selection.from });
       return snapshot();
     }, range);
-    await page.getByRole("button", { name: /^Task list/ }).click();
+    await page.getByRole("button", { name: /^Unordered checklist/ }).click();
     expect(await page.evaluate(() => {
       const { doc, selection: { $anchor, $head } } = window.nestedTaskFixture.editor.state;
       const task = doc.child(4).firstChild!;
@@ -697,8 +697,8 @@ test("convert only the middle nested row and retain the neighboring numbers and 
     editor.chain().setContent(doc).command(({ tr }) => { tr.setMeta("addToHistory", false); return true; }).run();
   });
   const before = await setCaret(page, "Middle", 2);
-  const plain = page.getByRole("button", { name: /^Task list/ });
-  await expect(page.getByRole("button", { name: /^Numbered task list/ })).not.toHaveAttribute("aria-pressed", "true");
+  const plain = page.getByRole("button", { name: /^Unordered checklist/ });
+  await expect(page.getByRole("button", { name: /^Ordered checklist/ })).not.toHaveAttribute("aria-pressed", "true");
   await plain.click();
   const expected = structuredClone(before.json);
   const children = expected.content![4]!.content![0]!.content!;
@@ -730,7 +730,7 @@ for (const numbered of [false, true]) {
       editor.chain().setContent(doc).command(({ tr }) => { tr.setMeta("addToHistory", false); return true; }).run();
     });
     const before = await setCaret(page, "Convert this body");
-    await page.getByRole("button", { name: numbered ? /^Numbered task list/ : /^Task list/ }).click();
+    await page.getByRole("button", { name: numbered ? /^Ordered checklist/ : /^Unordered checklist/ }).click();
     const expected: JSONContent = structuredClone(before.json);
     const parent = expected.content![4]!.content![0]!;
     const body = parent.content!.pop()!;
@@ -896,4 +896,96 @@ test("the nested task image grip starts a drag for that image, not its task item
     await cdp.detach();
   }
   await info.attach("nested-task-image-drag-start", { contentType: "application/json", body: JSON.stringify(await page.evaluate(() => window.nestedCodeDragEvents)) });
+});
+
+test("heading task master and note-wide collapse controls fold tasks and headings", async ({ page }, info) => {
+  await page.evaluate(() => {
+    const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+    const heading = (text: string) => ({ type: "heading", attrs: { level: 2 }, content: [{ type: "text", text }] });
+    const task = (text: string, children: unknown[] = []) => ({
+      type: "taskItem",
+      attrs: { checked: false, rejected: false, collapsed: false },
+      content: [paragraph(text), ...children],
+    });
+    const list = (items: unknown[]) => ({ type: "taskList", attrs: { numbered: false }, content: items });
+    window.nestedTaskFixture.editor.commands.setContent({
+      type: "doc",
+      content: [
+        heading("Task section"),
+        list([task("First parent", [list([task("First child")])]), task("First leaf")]),
+        heading("Other section"),
+        list([task("Second parent", [list([task("Second child")])])]),
+      ],
+    });
+  });
+
+  const editor = page.locator(".ProseMirror");
+  const items = editor.locator('li[data-type="taskItem"]');
+  await expect(items).toHaveCount(5);
+  const taskSection = editor.locator("h2").filter({ hasText: "Task section" });
+  const otherSection = editor.locator("h2").filter({ hasText: "Other section" });
+  const sectionToggle = taskSection.locator(".edgeever-heading-task-toggle");
+  await expect(sectionToggle).toHaveCount(1);
+  await expect(otherSection.locator(".edgeever-heading-task-toggle")).toHaveCount(1);
+  await expect(sectionToggle).toHaveAttribute("aria-label", "Collapse tasks in this heading");
+
+  await taskSection.hover();
+  await sectionToggle.click();
+  await expect(items.nth(0)).toHaveAttribute("data-collapsed", "true");
+  await expect(items.nth(1)).toBeHidden();
+  await expect(items.nth(2)).toHaveAttribute("data-collapsed", "false");
+  await expect(items.nth(3)).toHaveAttribute("data-collapsed", "false");
+  await expect(sectionToggle).toHaveAttribute("aria-label", "Expand tasks in this heading");
+  await sectionToggle.click();
+  await expect(items.nth(0)).toHaveAttribute("data-collapsed", "false");
+  await expect(items.nth(1)).toBeVisible();
+
+  const collapseTasks = page.getByRole("button", { name: "Collapse all tasks", exact: true });
+  await expect(collapseTasks).toBeEnabled();
+  await collapseTasks.click();
+  await expect(items.nth(0)).toHaveAttribute("data-collapsed", "true");
+  await expect(items.nth(3)).toHaveAttribute("data-collapsed", "true");
+  await expect(items.nth(1)).toBeHidden();
+  await expect(items.nth(4)).toBeHidden();
+  const expandTasks = page.getByRole("button", { name: "Expand all tasks", exact: true });
+  await expect(expandTasks).toBeVisible();
+  await expandTasks.click();
+  await expect(items.nth(0)).toHaveAttribute("data-collapsed", "false");
+  await expect(items.nth(3)).toHaveAttribute("data-collapsed", "false");
+
+  const collapseHeadings = page.getByRole("button", { name: "Collapse all headings", exact: true });
+  await expect(collapseHeadings).toBeEnabled();
+  await collapseHeadings.click();
+  const hiddenBlocks = editor.locator('[data-edgeever-heading-hidden="true"]');
+  await expect(hiddenBlocks.filter({ hasText: "First parent" })).toHaveCount(1);
+  await expect(hiddenBlocks.filter({ hasText: "Second parent" })).toHaveCount(1);
+  await expect(otherSection).toBeVisible();
+  const expandHeadings = page.getByRole("button", { name: "Expand all headings", exact: true });
+  await expect(expandHeadings).toBeVisible();
+  await expandHeadings.click();
+  await expect(editor.locator('[data-edgeever-heading-hidden="true"]')).toHaveCount(0);
+  await expect(otherSection).toBeVisible();
+
+  // The inline heading control must sit inside the heading row, right of its text.
+  await taskSection.hover();
+  const layout = await page.evaluate(() => {
+    const heading = Array.from(document.querySelectorAll(".ProseMirror h2"))
+      .find((element) => element.textContent?.includes("Task section"))!;
+    const toggle = heading.querySelector(".edgeever-heading-task-toggle") as HTMLElement;
+    const range = document.createRange();
+    range.selectNodeContents(heading);
+    const textBox = range.getBoundingClientRect();
+    const toggleBox = toggle.getBoundingClientRect();
+    return {
+      insideHeading: heading.contains(toggle),
+      afterText: toggleBox.left >= textBox.left,
+      verticalOverlap: Math.abs((toggleBox.top + toggleBox.bottom) / 2 - (textBox.top + textBox.bottom) / 2) < textBox.height,
+      opacity: getComputedStyle(toggle).opacity,
+    };
+  });
+  expect(layout.insideHeading).toBe(true);
+  expect(layout.afterText).toBe(true);
+  expect(layout.verticalOverlap).toBe(true);
+  expect(Number(layout.opacity)).toBeGreaterThan(0.5);
+  await page.screenshot({ path: info.outputPath("heading-task-toggle.png"), fullPage: true });
 });

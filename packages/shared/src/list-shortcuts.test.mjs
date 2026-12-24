@@ -110,7 +110,6 @@ describe("Enter on collapsed task items", () => {
   }
 
   test.each([
-    [0, 0, "", "Parent"],
     [3, 3, "Par", "ent"],
     [2, 4, "Pa", "nt"],
   ])("splits the visible title at %i..%i without moving hidden children", (from, to, before, after) => {
@@ -126,6 +125,32 @@ describe("Enter on collapsed task items", () => {
     expect(next.selection.$from.node(-1).eq(task(after))).toBe(true);
     expect(next.selection.$from.parentOffset).toBe(0);
   });
+
+  for (const nested of [false, true]) {
+    test(`Enter at the very start of a ${nested ? "nested " : ""}task title inserts an empty sibling above and keeps its children`, () => {
+      const state = createState({ nested });
+      const originalParent = nearestTaskItem(state.selection.$from);
+      const titleStart = state.selection.$from.start();
+      const atStart = state.apply(state.tr.setSelection(TextSelection.create(state.doc, titleStart)));
+      const next = enter(atStart);
+      const list = nearestTaskItem(next.selection.$from) && next.selection.$from.node(-2);
+      // The cursor sits in the new empty task above the original one.
+      const empty = nearestTaskItem(next.selection.$from);
+      expect(empty.eq(task(""))).toBe(true);
+      expect(empty.attrs).toMatchObject({ checked: false, collapsed: false });
+      expect(next.selection.$from.parentOffset).toBe(0);
+      expect(next.storedMarks).toEqual([]);
+      expect(list.type.name).toBe("taskList");
+      expect(list.childCount).toBe(atStart.selection.$from.node(-2).childCount + 1);
+      expect(list.firstChild.eq(empty)).toBe(true);
+      expect(list.child(1).eq(originalParent)).toBe(true);
+      expect(list.child(1).firstChild.textContent).toBe("Parent");
+      expect(list.child(1).content.cut(list.child(1).firstChild.nodeSize)
+        .eq(originalParent.content.cut(originalParent.firstChild.nodeSize))).toBe(true);
+      expect(list.lastChild.textContent).toBe("Following sibling");
+      next.doc.check();
+    });
+  }
 
   test("command availability does not dispatch or mutate the document", () => {
     const state = createState();

@@ -209,7 +209,9 @@ export const selectionTouchesFold = (
 
 type HeadingCollapseMeta =
   | { type: "toggle"; pos: number }
-  | { type: "expand"; positions: readonly number[] };
+  | { type: "expand"; positions: readonly number[] }
+  | { type: "collapseAll" }
+  | { type: "expandAll" };
 
 export type HeadingCollapseState = {
   collapsed: readonly number[];
@@ -329,7 +331,68 @@ const toggleFoldAt = (view: EditorView, pos: number) => {
   view.dispatch(tr.setMeta(headingCollapsePluginKey, { type: "toggle", pos } satisfies HeadingCollapseMeta));
 };
 
-const resolveHiddenBodyPositions = (state: EditorState) => {
+export const resolveCollapsibleHeadingPositions = (doc: ProseMirrorNode): number[] =>
+  resolveHeadingFolds(doc)
+    .filter((fold) => fold.hasBody)
+    .map((fold) => fold.pos);
+
+const moveSelectionOutOfHiddenFolds = (
+  tr: Transaction,
+  state: EditorState,
+  positions: readonly number[],
+) => {
+  const target = new Set(positions);
+  const fold = resolveHeadingFolds(state.doc)
+    .find((candidate) => candidate.hasBody
+      && target.has(candidate.pos)
+      && selectionTouchesFold(state.selection, candidate));
+  if (!fold) {
+    return tr;
+  }
+  const heading = state.doc.nodeAt(fold.pos);
+  return heading ? tr.setSelection(TextSelection.create(state.doc, fold.pos + heading.nodeSize - 1)) : tr;
+};
+
+/**
+ * Folds or unfolds every heading that owns a body section. Collapsing moves a
+ * caret that sits inside a soon-hidden section onto the outermost heading, so
+ * the selection guard does not unfold it again.
+ */
+export const setAllHeadingsCollapsed = (
+  state: EditorState,
+  dispatch: ((transaction: Transaction) => void) | undefined,
+  collapsed: boolean,
+): boolean => {
+  const positions = resolveCollapsibleHeadingPositions(state.doc);
+  if (positions.length === 0) {
+    return false;
+  }
+  if (!dispatch) {
+    return true;
+  }
+  let tr = state.tr;
+  if (collapsed) {
+    tr = moveSelectionOutOfHiddenFolds(tr, state, positions);
+  }
+  dispatch(tr.setMeta(headingCollapsePluginKey, {
+    type: collapsed ? "collapseAll" : "expandAll",
+  } satisfies HeadingCollapseMeta));
+  return true;
+};
+
+export const toggleAllHeadingsCollapsed = (
+  state: EditorState,
+  dispatch: ((transaction: Transaction) => void) | undefined,
+): boolean => {
+  const positions = resolveCollapsibleHeadingPositions(state.doc);
+  if (positions.length === 0) {
+    return false;
+  }
+  const collapsed = new Set(getCollapsedHeadingPositions(state));
+  return setAllHeadingsCollapsed(state, dispatch, !positions.every((pos) => collapsed.has(pos)));
+};
+
+export const resolveHiddenBodyPositions = (state: EditorState) => {
   const collapsed = getCollapsedHeadingPositions(state);
   const hidden = new Set<number>();
   if (collapsed.length === 0) {
@@ -369,6 +432,13 @@ export const createHeadingCollapsePlugin = (
       } else if (meta?.type === "expand") {
         const expanded = new Set(meta.positions);
         collapsed = collapsed.filter((pos) => !expanded.has(pos));
+      } else if (meta?.type === "collapseAll") {
+        collapsed = resolveHeadingFolds(newState.doc)
+          .filter((fold) => fold.hasBody)
+          .map((fold) => fold.pos)
+          .sort((left, right) => left - right);
+      } else if (meta?.type === "expandAll") {
+        collapsed = [];
       }
       const unchanged = collapsed.length === value.collapsed.length
         && collapsed.every((pos, index) => pos === value.collapsed[index]);

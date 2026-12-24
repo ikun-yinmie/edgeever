@@ -271,6 +271,137 @@ describe("resource route contracts", () => {
     expect(await response.text()).toBe("2345");
   });
 
+  test("serves a plain-text attachment inline when disposition=inline is requested", async () => {
+    const environment = createEnvironment();
+    environment.storage.resources = {
+      get: async () => ({
+        body: new Blob([new TextEncoder().encode("brief payload")]).stream(),
+        size: 13,
+        writeHttpMetadata: () => {},
+      }),
+    };
+    const response = await createApp(agentAuth, async () => ({
+      ...resourceRow,
+      kind: "attachment",
+      mime_type: "text/plain",
+      filename: "brief.txt",
+      byte_size: 13,
+      storage_config_id: null,
+    })).request(
+      "/api/v1/resources/res_1/blob?disposition=inline",
+      {},
+      environment,
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("text/plain; charset=utf-8");
+    expect(response.headers.get("Content-Disposition")).toStartWith('inline; filename="brief.txt"');
+    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(response.headers.get("Accept-Ranges")).toBe("bytes");
+    expect(await response.text()).toBe("brief payload");
+  });
+
+  test("serves text attachments with UTF-8 charsets and keeps range support", async () => {
+    for (const [mimeType, filename, expectedType] of [
+      ["text/markdown", "notes.md", "text/markdown; charset=utf-8"],
+      ["text/csv", "rows.csv", "text/csv; charset=utf-8"],
+      ["application/json", "payload.json", "application/json; charset=utf-8"],
+    ]) {
+      const environment = createEnvironment();
+      environment.storage.resources = {
+        get: async (_key, options) => ({
+          body: new Blob([new TextEncoder().encode("2345")]).stream(),
+          size: 13,
+          range: options?.range ? { offset: options.range.offset, length: options.range.length } : undefined,
+          writeHttpMetadata: () => {},
+        }),
+      };
+      const response = await createApp(agentAuth, async () => ({
+        ...resourceRow,
+        kind: "attachment",
+        mime_type: mimeType,
+        filename,
+        byte_size: 13,
+        storage_config_id: null,
+      })).request(
+        "/api/v1/resources/res_1/blob?disposition=inline",
+        { headers: { Range: "bytes=2-5" } },
+        environment,
+      );
+
+      expect(response.status).toBe(206);
+      expect(response.headers.get("Content-Type")).toBe(expectedType);
+      expect(response.headers.get("Content-Disposition")).toStartWith("inline;");
+      expect(response.headers.get("Content-Range")).toBe("bytes 2-5/13");
+      expect(await response.text()).toBe("2345");
+    }
+  });
+
+  test("keeps text attachments as downloads unless inline is requested", async () => {
+    const environment = createEnvironment();
+    environment.storage.resources = {
+      get: async () => ({
+        body: new Blob([new TextEncoder().encode("brief payload")]).stream(),
+        size: 13,
+        writeHttpMetadata: () => {},
+      }),
+    };
+    const response = await createApp(agentAuth, async () => ({
+      ...resourceRow,
+      kind: "attachment",
+      mime_type: "text/plain",
+      filename: "brief.txt",
+      byte_size: 13,
+      storage_config_id: null,
+    })).request(
+      "/api/v1/resources/res_1/blob",
+      {},
+      environment,
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Disposition")).toStartWith('attachment; filename="brief.txt"');
+  });
+
+  test("never serves HTML, SVG, archives, or office documents inline on request", async () => {
+    for (const [mimeType, filename, expectedType] of [
+      ["text/html", "page.html", "text/html"],
+      ["image/svg+xml", "icon.svg", "image/svg+xml"],
+      ["application/zip", "archive.zip", "application/zip"],
+      [
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "doc.docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      ],
+    ]) {
+      const environment = createEnvironment();
+      environment.storage.resources = {
+        get: async () => ({
+          body: new Blob([new TextEncoder().encode("payload")]).stream(),
+          size: 7,
+          writeHttpMetadata: () => {},
+        }),
+      };
+      const response = await createApp(agentAuth, async () => ({
+        ...resourceRow,
+        kind: "attachment",
+        mime_type: mimeType,
+        filename,
+        byte_size: 7,
+        storage_config_id: null,
+      })).request(
+        "/api/v1/resources/res_1/blob?disposition=inline",
+        {},
+        environment,
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Content-Type")).toBe(expectedType);
+      expect(response.headers.get("Content-Disposition")).toStartWith("attachment;");
+      expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    }
+  });
+
   test("serves a shared note's image to a group member whose own workspace lacks it", async () => {
     const environment = createEnvironment();
     environment.storage.resources = {

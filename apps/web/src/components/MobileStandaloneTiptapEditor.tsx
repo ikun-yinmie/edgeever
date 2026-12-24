@@ -5,6 +5,7 @@ import { EditorContent, useEditor } from "@tiptap/react";
 import { PdfAttachment } from "@/components/editor/PdfAttachment";
 import { FileAttachment } from "@/components/editor/FileAttachment";
 import { CollapsibleTaskItem } from "@/components/editor/CollapsibleTaskItem";
+import { HeadingTaskToggle } from "@/components/editor/heading-task-toggle";
 import Image from "@tiptap/extension-image";
 import { mergeAttributes } from "@tiptap/core";
 import Placeholder from "@tiptap/extension-placeholder";
@@ -282,6 +283,7 @@ export const MobileStandaloneTiptapEditor = ({
         table: { table: { renderWrapper: true } },
       }),
       EdgeEverLink,
+      HeadingTaskToggle,
       inlineFieldExtension,
       ThemeBlock,
       Placeholder.configure({

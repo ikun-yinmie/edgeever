@@ -22,6 +22,7 @@ import { COMPACT_ATTACHMENT_WIDTH_CLASS } from "@/components/attachments/attachm
 import { ButtonTooltip } from "@/components/ui/button-tooltip";
 import { useAttachmentByteSize } from "@/hooks/useAttachmentByteSize";
 import { isDesktopResourceRuntime, toApiResourceUrl, toDesktopResourceDownloadUrl } from "@/lib/desktop-resources";
+import { toInlineResourceUrl } from "@/lib/resource-open";
 import { cn } from "@/lib/utils";
 import { loadPdfJs } from "./pdfjs-loader";
 import { canPreviewPdfInline, loadPdfDocumentSource } from "./pdf-document-source";
@@ -185,6 +186,7 @@ export const PdfViewer = ({
 }: PdfViewerProps) => {
   const { t } = useTranslation();
   const resolvedUrl = isDesktopResourceRuntime() ? url : toApiResourceUrl(url);
+  const externalUrl = isDesktopResourceRuntime() ? resolvedUrl : toInlineResourceUrl(resolvedUrl);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [uncontrolledExpanded, setUncontrolledExpanded] = useState(defaultExpanded);
   const [nearViewport, setNearViewport] = useState(fullscreen);
@@ -313,7 +315,7 @@ export const PdfViewer = ({
             <a className="pdf-viewer-action" href={toDesktopResourceDownloadUrl(resolvedUrl, downloadFilename)} download={downloadFilename} aria-label={t("pdfViewer.download")}><Download aria-hidden="true" /></a>
           </ButtonTooltip>
           <ButtonTooltip title={t("pdfViewer.openExternal")}>
-            <a className="pdf-viewer-action" href={resolvedUrl} target="_blank" rel="noreferrer" aria-label={t("pdfViewer.openExternal")}><ExternalLink aria-hidden="true" /></a>
+            <a className="pdf-viewer-action" href={externalUrl} target="_blank" rel="noreferrer" aria-label={t("pdfViewer.openExternal")}><ExternalLink aria-hidden="true" /></a>
           </ButtonTooltip>
           {isFullscreen || (expanded && !failed) ? (
             <ButtonTooltip title={isFullscreen ? t("pdfViewer.exitFullscreen") : t("pdfViewer.fullscreen")}>

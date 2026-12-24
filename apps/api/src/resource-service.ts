@@ -1,3 +1,4 @@
+import { isPdfAttachment, resolvePlayableMediaMimeType } from "@edgeever/shared";
 import type {
   Resource,
   ResourceListItem,
@@ -458,3 +459,94 @@ const contentDisposition = (kind: "inline" | "attachment", filename: string | nu
 export const contentDispositionInline = (filename: string | null) => contentDisposition("inline", filename);
 
 export const contentDispositionAttachment = (filename: string | null) => contentDisposition("attachment", filename);
+
+export const RESOURCE_DISPOSITION_QUERY_PARAM = "disposition";
+
+export type ResourceBlobDisposition = "inline" | "attachment";
+
+const INLINE_TEXT_CONTENT_TYPES = new Map<string, string>([
+  ["text/plain", "text/plain; charset=utf-8"],
+  ["text/markdown", "text/markdown; charset=utf-8"],
+  ["text/csv", "text/csv; charset=utf-8"],
+  ["application/json", "application/json; charset=utf-8"],
+]);
+
+const INLINE_TEXT_EXTENSIONS = new Map<string, string>([
+  ["txt", "text/plain; charset=utf-8"],
+  ["log", "text/plain; charset=utf-8"],
+  ["md", "text/markdown; charset=utf-8"],
+  ["markdown", "text/markdown; charset=utf-8"],
+  ["csv", "text/csv; charset=utf-8"],
+  ["json", "application/json; charset=utf-8"],
+]);
+
+const INLINE_IMAGE_MIME_TYPES_BY_EXTENSION = new Map<string, string>([
+  ["png", "image/png"],
+  ["jpg", "image/jpeg"],
+  ["jpeg", "image/jpeg"],
+  ["gif", "image/gif"],
+  ["webp", "image/webp"],
+  ["avif", "image/avif"],
+  ["bmp", "image/bmp"],
+  ["ico", "image/x-icon"],
+]);
+
+const filenameExtension = (filename: string | null | undefined) => {
+  const clean = filename?.trim().toLowerCase().split(/[?#]/)[0] ?? "";
+  return /\.([a-z0-9]+)$/.exec(clean)?.[1] ?? "";
+};
+
+const isGenericMimeType = (mimeType: string) => !mimeType || mimeType === "application/octet-stream";
+
+/**
+ * Resolve the Content-Type for a resource that may be rendered inline by a
+ * browser. Returns null for types that must stay downloads (HTML, SVG,
+ * office documents, archives, and anything unknown).
+ */
+export const resolveResourceInlineContentType = (
+  mimeType: string | null | undefined,
+  filename: string | null | undefined,
+): string | null => {
+  const mime = mimeType?.split(";")[0]?.trim().toLowerCase() ?? "";
+  const extension = filenameExtension(filename);
+  if (extension === "svg" || mime.includes("svg")) return null;
+
+  if (!isGenericMimeType(mime)) {
+    const textContentType = INLINE_TEXT_CONTENT_TYPES.get(mime);
+    if (textContentType) return textContentType;
+    if (mime === "application/pdf") return mime;
+    if (mime.startsWith("image/") || mime.startsWith("audio/") || mime.startsWith("video/")) return mime;
+    return null;
+  }
+
+  const extensionTextContentType = INLINE_TEXT_EXTENSIONS.get(extension);
+  if (extensionTextContentType) return extensionTextContentType;
+  if (extension === "pdf") return "application/pdf";
+  const imageContentType = INLINE_IMAGE_MIME_TYPES_BY_EXTENSION.get(extension);
+  if (imageContentType) return imageContentType;
+  return resolvePlayableMediaMimeType(null, filename);
+};
+
+/**
+ * Decide the Content-Disposition for a blob response. `?disposition=inline`
+ * only opts safe renderable types into inline rendering; everything else
+ * keeps the attachment disposition even when the parameter is present.
+ */
+export const resolveResourceBlobDisposition = (input: {
+  kind?: string | null;
+  mimeType: string | null | undefined;
+  filename: string | null | undefined;
+  requestedDisposition?: string | null;
+}): ResourceBlobDisposition => {
+  const requested = input.requestedDisposition?.trim().toLowerCase();
+  const inlineContentType = resolveResourceInlineContentType(input.mimeType, input.filename);
+
+  if (requested === "inline") return inlineContentType ? "inline" : "attachment";
+  if (requested === "attachment") return "attachment";
+
+  if (!inlineContentType) return "attachment";
+  if (input.kind === "image") return "inline";
+  if (isPdfAttachment(input.mimeType, input.filename)) return "inline";
+  if (resolvePlayableMediaMimeType(input.mimeType, input.filename)) return "inline";
+  return "attachment";
+};
