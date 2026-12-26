@@ -1,20 +1,20 @@
 {
-  "version": "1.126.0",
+  "version": "1.127.0",
   "changes": {
     "en-US": [
-      "Editor toolbar now collapses or expands every task list and heading section in one click, and each heading with tasks shows its own checklist toggle.",
-      "Attachments open inline in a new window (PDF, images, audio/video, plain text) and right-clicking an attachment shows its own actions menu instead of the note body menu.",
-      "Pressing Enter at the start of a task title now inserts an empty task above it instead of leaving its sub-items under an empty parent; list labels now read Unordered checklist and Ordered checklist."
+      "On the web, preview Excel spreadsheets (XLSX/XLS) and Word documents (DOCX) directly from a note attachment or the attachment list, and switch between sheets in the preview.",
+      "Search notes by tag alone or together with titles and body text. The tag manager now supports filtering by name and browsing page by page.",
+      "Collapse controls in the editor toolbar and beside headings now switch icons and highlight by state, so it is clear which tasks and sections are collapsed."
     ],
     "zh-CN": [
-      "编辑器工具栏新增“收起/展开全部待办”和“收起/展开全部标题”按钮，含待办的标题旁也提供一键收起/展开。",
-      "附件可在新窗口内联打开（PDF、图片、音视频、纯文本），右键附件会弹出附件操作菜单（下载、新窗口打开、另存为、重命名、删除），不再弹出正文菜单。",
-      "在待办标题开头按回车会在上方插入一个空待办，子项不再被留在空父项下；列表名称统一为“无序清单”和“有序清单”。"
+      "在网页版中，可从笔记附件或附件列表直接预览 Excel 表格（XLSX/XLS）和 Word 文档（DOCX），多工作表文件可在预览页切换工作表。",
+      "搜索笔记时可以单独按标签匹配，也可以与标题、正文一起匹配；标签管理页面支持按名称搜索和分页浏览。",
+      "编辑器工具栏和标题旁的折叠按钮会根据折叠状态切换图标与高亮，方便区分哪些待办和标题已经收起。"
     ],
     "ja": [
-      "エディタツールバーに「すべてのタスクを折りたたむ/展開」と「すべての見出しを折りたたむ/展開」を追加し、タスクを含む見出しの横にも開閉トグルを表示します。",
-      "添付ファイルを新しいウィンドウでインライン表示でき（PDF・画像・音声/動画・テキスト）、右クリックで添付ファイル専用の操作メニューが開きます。",
-      "タスクタイトル先頭で Enter を押すと上に空のタスクを挿入し、子項目が空の親項目の下に残らないようにしました。リスト名を「順序なしチェックリスト」「順序付きチェックリスト」に統一しました。"
+      "Web 版ではノートの添付ファイルや添付ファイル一覧から Excel 表計算（XLSX/XLS）と Word 文書（DOCX）を直接プレビューでき、複数シートも切り替えられます。",
+      "タグだけでノートを検索したり、タイトルや本文と組み合わせて検索したりできます。タグ管理画面では名前での絞り込みとページ送りが可能になりました。",
+      "エディタのツールバーと見出し横の折りたたみボタンが状態に応じてアイコンとハイライトを切り替え、折りたたまれているタスクや見出しが分かりやすくなりました。"
     ]
   }
 }
