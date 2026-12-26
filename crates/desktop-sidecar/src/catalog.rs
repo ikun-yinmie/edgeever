@@ -320,16 +320,87 @@ pub(crate) fn delete_cached_resource(
     Ok(json!({ "ok": true }))
 }
 
-pub(crate) fn list_tags(database: &Connection) -> Result<Value, String> {
+pub(crate) fn list_tags(database: &Connection, params: &Value) -> Result<Value, String> {
+    let has_pagination = params.get("query").is_some()
+        || params.get("limit").is_some()
+        || params.get("offset").is_some();
+    if !has_pagination {
+        let mut statement = database.prepare(
+            "SELECT trim(j.value) AS name, COUNT(DISTINCT m.id) AS memo_count, MAX(m.updated_at) AS updated_at
+               FROM memos m, json_each(m.tags_json) j
+              WHERE m.is_deleted = 0 AND trim(j.value) <> ''
+              GROUP BY trim(j.value) ORDER BY name COLLATE NOCASE",
+        ).map_err(|e| e.to_string())?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(json!({
+                    "name": row.get::<_, String>("name")?,
+                    "memoCount": row.get::<_, i64>("memo_count")?,
+                    "updatedAt": row.get::<_, Option<String>>("updated_at")?,
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        let tags: Result<Vec<_>, _> = rows.collect();
+        return Ok(json!({ "tags": tags.map_err(|e| e.to_string())? }));
+    }
+    let query = params
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let escaped_query = query
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    let pattern = format!("%{escaped_query}%");
+    let limit = params
+        .get("limit")
+        .and_then(Value::as_i64)
+        .unwrap_or(50)
+        .clamp(1, 100);
+    let offset = params
+        .get("offset")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0);
     let mut statement = database.prepare(
         "SELECT trim(j.value) AS name, COUNT(DISTINCT m.id) AS memo_count, MAX(m.updated_at) AS updated_at
            FROM memos m, json_each(m.tags_json) j
           WHERE m.is_deleted = 0 AND trim(j.value) <> ''
-          GROUP BY trim(j.value) ORDER BY name COLLATE NOCASE",
+            AND (?1 = '' OR LOWER(trim(CAST(j.value AS TEXT))) LIKE ?2 ESCAPE '\\')
+          GROUP BY trim(j.value) ORDER BY name COLLATE NOCASE LIMIT ?3 OFFSET ?4",
     ).map_err(|e| e.to_string())?;
-    let rows = statement.query_map([], |row| Ok(json!({ "name": row.get::<_, String>("name")?, "memoCount": row.get::<_, i64>("memo_count")?, "updatedAt": row.get::<_, Option<String>>("updated_at")? }))).map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map(rusqlite::params![query, pattern, limit, offset], |row| {
+            Ok(json!({
+                "name": row.get::<_, String>("name")?,
+                "memoCount": row.get::<_, i64>("memo_count")?,
+                "updatedAt": row.get::<_, Option<String>>("updated_at")?,
+            }))
+        })
+        .map_err(|e| e.to_string())?;
     let tags: Result<Vec<_>, _> = rows.collect();
-    Ok(json!({ "tags": tags.map_err(|e| e.to_string())? }))
+    let total_count: i64 = database
+        .query_row(
+            "SELECT COUNT(*) FROM (
+               SELECT trim(j.value)
+                 FROM memos m, json_each(m.tags_json) j
+                WHERE m.is_deleted = 0 AND trim(j.value) <> ''
+                  AND (?1 = '' OR LOWER(trim(CAST(j.value AS TEXT))) LIKE ?2 ESCAPE '\\')
+                GROUP BY trim(j.value)
+             )",
+            rusqlite::params![query, pattern],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let tags = tags.map_err(|e| e.to_string())?;
+    let next_offset = if offset + (tags.len() as i64) < total_count {
+        Some(offset + tags.len() as i64)
+    } else {
+        None
+    };
+    Ok(json!({ "tags": tags, "totalCount": total_count, "nextOffset": next_offset }))
 }
 
 pub(crate) fn rewrite_tag(

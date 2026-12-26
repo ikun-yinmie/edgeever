@@ -60,6 +60,7 @@ export const QuickMemoSwitcher = ({
     searchId: false,
     searchTitle: true,
     searchContent: true,
+    searchTags: false,
     caseSensitive: false,
     wholeWord: false,
   });
@@ -81,6 +82,7 @@ export const QuickMemoSwitcher = ({
       searchId: mode === "search" ? searchOptions.searchId : undefined,
       searchTitle: mode === "search" ? searchOptions.searchTitle : undefined,
       searchContent: mode === "search" ? searchOptions.searchContent : undefined,
+      searchTags: mode === "search" ? searchOptions.searchTags : undefined,
       caseSensitive: mode === "search" ? searchOptions.caseSensitive : undefined,
       wholeWord: mode === "search" ? searchOptions.wholeWord : undefined,
       trash: false,
@@ -125,10 +127,10 @@ export const QuickMemoSwitcher = ({
     if (open) setScope(initialScope);
   }, [open, initialScope]);
 
-  const toggleSearchField = (field: "searchId" | "searchTitle" | "searchContent") => {
+  const toggleSearchField = (field: "searchId" | "searchTitle" | "searchContent" | "searchTags") => {
     setSearchOptions((current) => {
       const next = { ...current, [field]: !current[field] };
-      return next.searchId || next.searchTitle || next.searchContent ? next : current;
+      return next.searchId || next.searchTitle || next.searchContent || next.searchTags ? next : current;
     });
   };
 
@@ -199,6 +201,7 @@ export const QuickMemoSwitcher = ({
                     ["searchId", "id"],
                     ["searchTitle", "titleField"],
                     ["searchContent", "contentField"],
+                    ["searchTags", "tagsField"],
                   ] as const).map(([key, label]) => (
                     <button
                       key={key}

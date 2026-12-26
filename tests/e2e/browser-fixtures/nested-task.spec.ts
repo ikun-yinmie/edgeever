@@ -928,6 +928,8 @@ test("heading task master and note-wide collapse controls fold tasks and heading
   await expect(sectionToggle).toHaveCount(1);
   await expect(otherSection.locator(".edgeever-heading-task-toggle")).toHaveCount(1);
   await expect(sectionToggle).toHaveAttribute("aria-label", "Collapse tasks in this heading");
+  await expect(sectionToggle).toHaveAttribute("data-state", "expanded");
+  const sectionIconBefore = await sectionToggle.locator("svg").evaluate((element) => element.outerHTML);
 
   await taskSection.hover();
   await sectionToggle.click();
@@ -936,12 +938,17 @@ test("heading task master and note-wide collapse controls fold tasks and heading
   await expect(items.nth(2)).toHaveAttribute("data-collapsed", "false");
   await expect(items.nth(3)).toHaveAttribute("data-collapsed", "false");
   await expect(sectionToggle).toHaveAttribute("aria-label", "Expand tasks in this heading");
+  await expect(sectionToggle).toHaveAttribute("data-state", "collapsed");
+  const sectionIconAfter = await sectionToggle.locator("svg").evaluate((element) => element.outerHTML);
+  expect(sectionIconAfter).not.toBe(sectionIconBefore);
   await sectionToggle.click();
   await expect(items.nth(0)).toHaveAttribute("data-collapsed", "false");
   await expect(items.nth(1)).toBeVisible();
 
   const collapseTasks = page.getByRole("button", { name: "Collapse all tasks", exact: true });
   await expect(collapseTasks).toBeEnabled();
+  const taskToolbarIconBefore = await collapseTasks.locator("svg").evaluate((element) => element.outerHTML);
+  await expect(collapseTasks).not.toHaveAttribute("aria-pressed");
   await collapseTasks.click();
   await expect(items.nth(0)).toHaveAttribute("data-collapsed", "true");
   await expect(items.nth(3)).toHaveAttribute("data-collapsed", "true");
@@ -949,12 +956,16 @@ test("heading task master and note-wide collapse controls fold tasks and heading
   await expect(items.nth(4)).toBeHidden();
   const expandTasks = page.getByRole("button", { name: "Expand all tasks", exact: true });
   await expect(expandTasks).toBeVisible();
+  await expect(expandTasks).toHaveAttribute("aria-pressed", "true");
+  const taskToolbarIconAfter = await expandTasks.locator("svg").evaluate((element) => element.outerHTML);
+  expect(taskToolbarIconAfter).not.toBe(taskToolbarIconBefore);
   await expandTasks.click();
   await expect(items.nth(0)).toHaveAttribute("data-collapsed", "false");
   await expect(items.nth(3)).toHaveAttribute("data-collapsed", "false");
 
   const collapseHeadings = page.getByRole("button", { name: "Collapse all headings", exact: true });
   await expect(collapseHeadings).toBeEnabled();
+  const headingToolbarIconBefore = await collapseHeadings.locator("svg").evaluate((element) => element.outerHTML);
   await collapseHeadings.click();
   const hiddenBlocks = editor.locator('[data-edgeever-heading-hidden="true"]');
   await expect(hiddenBlocks.filter({ hasText: "First parent" })).toHaveCount(1);
@@ -962,6 +973,9 @@ test("heading task master and note-wide collapse controls fold tasks and heading
   await expect(otherSection).toBeVisible();
   const expandHeadings = page.getByRole("button", { name: "Expand all headings", exact: true });
   await expect(expandHeadings).toBeVisible();
+  await expect(expandHeadings).toHaveAttribute("aria-pressed", "true");
+  const headingToolbarIconAfter = await expandHeadings.locator("svg").evaluate((element) => element.outerHTML);
+  expect(headingToolbarIconAfter).not.toBe(headingToolbarIconBefore);
   await expandHeadings.click();
   await expect(editor.locator('[data-edgeever-heading-hidden="true"]')).toHaveCount(0);
   await expect(otherSection).toBeVisible();
@@ -986,6 +1000,7 @@ test("heading task master and note-wide collapse controls fold tasks and heading
   expect(layout.insideHeading).toBe(true);
   expect(layout.afterText).toBe(true);
   expect(layout.verticalOverlap).toBe(true);
-  expect(Number(layout.opacity)).toBeGreaterThan(0.5);
+  await expect.poll(() => taskSection.locator(".edgeever-heading-task-toggle").evaluate((element) => Number(getComputedStyle(element).opacity)))
+    .toBeGreaterThan(0.5);
   await page.screenshot({ path: info.outputPath("heading-task-toggle.png"), fullPage: true });
 });

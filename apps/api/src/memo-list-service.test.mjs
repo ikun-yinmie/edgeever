@@ -394,6 +394,25 @@ describe("memo list service", () => {
     }
   });
 
+  test("searches note tags when the tag field is selected", async () => {
+    const rows = [
+      memoRow("memo_tag", { title: "Unrelated title", content_text: "Unrelated body", tags_json: JSON.stringify(["Project Alpha"]) }),
+      memoRow("memo_title", { title: "Project Alpha", content_text: "Other", tags_json: "[]" }),
+      memoRow("memo_body", { title: "Other", content_text: "Project Alpha", tags_json: "[]" }),
+    ];
+    const { sqlite, database } = createSqliteDatabase(rows);
+    try {
+      const tagMatches = await listMemos(database, {
+        workspaceId: "ws_1", query: "alpha",
+        searchId: false, searchTitle: false, searchContent: false, searchTags: true,
+      });
+
+      expect(tagMatches.memos.map((memo) => memo.id)).toEqual(["memo_tag"]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
   test("defaults to title and content when match options omit field flags", async () => {
     const rows = [
       memoRow("memo_title", { title: "Needle in title", content_text: "Other" }),

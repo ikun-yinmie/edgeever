@@ -15,7 +15,7 @@ import { VideoAttachmentPlayer } from "@/components/attachments/VideoAttachmentP
 import { ButtonTooltip } from "@/components/ui/button-tooltip";
 import { useAttachmentByteSize } from "@/hooks/useAttachmentByteSize";
 import { isDesktopResourceRuntime, toApiResourceUrl, toDesktopResourceDownloadUrl } from "@/lib/desktop-resources";
-import { toInlineResourceUrl } from "@/lib/resource-open";
+import { toInlineResourceUrl, isInlineOpenableResource, toOfficePreviewUrl } from "@/lib/resource-open";
 import { cn } from "@/lib/utils";
 
 const FileAttachmentNodeView = ({ node, updateAttributes }: NodeViewProps) => {
@@ -26,8 +26,14 @@ const FileAttachmentNodeView = ({ node, updateAttributes }: NodeViewProps) => {
     ? node.attrs.filename
     : getAttachmentFilenameFromLabel(label);
   const mimeType = typeof node.attrs.mimeType === "string" ? node.attrs.mimeType : "";
-  const resolvedUrl = isDesktopResourceRuntime() ? url : toApiResourceUrl(url);
-  const externalUrl = isDesktopResourceRuntime() ? resolvedUrl : toInlineResourceUrl(resolvedUrl);
+  const desktopRuntime = isDesktopResourceRuntime();
+  const resolvedUrl = desktopRuntime ? url : toApiResourceUrl(url);
+  const externalUrl = desktopRuntime ? resolvedUrl : toInlineResourceUrl(resolvedUrl);
+  const officePreviewUrl = desktopRuntime ? null : toOfficePreviewUrl(resolvedUrl, filename || label);
+  const externalOpenUrl = officePreviewUrl ?? externalUrl;
+  const canOpenExternally = desktopRuntime
+    || Boolean(officePreviewUrl)
+    || isInlineOpenableResource(mimeType, filename || label);
   const downloadUrl = toDesktopResourceDownloadUrl(resolvedUrl, filename || label);
   const byteSize = useAttachmentByteSize(resolvedUrl, node.attrs.byteSize);
   const metadata = formatAttachmentMetadata(mimeType, filename || label, byteSize);
@@ -83,11 +89,13 @@ const FileAttachmentNodeView = ({ node, updateAttributes }: NodeViewProps) => {
               <Download aria-hidden="true" />
             </a>
           </ButtonTooltip>
-          <ButtonTooltip title={t("pdfViewer.openExternal")}>
-            <a className="pdf-viewer-action" href={externalUrl} target="_blank" rel="noreferrer" aria-label={t("pdfViewer.openExternal")}>
-              <ExternalLink aria-hidden="true" />
-            </a>
-          </ButtonTooltip>
+          {canOpenExternally ? (
+            <ButtonTooltip title={t("pdfViewer.openExternal")}>
+              <a className="pdf-viewer-action" href={externalOpenUrl} target="_blank" rel="noreferrer" aria-label={t("pdfViewer.openExternal")}>
+                <ExternalLink aria-hidden="true" />
+              </a>
+            </ButtonTooltip>
+          ) : null}
           {isVideo ? (
             <ButtonTooltip title={videoExpanded ? t("pdfViewer.collapse") : t("pdfViewer.expand")}>
               <button

@@ -25,6 +25,7 @@ import { ButtonTooltip } from "@/components/ui/button-tooltip";
 import { LoadingSurface } from "@/components/ui/LoadingSurface";
 import { formatDateTime } from "@/lib/utils";
 import { toDesktopResourceDownloadUrl } from "@/lib/desktop-resources";
+import { toOfficePreviewUrl } from "@/lib/resource-open";
 import { WORKSPACE_PAGE_TITLE_CLASSNAME } from "@/lib/workspace-ui";
 import type { EdgeEverRepository } from "@/lib/repository";
 import { isPdfAttachment, type ResourceListItem } from "@edgeever/shared";
@@ -162,6 +163,8 @@ export const AssetsPane = ({ onClose, repository, onOpenExecutionCenter }: Asset
       handleImageClick(resource.id);
     } else if (isPdfAttachment(resource.mimeType, resource.filename)) {
       setPdfPreview(resource);
+    } else if (toOfficePreviewUrl(resource.url, resource.filename)) {
+      window.open(toOfficePreviewUrl(resource.url, resource.filename)!, "_blank", "noopener,noreferrer");
     } else {
       window.open(toDesktopResourceDownloadUrl(resource.url, resource.filename || resource.id), "_blank", "noopener,noreferrer");
     }
@@ -480,7 +483,7 @@ export const AssetsPane = ({ onClose, repository, onOpenExecutionCenter }: Asset
                   </ButtonTooltip>
                   <ButtonTooltip title={t("assets.openInNewWindow")}>
                     <a
-                      href={resource.url}
+                      href={toOfficePreviewUrl(resource.url, resource.filename) ?? resource.url}
                       target="_blank"
                       rel="noreferrer"
                       aria-label={t("assets.openInNewWindow")}

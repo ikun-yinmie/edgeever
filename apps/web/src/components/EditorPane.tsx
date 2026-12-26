@@ -153,7 +153,7 @@ import { ExportNoteHtmlDialog } from "./dialogs/ExportNoteHtmlDialog";
 import { AiAssistantDialog, type AiAssistantAnchor } from "./dialogs/AiAssistantDialog";
 import { api, getOrCreateClientDeviceId } from "@/lib/api";
 import { isDesktopResourceRuntime, stageDesktopResource, toDesktopResourceDownloadUrl, toDesktopResourceUrl } from "@/lib/desktop-resources";
-import { isInlineOpenableResource, toInlineResourceUrl } from "@/lib/resource-open";
+import { isInlineOpenableResource, toInlineResourceUrl, toOfficePreviewUrl } from "@/lib/resource-open";
 import { contentReferencesStagedResourceUrl, findMatchingMemoResource, repairMemoStagedResourceUrls, repairTiptapStagedResourceUrls } from "@/lib/staged-resource-repair";
 import { cn, formatDateTime, parseTagsText } from "@/lib/utils";
 import { EDITOR_CONTENT_MAX_WIDTH, EDITOR_CONTENT_MAX_WIDTH_COLLAPSED } from "@/lib/workspace-ui";
@@ -4002,6 +4002,12 @@ const RichEditorPane = ({
     }
     const direct = /^(?:edgeever-resource:|edgeever-staged:|blob:|data:)/.test(url);
     if (!direct) {
+      const officePreviewUrl = toOfficePreviewUrl(url, target.filename);
+      if (officePreviewUrl) {
+        // Open synchronously inside the click gesture so popup blockers allow it.
+        window.open(officePreviewUrl, "_blank");
+        return;
+      }
       const mimeType = target.kind === "image" ? "image/*" : undefined;
       if (isInlineOpenableResource(mimeType, target.filename)) {
         // Open synchronously inside the click gesture so popup blockers allow it.
@@ -5247,6 +5253,7 @@ const RichEditorPane = ({
             toggleAllTasksLabel={editor && summarizeTaskCollapse(editor.state.doc).allCollapsed
               ? t("editorToolbar.expandAllTasks")
               : t("editorToolbar.collapseAllTasks")}
+            allTasksCollapsed={Boolean(editor && summarizeTaskCollapse(editor.state.doc).allCollapsed)}
             canToggleAllHeadings={Boolean(editor && resolveCollapsibleHeadingPositions(editor.state.doc).length > 0)}
             onToggleAllHeadings={() => {
               if (!editor || editor.isDestroyed) return;
@@ -5256,6 +5263,9 @@ const RichEditorPane = ({
               .every((pos) => getCollapsedHeadingPositions(editor.state).includes(pos))
               ? t("editorToolbar.expandAllHeadings")
               : t("editorToolbar.collapseAllHeadings")}
+            allHeadingsCollapsed={Boolean(editor && resolveCollapsibleHeadingPositions(editor.state.doc).length > 0
+              && resolveCollapsibleHeadingPositions(editor.state.doc)
+                .every((pos) => getCollapsedHeadingPositions(editor.state).includes(pos)))}
           />
         )}
         <EditorSaveRecoveryBanner

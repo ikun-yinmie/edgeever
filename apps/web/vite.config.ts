@@ -219,7 +219,7 @@ export default defineConfig({
           {
             urlPattern: ({ request, url }) =>
               request.mode === "navigate" &&
-              !["/mobile-edit.html", "/note-print.html", "/tiptap-ime-test.html"].includes(url.pathname),
+              !["/mobile-edit.html", "/note-print.html", "/tiptap-ime-test.html", "/office-preview.html"].includes(url.pathname),
             handler: "NetworkFirst",
             options: {
               cacheName: "edgeever-app-shell",
@@ -322,6 +322,7 @@ export default defineConfig({
         "mobile-edit": fileURLToPath(new URL("./mobile-edit.html", import.meta.url)),
         "note-print": fileURLToPath(new URL("./note-print.html", import.meta.url)),
         "tiptap-ime-test": fileURLToPath(new URL("./tiptap-ime-test.html", import.meta.url)),
+        "office-preview": fileURLToPath(new URL("./office-preview.html", import.meta.url)),
         ...(isDesktopBuild
           ? {
               "desktop-renderer-test": fileURLToPath(
@@ -344,6 +345,19 @@ export default defineConfig({
               // that graph atomic, but leave TipTap's lightweight adapter in
               // the regular extension group so plain mobile code blocks do not
               // inherit the highlighter as a startup dependency.
+            },
+            {
+              name: "vendor-office-spreadsheet",
+              test: /node_modules[\\/]xlsx[\\/]/,
+              priority: 46,
+              // SheetJS ships as one large prebuilt bundle; keep it atomic and
+              // only loaded by the standalone office preview page.
+            },
+            {
+              name: "vendor-office-document",
+              test: /node_modules[\\/](?:mammoth|jszip|underscore|@xmldom[\\/]xmldom|base64-js|dingbat-to-unicode|xmlbuilder|dompurify)[\\/]/,
+              priority: 46,
+              // Word preview dependencies stay in the lazy office preview page.
             },
             {
               name: "i18n-ja",

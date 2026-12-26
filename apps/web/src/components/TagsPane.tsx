@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, Pencil, Tags, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Pencil, Search, Tags, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { LoadingIndicator } from "@/components/ui/LoadingIndicator";
@@ -28,8 +28,20 @@ export const TagsPane = ({
   const [editingTagName, setEditingTagName] = useState<string | null>(null);
   const [editingTagValue, setEditingTagValue] = useState("");
   const [tagDeleteConfirmation, setTagDeleteConfirmation] = useState<TagSummary | null>(null);
-  const tagsQuery = useQuery({ queryKey: ["tags"], queryFn: () => repository.listTags() });
+  const [tagQuery, setTagQuery] = useState("");
+  const [tagPage, setTagPage] = useState(0);
+  const tagPageSize = 50;
+  const tagsQuery = useQuery({
+    queryKey: ["tags", tagQuery, tagPage],
+    queryFn: () => repository.listTags({ query: tagQuery, limit: tagPageSize, offset: tagPage * tagPageSize }),
+  });
   const tags = tagsQuery.data?.tags ?? [];
+  const totalTagCount = tagsQuery.data?.totalCount ?? tags.length;
+  const hasPreviousPage = tagPage > 0;
+  const hasNextPage = tagsQuery.data?.nextOffset != null;
+  useEffect(() => {
+    setTagPage(0);
+  }, [tagQuery]);
   const invalidateTagData = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["tags"] }),
@@ -60,7 +72,7 @@ export const TagsPane = ({
           </Button>
           <div className="min-w-0">
             <h1 className={`flex items-center gap-2 ${WORKSPACE_PAGE_TITLE_CLASSNAME}`}><Tags className="h-4 w-4 text-emerald-700" />{t("tagsDialog.title")}</h1>
-            <p className="mt-0.5 text-xs text-slate-500">{t("tagsDialog.count", { count: tags.length })}</p>
+            <p className="mt-0.5 text-xs text-slate-500">{t("tagsDialog.count", { count: totalTagCount })}</p>
           </div>
         </div>
         <ExecutionCenterButton onClick={onOpenExecutionCenter} />
@@ -68,6 +80,16 @@ export const TagsPane = ({
 
       <main className="min-h-0 flex-1 overflow-y-auto px-4 py-4 lg:px-6 lg:py-6">
         <div className="mx-auto w-full max-w-3xl">
+          <div className="mb-4 flex h-10 items-center gap-2 rounded-md border border-slate-200 bg-card px-3 focus-within:border-emerald-400 focus-within:ring-2 focus-within:ring-emerald-200/60">
+            <Search className="h-4 w-4 shrink-0 text-slate-400" />
+            <Input
+              className="h-8 border-0 bg-transparent p-0 shadow-none focus-visible:ring-0"
+              value={tagQuery}
+              onChange={(event) => setTagQuery(event.target.value)}
+              placeholder={t("tagsDialog.searchPlaceholder")}
+              aria-label={t("tagsDialog.searchPlaceholder")}
+            />
+          </div>
           {tagsQuery.isLoading ? (
             <LoadingIndicator label={t("tagsDialog.loading")} centered className="px-2 py-8" />
           ) : tags.length === 0 ? (
@@ -103,6 +125,21 @@ export const TagsPane = ({
                   </div>
                 );
               })}
+            </div>
+          )}
+          {!tagsQuery.isLoading && totalTagCount > 0 && (
+            <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-500">
+              <span>{t("tagsDialog.page", { current: tagPage + 1, total: Math.max(1, Math.ceil(totalTagCount / tagPageSize)) })}</span>
+              <div className="flex items-center gap-1">
+                <Button size="sm" variant="outline" disabled={!hasPreviousPage} onClick={() => setTagPage((page) => Math.max(0, page - 1))}>
+                  <ChevronLeft className="h-4 w-4" />
+                  {t("tagsDialog.previousPage")}
+                </Button>
+                <Button size="sm" variant="outline" disabled={!hasNextPage} onClick={() => setTagPage((page) => page + 1)}>
+                  {t("tagsDialog.nextPage")}
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              </div>
             </div>
           )}
         </div>

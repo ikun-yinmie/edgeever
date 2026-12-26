@@ -129,7 +129,7 @@ pub(crate) fn handle(
         "resource.list" => list_resources(database, &request.params),
         "resource.cache" => cache_resource(database, &request.params),
         "resource.delete" => delete_cached_resource(database, &request.params),
-        "tag.list" => list_tags(database),
+        "tag.list" => list_tags(database, &request.params),
         "tag.rename" => rewrite_tag(database, &request.params, false),
         "tag.delete" => rewrite_tag(database, &request.params, true),
         "memo.moveBatch" => move_memos(database, &request.params),

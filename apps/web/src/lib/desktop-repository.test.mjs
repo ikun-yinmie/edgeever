@@ -109,6 +109,7 @@ describe("desktop repository notebook filters", () => {
       searchId: true,
       searchTitle: false,
       searchContent: true,
+      searchTags: false,
       caseSensitive: false,
       wholeWord: true,
     });
@@ -121,10 +122,38 @@ describe("desktop repository notebook filters", () => {
         searchId: true,
         searchTitle: false,
         searchContent: true,
+        searchTags: false,
         caseSensitive: false,
         wholeWord: true,
         wordCharacterGlobClass: MEMO_SEARCH_WORD_GLOB_CLASS,
       },
+    });
+  });
+
+  test("forwards tag search and paginated tag listing to the sidecar", async () => {
+    await createDesktopRepository().listMemos({
+      q: "alpha",
+      searchId: false,
+      searchTitle: false,
+      searchContent: false,
+      searchTags: true,
+    });
+    expect(lastRequest).toEqual({
+      method: "memo.list",
+      params: {
+        notebookId: null,
+        q: "alpha",
+        searchId: false,
+        searchTitle: false,
+        searchContent: false,
+        searchTags: true,
+      },
+    });
+
+    await createDesktopRepository().listTags({ query: "alp", limit: 20, offset: 40 });
+    expect(lastRequest).toEqual({
+      method: "tag.list",
+      params: { query: "alp", limit: 20, offset: 40 },
     });
   });
 });

@@ -1,0 +1,337 @@
+:root {
+  color-scheme: light;
+  --office-bg: #f4f6f8;
+  --office-surface: #ffffff;
+  --office-border: #dfe4ea;
+  --office-text: #1f2933;
+  --office-muted: #64748b;
+  --office-accent: #16a06e;
+  --office-accent-soft: #e8f6f0;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: var(--office-bg);
+  color: var(--office-text);
+  font-family: "Noto Sans SC Variable", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system,
+    "Segoe UI", sans-serif;
+}
+
+.office-preview {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.office-preview__bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 52px;
+  padding: 8px 16px;
+  background: var(--office-surface);
+  border-bottom: 1px solid var(--office-border);
+}
+
+.office-preview__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.office-preview__action {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--office-border);
+  border-radius: 8px;
+  background: var(--office-surface);
+  color: var(--office-text);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.office-preview__action:hover,
+.office-preview__action:focus-visible {
+  border-color: var(--office-accent);
+  color: var(--office-accent);
+  outline: none;
+}
+
+.office-preview__body {
+  flex: 1;
+  width: 100%;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.office-preview__status {
+  margin: 64px auto;
+  color: var(--office-muted);
+  font-size: 14px;
+}
+
+.office-preview__message {
+  max-width: 480px;
+  margin: 64px auto;
+  padding: 28px;
+  border: 1px solid var(--office-border);
+  border-radius: 12px;
+  background: var(--office-surface);
+  text-align: center;
+}
+
+.office-preview__message h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+
+.office-preview__message p {
+  margin: 0 0 16px;
+  color: var(--office-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.office-preview__empty {
+  margin: 32px 0;
+  color: var(--office-muted);
+  text-align: center;
+  font-size: 14px;
+}
+
+.office-preview__notice {
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--office-accent-soft);
+  color: #0f6b4a;
+  font-size: 12px;
+}
+
+/* Spreadsheet */
+.office-preview__spreadsheet {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--office-border);
+  border-radius: 10px;
+  background: var(--office-surface);
+  overflow: hidden;
+}
+
+.office-preview__tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 10px 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--office-border);
+  background: #f8fafc;
+}
+
+.office-preview__tab {
+  flex: none;
+  padding: 6px 12px 7px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--office-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.office-preview__tab:hover {
+  color: var(--office-text);
+}
+
+.office-preview__tab--active {
+  background: var(--office-surface);
+  border-color: var(--office-border);
+  color: var(--office-accent);
+  margin-bottom: -1px;
+  padding-bottom: 8px;
+}
+
+.office-preview__sheet-scroll {
+  flex: 1;
+  overflow: auto;
+  max-height: calc(100vh - 130px);
+}
+
+.office-preview__sheet {
+  border-collapse: separate;
+  border-spacing: 0;
+  min-width: 100%;
+  table-layout: auto;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.office-preview__sheet th,
+.office-preview__sheet td {
+  padding: 5px 10px;
+  border-right: 1px solid var(--office-border);
+  border-bottom: 1px solid var(--office-border);
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 420px;
+}
+
+.office-preview__sheet thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #f1f5f9;
+  color: var(--office-muted);
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.office-preview__sheet .office-preview__row-index {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: #f8fafc;
+  color: var(--office-muted);
+  font-weight: 500;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.office-preview__sheet thead .office-preview__corner {
+  left: 0;
+  z-index: 3;
+  min-width: 44px;
+}
+
+.office-preview__cell--numeric {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Word document */
+.office-preview__document {
+  width: min(860px, 100%);
+  margin: 0 auto;
+  padding: 48px 56px;
+  background: var(--office-surface);
+  border: 1px solid var(--office-border);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  font-size: 15px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+.office-preview__document > :first-child {
+  margin-top: 0;
+}
+
+.office-preview__document > :last-child {
+  margin-bottom: 0;
+}
+
+.office-preview__document h1 {
+  font-size: 26px;
+  margin: 1.4em 0 0.6em;
+}
+
+.office-preview__document h2 {
+  font-size: 21px;
+  margin: 1.4em 0 0.6em;
+}
+
+.office-preview__document h3 {
+  font-size: 17px;
+  margin: 1.2em 0 0.5em;
+}
+
+.office-preview__document h4,
+.office-preview__document h5,
+.office-preview__document h6 {
+  font-size: 15px;
+  margin: 1.1em 0 0.4em;
+}
+
+.office-preview__document p {
+  margin: 0 0 0.9em;
+}
+
+.office-preview__document ul,
+.office-preview__document ol {
+  margin: 0 0 0.9em;
+  padding-left: 1.6em;
+}
+
+.office-preview__document table {
+  border-collapse: collapse;
+  margin: 1em 0;
+  max-width: 100%;
+  font-size: 13px;
+}
+
+.office-preview__document th,
+.office-preview__document td {
+  border: 1px solid var(--office-border);
+  padding: 6px 10px;
+  vertical-align: top;
+  text-align: left;
+}
+
+.office-preview__document img {
+  max-width: 100%;
+  height: auto;
+}
+
+.office-preview__document blockquote {
+  margin: 0 0 1em;
+  padding-left: 1em;
+  border-left: 3px solid var(--office-border);
+  color: var(--office-muted);
+}
+
+.office-preview__document a {
+  color: var(--office-accent);
+}
+
+.office-preview__document pre {
+  overflow-x: auto;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f1f5f9;
+  font-size: 12.5px;
+}
+
+@media (max-width: 640px) {
+  .office-preview__body {
+    padding: 12px;
+  }
+
+  .office-preview__document {
+    padding: 24px 20px;
+  }
+}

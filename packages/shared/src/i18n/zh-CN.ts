@@ -1723,6 +1723,7 @@ export const zhCN = {
     id: "笔记 ID",
     titleField: "标题",
     contentField: "内容",
+    tagsField: "标签",
     matchOptions: "匹配方式",
     caseSensitive: "区分大小写",
     wholeWord: "全字匹配",
@@ -1946,6 +1947,10 @@ export const zhCN = {
   tagsDialog: {
     title: "标签",
     count: "{{count}} tags",
+    searchPlaceholder: "搜索标签",
+    page: "第 {{current}} / {{total}} 页",
+    previousPage: "上一页",
+    nextPage: "下一页",
     loading: "加载中",
     empty: "暂无标签",
     nameLabel: "标签名称",

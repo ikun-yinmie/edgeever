@@ -73,6 +73,7 @@ export type DesktopMemoListParams = {
   searchId?: boolean;
   searchTitle?: boolean;
   searchContent?: boolean;
+  searchTags?: boolean;
   caseSensitive?: boolean;
   wholeWord?: boolean;
   wordCharacterGlobClass?: string;
@@ -121,7 +122,7 @@ export type DesktopRpcResponses = {
   "resource.list": { resources: ResourceListItem[]; summary: ResourceStorageSummary };
   "resource.cache": { ok: true };
   "resource.delete": { ok: true };
-  "tag.list": { tags: import("./types").TagSummary[] };
+  "tag.list": { tags: import("./types").TagSummary[]; totalCount?: number; nextOffset?: number | null };
   "tag.rename": { ok: true; updated: number };
   "tag.delete": { ok: true; updated: number };
   "memo.moveBatch": { ok: true; moved: number };
@@ -182,7 +183,7 @@ export type DesktopRpcParams = {
   "resource.list": { limit?: number };
   "resource.cache": { resource: import("./types").Resource };
   "resource.delete": { resourceId: string };
-  "tag.list": Record<string, never>;
+  "tag.list": { query?: string; limit?: number; offset?: number };
   "tag.rename": { tag: string; name: string };
   "tag.delete": { tag: string };
   "memo.moveBatch": { memoIds: string[]; notebookId: string };

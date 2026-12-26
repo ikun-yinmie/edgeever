@@ -79,7 +79,7 @@ export type EdgeEverRepository = {
   listResources(): Promise<{ resources: ResourceListItem[]; summary: ResourceStorageSummary }>;
   renameResource(resourceId: string, filename: string): Promise<{ resource: Resource }>;
   deleteResource(resourceId: string): Promise<{ ok: true }>;
-  listTags(): Promise<{ tags: TagSummary[] }>;
+  listTags(params?: { query?: string; limit?: number; offset?: number }): Promise<{ tags: TagSummary[]; totalCount?: number; nextOffset?: number | null }>;
   renameTag(tag: string, name: string): Promise<{ ok: true; updated: number }>;
   deleteTag(tag: string): Promise<{ ok: true; updated: number }>;
   moveMemos(input: { memoIds: string[]; notebookId: string }): Promise<{ ok: true; moved: number }>;
@@ -416,8 +416,12 @@ export const createWebRepository = (scope: string): EdgeEverRepository => {
     await deleteLocalResource(scope, resourceId);
     return result;
   },
-  async listTags() {
-    const local = await listLocalTags(scope);
+  async listTags(params) {
+    const local = await listLocalTags(scope, params);
+    if (params) {
+      if (isOffline() || !canPullFromServer(scope) || await isLocalMirrorInitialized(scope)) return local;
+      return api.listTags(params);
+    }
     if (local.tags.length > 0 || isOffline() || !canPullFromServer(scope)) return local;
     return api.listTags();
   },
@@ -534,6 +538,7 @@ export const createWebRepository = (scope: string): EdgeEverRepository => {
       searchId: params.searchId,
       searchTitle: params.searchTitle,
       searchContent: params.searchContent,
+      searchTags: params.searchTags,
       caseSensitive: params.caseSensitive,
       wholeWord: params.wholeWord,
       tag: params.tag,

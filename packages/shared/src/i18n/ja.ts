@@ -1723,6 +1723,7 @@ export const ja = {
     id: "ノート ID",
     titleField: "タイトル",
     contentField: "内容",
+    tagsField: "タグ",
     matchOptions: "一致条件",
     caseSensitive: "大文字と小文字を区別",
     wholeWord: "単語単位",
@@ -1946,6 +1947,10 @@ export const ja = {
   tagsDialog: {
     title: "タグ",
     count: "{{count}} 件のタグ",
+    searchPlaceholder: "タグを検索",
+    page: "{{current}} / {{total}} ページ",
+    previousPage: "前へ",
+    nextPage: "次へ",
     loading: "読み込み中",
     empty: "まだタグがありません",
     nameLabel: "タグ名",

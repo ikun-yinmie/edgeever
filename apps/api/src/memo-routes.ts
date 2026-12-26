@@ -220,6 +220,7 @@ export const registerMemoRoutes = (
       searchId: context.req.query("searchId") === undefined ? undefined : context.req.query("searchId") === "1",
       searchTitle: context.req.query("searchTitle") === undefined ? undefined : context.req.query("searchTitle") === "1",
       searchContent: context.req.query("searchContent") === undefined ? undefined : context.req.query("searchContent") === "1",
+      searchTags: context.req.query("searchTags") === undefined ? undefined : context.req.query("searchTags") === "1",
       caseSensitive: context.req.query("caseSensitive") === undefined ? undefined : context.req.query("caseSensitive") === "1",
       wholeWord: context.req.query("wholeWord") === undefined ? undefined : context.req.query("wholeWord") === "1",
       tag: context.req.query("tag"),

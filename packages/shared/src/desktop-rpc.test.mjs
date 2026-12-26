@@ -15,6 +15,10 @@ const rustMemoSource = readFileSync(
   new URL("../../../crates/desktop-sidecar/src/memo.rs", import.meta.url),
   "utf8",
 );
+const rustCatalogSource = readFileSync(
+  new URL("../../../crates/desktop-sidecar/src/catalog.rs", import.meta.url),
+  "utf8",
+);
 const electronRpcSource = readFileSync(
   new URL("../../../apps/desktop/src/main/rpc.mjs", import.meta.url),
   "utf8",
@@ -36,6 +40,16 @@ describe("desktop sidecar RPC contract", () => {
   test("filters memo.list by an exact tag instead of ignoring the parameter", () => {
     expect(rustMemoSource).toContain("json_each(m.tags_json) AS memo_tag");
     expect(rustMemoSource).toContain("LOWER(TRIM(CAST(memo_tag.value AS TEXT))) = LOWER(?5)");
+  });
+
+  test("keeps memo.list tag search wired into the native field mask", () => {
+    expect(rustMemoSource).toContain('"searchTags"');
+    expect(rustMemoSource).toContain("json_each(m.tags_json) AS search_tag");
+  });
+
+  test("keeps legacy tag.list callers unbounded when they omit pagination", () => {
+    expect(rustCatalogSource).toContain("has_pagination");
+    expect(rustCatalogSource).toContain("if !has_pagination");
   });
 
   test("keeps sidecar local revision ids distinguishable from cached remote revisions", () => {

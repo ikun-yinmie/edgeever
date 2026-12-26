@@ -257,7 +257,7 @@ export const createDesktopRepository = (): EdgeEverRepository => ({
     await request("resource.delete", { resourceId });
     return result;
   },
-  listTags: () => request("tag.list", {}),
+  listTags: (params = {}) => request("tag.list", params),
   renameTag: (tag, name) => request("tag.rename", { tag, name }).then((result) => {
     window.dispatchEvent(new CustomEvent("edgeever:sync-queue-changed"));
     return result;

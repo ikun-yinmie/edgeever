@@ -57,6 +57,7 @@ export type ListMemosInput = {
   searchId?: boolean;
   searchTitle?: boolean;
   searchContent?: boolean;
+  searchTags?: boolean;
   caseSensitive?: boolean;
   wholeWord?: boolean;
   tag?: string;
@@ -299,9 +300,9 @@ export const listMemos = async (
   };
 
   const hasAdvancedSearch = input.searchId !== undefined || input.searchTitle !== undefined ||
-    input.searchContent !== undefined || input.caseSensitive !== undefined || input.wholeWord !== undefined;
+    input.searchContent !== undefined || input.searchTags !== undefined || input.caseSensitive !== undefined || input.wholeWord !== undefined;
   const hasSearchFieldSelection = input.searchId !== undefined || input.searchTitle !== undefined ||
-    input.searchContent !== undefined;
+    input.searchContent !== undefined || input.searchTags !== undefined;
 
   if (query && hasAdvancedSearch) {
     const conditions: string[] = [];
@@ -313,6 +314,7 @@ export const listMemos = async (
     const searchId = input.searchId === true;
     const searchTitle = input.searchTitle ?? !hasSearchFieldSelection;
     const searchContent = input.searchContent ?? !hasSearchFieldSelection;
+    const searchTags = input.searchTags === true;
     if (searchId) {
       const match = getTextSearchCondition("m.id", query, options);
       conditions.push(match.condition);
@@ -326,6 +328,11 @@ export const listMemos = async (
     if (searchContent) {
       const match = getTextSearchCondition("mc.content_text", query, options);
       conditions.push(match.condition);
+      searchBinds.push(...match.binds);
+    }
+    if (searchTags) {
+      const match = getTextSearchCondition("CAST(search_tag.value AS TEXT)", query, options);
+      conditions.push(`EXISTS (SELECT 1 FROM json_each(m.tags_json) AS search_tag WHERE ${match.condition})`);
       searchBinds.push(...match.binds);
     }
     const searchClause = conditions.length ? `(${conditions.join(" OR ")})` : "0";

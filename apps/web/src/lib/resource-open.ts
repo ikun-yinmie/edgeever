@@ -2,6 +2,7 @@ import { isPdfAttachment, resolvePlayableMediaMimeType } from "@edgeever/shared"
 
 export const RESOURCE_DISPOSITION_QUERY_PARAM = "disposition";
 export const RESOURCE_INLINE_DISPOSITION = "inline";
+export { OFFICE_PREVIEW_PAGE_PATH, resolveOfficePreviewKind, toOfficePreviewUrl, type OfficePreviewKind } from "./office-preview-format";
 
 const RESOURCE_BLOB_PATH_PATTERN = /\/api\/v1\/resources\/[^/]+\/blob$/;
 

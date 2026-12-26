@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { isInlineOpenableResource, toInlineResourceUrl } from "./resource-open.ts";
+import {
+  isInlineOpenableResource,
+  resolveOfficePreviewKind,
+  toInlineResourceUrl,
+  toOfficePreviewUrl,
+} from "./resource-open.ts";
 
 describe("resource inline open helpers", () => {
   test("accepts browser-renderable types and rejects risky ones", () => {
@@ -79,6 +84,48 @@ describe("resource inline open helpers", () => {
       "",
     ]) {
       expect(toInlineResourceUrl(url)).toBe(url);
+    }
+  });
+
+  test("recognizes office formats for the standalone preview page", () => {
+    expect(resolveOfficePreviewKind("", "报表.xlsx")).toBe("spreadsheet");
+    expect(resolveOfficePreviewKind("application/vnd.ms-excel", "legacy.xls")).toBe("spreadsheet");
+    expect(resolveOfficePreviewKind("application/vnd.ms-excel", "no-extension")).toBe("spreadsheet");
+    expect(resolveOfficePreviewKind("application/octet-stream", "macro.xlsm")).toBe("spreadsheet");
+    expect(
+      resolveOfficePreviewKind(
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "方案",
+      ),
+    ).toBe("document");
+    expect(resolveOfficePreviewKind("", "合同.docx")).toBe("document");
+
+    for (const [mimeType, filename] of [
+      ["application/msword", "legacy.doc"],
+      ["", "archive.rar"],
+      ["application/zip", "pack.zip"],
+      ["application/pdf", "report.pdf"],
+      ["", "page.html"],
+    ]) {
+      expect(resolveOfficePreviewKind(mimeType, filename)).toBeNull();
+    }
+  });
+
+  test("builds the office preview page URL for resource blobs", () => {
+    expect(toOfficePreviewUrl("/api/v1/resources/res_1/blob", "报表.xlsx")).toBe(
+      "/office-preview.html?src=%2Fapi%2Fv1%2Fresources%2Fres_1%2Fblob&name=%E6%8A%A5%E8%A1%A8.xlsx",
+    );
+    expect(toOfficePreviewUrl("https://notes.example.com/api/v1/resources/res_1/blob?foo=1", "合同.docx")).toBe(
+      "/office-preview.html?src=https%3A%2F%2Fnotes.example.com%2Fapi%2Fv1%2Fresources%2Fres_1%2Fblob%3Ffoo%3D1&name=%E5%90%88%E5%90%8C.docx",
+    );
+    for (const [url, filename] of [
+      ["/api/v1/resources/res_1/blob", "archive.rar"],
+      ["/api/v1/resources/res_1/blob", "doc.doc"],
+      ["edgeever-resource://resource/res_1", "book.xlsx"],
+      ["https://example.com/files/book.xlsx", "book.xlsx"],
+      ["/api/v1/resources/res_1/blob", ""],
+    ]) {
+      expect(toOfficePreviewUrl(url, filename)).toBeNull();
     }
   });
 });

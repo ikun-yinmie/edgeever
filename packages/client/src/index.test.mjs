@@ -545,6 +545,20 @@ describe("EdgeEver client HTTP contract", () => {
     expect(requestUrl).toBe("/api/v1/memos?tag=%E4%BA%A7%E5%93%81+%E5%92%8C+%E4%BA%A4%E4%BA%92");
   });
 
+  test("serializes tag list search and pagination", async () => {
+    let requestUrl;
+    const client = createEdgeEverClient({
+      fetch: async (input) => {
+        requestUrl = String(input);
+        return jsonResponse({ tags: [], totalCount: 0, nextOffset: null });
+      },
+    });
+
+    await client.listTags({ query: "alp", limit: 20, offset: 40 });
+
+    expect(requestUrl).toBe("/api/v1/tags?q=alp&limit=20&offset=40");
+  });
+
   test("serializes an explicit zero memo limit", async () => {
     let requestUrl;
     const client = createEdgeEverClient({
@@ -571,6 +585,26 @@ describe("EdgeEver client HTTP contract", () => {
     await client.listMemos({ filter: "completed" });
 
     expect(requestUrl).toBe("/api/v1/memos?filter=completed");
+  });
+
+  test("serializes the memo tag-search flag", async () => {
+    let requestUrl;
+    const client = createEdgeEverClient({
+      fetch: async (input) => {
+        requestUrl = String(input);
+        return jsonResponse({ memos: [], totalCount: 0, nextCursor: null });
+      },
+    });
+
+    await client.listMemos({
+      q: "alpha",
+      searchId: false,
+      searchTitle: false,
+      searchContent: false,
+      searchTags: true,
+    });
+
+    expect(requestUrl).toBe("/api/v1/memos?q=alpha&searchId=0&searchTitle=0&searchContent=0&searchTags=1");
   });
 
   test("serializes all memo-search flags including explicit false values and opaque cursors", async () => {

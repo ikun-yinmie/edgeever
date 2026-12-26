@@ -12,6 +12,18 @@ type TagSummaryRow = {
   updated_at: string | null;
 };
 
+type TagListParams = {
+  query?: string;
+  limit?: number;
+  offset?: number;
+};
+
+type TagListPage = {
+  tags: TagSummary[];
+  totalCount: number;
+  nextOffset: number | null;
+};
+
 type MemoTagUpdateRow = {
   notebook_id: string;
   id: string;
@@ -71,6 +83,58 @@ export const listTagSummaries = async (db: DatabaseAdapter, workspaceId: string)
   return rows.results
     .filter((row) => typeof row.name === "string" && row.name.trim())
     .map(mapTagSummary);
+};
+
+export const listTagSummaryPage = async (
+  db: DatabaseAdapter,
+  workspaceId: string,
+  input: TagListParams = {},
+): Promise<TagListPage> => {
+  const query = input.query?.trim() ?? "";
+  const limit = Math.min(Math.max(Number.isFinite(input.limit) ? Number(input.limit) : 50, 1), 100);
+  const offset = Math.max(Number.isFinite(input.offset) ? Number(input.offset) : 0, 0);
+  const searchClause = query ? " AND mt.normalized_name LIKE LOWER(?) ESCAPE '\\'" : "";
+  const searchValue = query ? `%${query.replace(/[\\%_]/g, (character) => `\\${character}`)}%` : null;
+  const binds = searchValue === null ? [workspaceId] : [workspaceId, searchValue];
+  const groupedFrom = `
+    FROM memo_tags mt
+    INNER JOIN memos m ON m.id = mt.memo_id AND m.workspace_id = mt.workspace_id
+    WHERE mt.workspace_id = ? AND m.is_deleted = 0${searchClause}
+  `;
+  const [rows, countRow] = await Promise.all([
+    db
+      .prepare(
+        `SELECT mt.name AS name,
+                COUNT(DISTINCT m.id) AS memo_count,
+                MAX(m.updated_at) AS updated_at
+         ${groupedFrom}
+         GROUP BY mt.name, mt.normalized_name
+         ORDER BY mt.normalized_name ASC, mt.name ASC
+         LIMIT ? OFFSET ?`,
+      )
+      .bind(...binds, limit, offset)
+      .all<TagSummaryRow>(),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS count
+         FROM (
+           SELECT mt.name, mt.normalized_name
+           ${groupedFrom}
+           GROUP BY mt.name, mt.normalized_name
+         )`,
+      )
+      .bind(...binds)
+      .first<{ count: number }>(),
+  ]);
+  const tags = rows.results
+    .filter((row) => typeof row.name === "string" && row.name.trim())
+    .map(mapTagSummary);
+  const totalCount = Number(countRow?.count ?? 0);
+  return {
+    tags,
+    totalCount,
+    nextOffset: offset + tags.length < totalCount ? offset + tags.length : null,
+  };
 };
 
 export const updateTagAcrossMemos = async (

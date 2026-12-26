@@ -891,6 +891,11 @@ textarea {
   color: #475569;
 }
 
+.ProseMirror .edgeever-heading-task-toggle[data-state="collapsed"] {
+  background: rgba(22, 160, 110, 0.1);
+  color: #16885f;
+}
+
 .ProseMirror .edgeever-heading-task-toggle:focus-visible {
   opacity: 1;
   outline: 2px solid rgba(22, 160, 110, 0.55);
@@ -938,6 +943,11 @@ textarea {
 
 :root.dark .ProseMirror .edgeever-heading-task-toggle:hover {
   background: rgba(51, 65, 85, 0.65);
+  color: #34d399;
+}
+
+:root.dark .ProseMirror .edgeever-heading-task-toggle[data-state="collapsed"] {
+  background: rgba(52, 211, 153, 0.14);
   color: #34d399;
 }
 

@@ -736,6 +736,37 @@ describe("local mirror", () => {
     expect(excludedTitleMatches.memos).toEqual([]);
   });
 
+  test("searches local memo tags when the tag field is selected", async () => {
+    const scope = createLocalDataScope("https://demo.edgeever.org", "user-tag-search");
+    await seedNotebook(scope, "nb-inbox");
+    const byTag = await createLocalMemo(scope, {
+      notebookId: "nb-inbox", title: "Unrelated", contentMarkdown: "Other", tags: ["Project Alpha"],
+    });
+    await createLocalMemo(scope, {
+      notebookId: "nb-inbox", title: "Project Alpha", contentMarkdown: "Other",
+    });
+
+    const result = await listLocalMemos(scope, {
+      q: "alpha", searchId: false, searchTitle: false, searchContent: false, searchTags: true,
+    });
+
+    expect(result.memos.map((memo) => memo.id)).toEqual([byTag.id]);
+  });
+
+  test("does not match a phrase across separate tags", async () => {
+    const scope = createLocalDataScope("https://demo.edgeever.org", "user-tag-boundary");
+    await seedNotebook(scope, "nb-inbox");
+    await createLocalMemo(scope, {
+      notebookId: "nb-inbox", title: "Unrelated", contentMarkdown: "Other", tags: ["alpha", "beta"],
+    });
+
+    const result = await listLocalMemos(scope, {
+      q: "alpha beta", searchId: false, searchTitle: false, searchContent: false, searchTags: true,
+    });
+
+    expect(result.memos).toEqual([]);
+  });
+
   test("defaults to title and content when match options omit field flags", async () => {
     const scope = createLocalDataScope("https://demo.edgeever.org", "user-1");
     await seedNotebook(scope, "nb-inbox");

@@ -10,6 +10,7 @@ import {
 } from "./request-auth";
 import {
   listTagSummaries,
+  listTagSummaryPage,
   updateTagAcrossMemos,
 } from "./tag-service";
 
@@ -26,7 +27,17 @@ export const registerTagRoutes = (app: Hono<AppEnv>) => {
     const denied = requireScopes(c, "read:tags");
     if (denied) return denied;
 
-    return c.json({ tags: await listTagSummaries(c.env.storage.db, getWorkspaceId(c)) });
+    const query = c.req.query("q");
+    const limit = c.req.query("limit");
+    const offset = c.req.query("offset");
+    if (query === undefined && limit === undefined && offset === undefined) {
+      return c.json({ tags: await listTagSummaries(c.env.storage.db, getWorkspaceId(c)) });
+    }
+    return c.json(await listTagSummaryPage(c.env.storage.db, getWorkspaceId(c), {
+      query,
+      limit: limit === undefined ? undefined : Number(limit),
+      offset: offset === undefined ? undefined : Number(offset),
+    }));
   });
 
   app.patch("/api/v1/tags/:tag", zValidator("json", TagRenameSchema), async (c) => {

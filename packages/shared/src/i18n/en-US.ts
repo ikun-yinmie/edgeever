@@ -1723,6 +1723,7 @@ export const enUS = {
     id: "Note ID",
     titleField: "Title",
     contentField: "Content",
+    tagsField: "Tags",
     matchOptions: "Match options",
     caseSensitive: "Match case",
     wholeWord: "Whole words",
@@ -1946,6 +1947,10 @@ export const enUS = {
   tagsDialog: {
     title: "Tags",
     count: "{{count}} tags",
+    searchPlaceholder: "Search tags",
+    page: "Page {{current}} of {{total}}",
+    previousPage: "Previous",
+    nextPage: "Next",
     loading: "Loading",
     empty: "No tags yet",
     nameLabel: "Tag name",

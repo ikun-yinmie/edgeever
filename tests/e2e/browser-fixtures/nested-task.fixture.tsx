@@ -91,11 +91,13 @@ const MountedFixture = () => {
                 editor.commands.command(({ state, dispatch }) => toggleAllTaskItemsCollapsed(state, dispatch));
               }}
               toggleAllTasksLabel={String(i18n.t(taskSummary.allCollapsed ? "editorToolbar.expandAllTasks" : "editorToolbar.collapseAllTasks"))}
+              allTasksCollapsed={taskSummary.allCollapsed}
               canToggleAllHeadings={headingPositions.length > 0}
               onToggleAllHeadings={() => {
                 editor.commands.command(({ state, dispatch }) => toggleAllHeadingsCollapsed(state, dispatch));
               }}
               toggleAllHeadingsLabel={String(i18n.t(allHeadingsCollapsed ? "editorToolbar.expandAllHeadings" : "editorToolbar.collapseAllHeadings"))}
+              allHeadingsCollapsed={allHeadingsCollapsed}
             />
           </div>
           <article className="edgeever-editor">

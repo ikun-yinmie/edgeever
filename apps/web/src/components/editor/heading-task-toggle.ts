@@ -7,7 +7,7 @@ import { collectHeadingSectionTaskPositions, summarizeTaskCollapse, toggleHeadin
 
 export const headingTaskTogglePluginKey = new PluginKey("edgeeverHeadingTaskToggle");
 
-const createChecklistIcon = () => {
+const createChecklistIcon = (collapsed: boolean) => {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   svg.setAttribute("width", "13");
@@ -19,7 +19,14 @@ const createChecklistIcon = () => {
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
   svg.setAttribute("aria-hidden", "true");
-  for (const d of ["m3 7 2 2 4-4", "M13 7h8", "m3 19 2 2 4-4", "M13 19h8"]) {
+  const paths = [
+    "m2 7 2 2 3-3",
+    "M10 7h5",
+    "m2 17 2 2 3-3",
+    "M10 17h5",
+    collapsed ? "m18 8 2 2 2-2" : "m18 16 2-2 2 2",
+  ];
+  for (const d of paths) {
     const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
     path.setAttribute("d", d);
     svg.appendChild(path);
@@ -44,10 +51,8 @@ const createHeadingTaskToggle = ({
   button.setAttribute("aria-label", label);
   button.setAttribute("data-tooltip", label);
   button.setAttribute("aria-expanded", String(!collapsed));
-  if (collapsed) {
-    button.setAttribute("data-state", "collapsed");
-  }
-  button.appendChild(createChecklistIcon());
+  button.setAttribute("data-state", collapsed ? "collapsed" : "expanded");
+  button.appendChild(createChecklistIcon(collapsed));
   button.addEventListener("mousedown", (event) => {
     event.preventDefault();
     event.stopPropagation();

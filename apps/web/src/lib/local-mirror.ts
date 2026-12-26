@@ -36,6 +36,7 @@ export type MemoSearchOptions = {
   searchId: boolean;
   searchTitle: boolean;
   searchContent: boolean;
+  searchTags: boolean;
   caseSensitive: boolean;
   wholeWord: boolean;
 };
@@ -48,6 +49,7 @@ export type LocalMemoListParams = {
   searchId?: boolean;
   searchTitle?: boolean;
   searchContent?: boolean;
+  searchTags?: boolean;
   caseSensitive?: boolean;
   wholeWord?: boolean;
   tag?: string;
@@ -447,9 +449,9 @@ export const listLocalMemos = async (scope: string, params: LocalMemoListParams)
   let memos = await localDb.memos.where("scope").equals(scope).toArray();
   const q = params.q?.trim() ?? "";
   const hasAdvancedSearch = params.searchId !== undefined || params.searchTitle !== undefined ||
-    params.searchContent !== undefined || params.caseSensitive !== undefined || params.wholeWord !== undefined;
+    params.searchContent !== undefined || params.searchTags !== undefined || params.caseSensitive !== undefined || params.wholeWord !== undefined;
   const hasSearchFieldSelection = params.searchId !== undefined || params.searchTitle !== undefined ||
-    params.searchContent !== undefined;
+    params.searchContent !== undefined || params.searchTags !== undefined;
   const searchOptions = {
     caseSensitive: params.caseSensitive === true,
     wholeWord: params.wholeWord === true,
@@ -492,6 +494,7 @@ export const listLocalMemos = async (scope: string, params: LocalMemoListParams)
           params.searchId ? memo.id : null,
           (params.searchTitle ?? !hasSearchFieldSelection) ? memo.title : null,
           (params.searchContent ?? !hasSearchFieldSelection) ? memo.contentText : null,
+          ...(params.searchTags ? memo.tags : []),
         ];
         if (!searchableFields.some((value) => matchesSearchField(value, q, searchOptions))) return false;
       } else {
@@ -973,7 +976,10 @@ export const deleteLocalTemplate = async (scope: string, templateId: string) => 
   await localDb.templates.delete([scope, templateId]);
 };
 
-export const listLocalTags = async (scope: string): Promise<{ tags: TagSummary[] }> => {
+export const listLocalTags = async (
+  scope: string,
+  params?: { query?: string; limit?: number; offset?: number },
+): Promise<{ tags: TagSummary[]; totalCount?: number; nextOffset?: number | null }> => {
   const memos = await localDb.memos.where("scope").equals(scope).toArray();
   const tags = new Map<string, { memoCount: number; updatedAt: string | null }>();
   for (const memo of memos) {
@@ -986,10 +992,19 @@ export const listLocalTags = async (scope: string): Promise<{ tags: TagSummary[]
       tags.set(name, current);
     }
   }
+  const allTags = [...tags.entries()]
+    .sort(([left], [right]) => left.localeCompare(right, undefined, { sensitivity: "base" }))
+    .map(([name, value]) => ({ name, memoCount: value.memoCount, updatedAt: value.updatedAt }));
+  if (!params) return { tags: allTags };
+  const query = params.query?.trim().toLocaleLowerCase() ?? "";
+  const filtered = query ? allTags.filter((tag) => tag.name.toLocaleLowerCase().includes(query)) : allTags;
+  const limit = Math.min(Math.max(Number.isFinite(params.limit) ? Number(params.limit) : 50, 1), 100);
+  const offset = Math.max(Number.isFinite(params.offset) ? Number(params.offset) : 0, 0);
+  const page = filtered.slice(offset, offset + limit);
   return {
-    tags: [...tags.entries()]
-      .sort(([left], [right]) => left.localeCompare(right, undefined, { sensitivity: "base" }))
-      .map(([name, value]) => ({ name, memoCount: value.memoCount, updatedAt: value.updatedAt })),
+    tags: page,
+    totalCount: filtered.length,
+    nextOffset: offset + page.length < filtered.length ? offset + page.length : null,
   };
 };
 

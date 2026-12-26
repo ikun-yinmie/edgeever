@@ -752,12 +752,13 @@ pub(crate) fn list_memos(database: &Connection, params: &Value) -> Result<Value,
         "searchId",
         "searchTitle",
         "searchContent",
+        "searchTags",
         "caseSensitive",
         "wholeWord",
     ]
     .iter()
     .any(|key| params.get(*key).is_some());
-    let has_field_selection = ["searchId", "searchTitle", "searchContent"]
+    let has_field_selection = ["searchId", "searchTitle", "searchContent", "searchTags"]
         .iter()
         .any(|key| params.get(*key).is_some());
     let search_id = bool_param(params, "searchId", false);
@@ -771,6 +772,7 @@ pub(crate) fn list_memos(database: &Connection, params: &Value) -> Result<Value,
     } else {
         true
     };
+    let search_tags = bool_param(params, "searchTags", false);
     let case_sensitive = bool_param(params, "caseSensitive", false);
     let whole_word = bool_param(params, "wholeWord", false);
     let word_character_glob_class = params
@@ -819,6 +821,19 @@ pub(crate) fn list_memos(database: &Connection, params: &Value) -> Result<Value,
                 whole_word,
                 word_character_glob_class,
                 &mut bindings,
+            ));
+        }
+        if search_tags {
+            let tag_condition = add_search_condition(
+                "CAST(search_tag.value AS TEXT)",
+                &q,
+                case_sensitive,
+                whole_word,
+                word_character_glob_class,
+                &mut bindings,
+            );
+            conditions.push(format!(
+                "EXISTS (SELECT 1 FROM json_each(m.tags_json) AS search_tag WHERE {tag_condition})"
             ));
         }
         if conditions.is_empty() {
@@ -1288,6 +1303,32 @@ mod tests {
 
         assert_eq!(memo_ids(&id_only), vec!["memo-needle-id"]);
         assert_eq!(memo_ids(&title_only), vec!["memo-title"]);
+    }
+
+    #[test]
+    fn advanced_search_can_select_note_tags_without_matching_title_or_content() {
+        let database = test_database(&[
+            ("memo-tag", "Ordinary title", "Ordinary content"),
+            ("memo-title", "Project Alpha", "Ordinary content"),
+        ]);
+        database
+            .execute(
+                "UPDATE memos SET tags_json = '[\"Project Alpha\"]' WHERE id = 'memo-tag'",
+                [],
+            )
+            .expect("set tag fixture");
+
+        let tag_only = list_memos(
+            &database,
+            &json!({
+                "q": "alpha", "searchId": false, "searchTitle": false,
+                "searchContent": false, "searchTags": true,
+                "caseSensitive": false, "wholeWord": false,
+            }),
+        )
+        .expect("search note tags");
+
+        assert_eq!(memo_ids(&tag_only), vec!["memo-tag"]);
     }
 
     #[test]

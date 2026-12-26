@@ -191,6 +191,8 @@ export type ListResourcesResponse = {
 
 export type ListTagsResponse = {
   tags: TagSummary[];
+  totalCount?: number;
+  nextOffset?: number | null;
 };
 
 export type ListApiTokensResponse = {
@@ -1913,7 +1915,14 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
         method: "POST",
       }),
 
-    listTags: () => request<ListTagsResponse>("/api/v1/tags"),
+    listTags: (params: { query?: string; limit?: number; offset?: number } = {}) => {
+      const search = new URLSearchParams();
+      if (params.query?.trim()) search.set("q", params.query.trim());
+      if (params.limit !== undefined) search.set("limit", String(params.limit));
+      if (params.offset !== undefined) search.set("offset", String(params.offset));
+      const suffix = search.toString();
+      return request<ListTagsResponse>(`/api/v1/tags${suffix ? `?${suffix}` : ""}`);
+    },
 
     renameTag: (tag: string, name: string) =>
       request<{ ok: true; updated: number }>(`/api/v1/tags/${encodeURIComponent(tag)}`, {
@@ -1946,6 +1955,7 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
       searchId?: boolean;
       searchTitle?: boolean;
       searchContent?: boolean;
+      searchTags?: boolean;
       caseSensitive?: boolean;
       wholeWord?: boolean;
       tag?: string;
@@ -1973,6 +1983,7 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
         ["searchId", params.searchId],
         ["searchTitle", params.searchTitle],
         ["searchContent", params.searchContent],
+        ["searchTags", params.searchTags],
         ["caseSensitive", params.caseSensitive],
         ["wholeWord", params.wholeWord],
       ] as const) {

@@ -29,7 +29,9 @@ import {
   Sigma,
   ChevronDown,
   ChevronUp,
-  ChevronsDownUp,
+  ListChevronsDownUp,
+  ListChevronsUpDown,
+  ListCollapse,
   ListTree,
   Baseline,
   Highlighter,
@@ -236,9 +238,11 @@ export const EditorToolbar = ({
   canToggleAllTasks = false,
   onToggleAllTasks,
   toggleAllTasksLabel,
+  allTasksCollapsed = false,
   canToggleAllHeadings = false,
   onToggleAllHeadings,
   toggleAllHeadingsLabel,
+  allHeadingsCollapsed = false,
 }: {
   editor: Editor | null;
   readOnly: boolean;
@@ -261,9 +265,11 @@ export const EditorToolbar = ({
   canToggleAllTasks?: boolean;
   onToggleAllTasks?: () => void;
   toggleAllTasksLabel?: string;
+  allTasksCollapsed?: boolean;
   canToggleAllHeadings?: boolean;
   onToggleAllHeadings?: () => void;
   toggleAllHeadingsLabel?: string;
+  allHeadingsCollapsed?: boolean;
 }) => {
   const { t } = useTranslation();
   const { markdownThemePreference, setMarkdownTheme } = useMarkdownTheme();
@@ -508,19 +514,23 @@ export const EditorToolbar = ({
             <>
               <EditorToolbarButton
                 title={toggleAllTasksLabel ?? t("editorToolbar.collapseAllTasks")}
-                active={false}
+                active={allTasksCollapsed}
                 disabled={disabled || !canToggleAllTasks}
                 onClick={() => onToggleAllTasks?.()}
               >
-                <ChevronsDownUp className="h-4 w-4" />
+                {allTasksCollapsed
+                  ? <ListChevronsUpDown className="h-4 w-4" />
+                  : <ListChevronsDownUp className="h-4 w-4" />}
               </EditorToolbarButton>
               <EditorToolbarButton
                 title={toggleAllHeadingsLabel ?? t("editorToolbar.collapseAllHeadings")}
-                active={false}
+                active={allHeadingsCollapsed}
                 disabled={disabled || !canToggleAllHeadings}
                 onClick={() => onToggleAllHeadings?.()}
               >
-                <ListTree className="h-4 w-4" />
+                {allHeadingsCollapsed
+                  ? <ListCollapse className="h-4 w-4" />
+                  : <ListTree className="h-4 w-4" />}
               </EditorToolbarButton>
               <MemoEditorToolbarDivider className="hidden sm:block" />
             </>
