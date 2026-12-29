@@ -114,6 +114,7 @@ const promoteDesktopDrafts = async (scope: string) => {
     return memo;
   };
   return async () => {
+    let confirmed = 0;
     for (const { draft, uploadedFrom } of candidates) {
       const local = await readSettledMemo(draft);
       if (!local || (uploadedFrom !== undefined && local.revision < uploadedFrom)) continue;
@@ -131,13 +132,17 @@ const promoteDesktopDrafts = async (scope: string) => {
         const latest = await readSettledMemo(draft);
         if (!latest || latest.revision !== remote.revision || latest.contentHash !== remote.contentHash) continue;
       }
-      await localDb.transaction("rw", [localDb.drafts, localDb.syncQueue], async () => {
-        if (await localDb.syncQueue.where("memoId").equals(draft.memoId).count()) return;
+      const cleared = await localDb.transaction("rw", [localDb.drafts, localDb.syncQueue], async () => {
+        if (await localDb.syncQueue.where("memoId").equals(draft.memoId).count()) return false;
         const current = await localDb.drafts.get(draft.memoId);
         assertDesktopScope(scope, bridge);
-        if (unchanged(current, draft)) await localDb.drafts.delete(draft.memoId);
+        if (!unchanged(current, draft)) return false;
+        await localDb.drafts.delete(draft.memoId);
+        return true;
       });
+      if (cleared) confirmed += 1;
     }
+    return confirmed;
   };
 };
 
@@ -169,5 +174,5 @@ export const promoteRefreshDrafts = async (scope: string) => {
       // The existing sync acknowledgement removes only a still-matching draft.
     }
   });
-  return async () => {};
+  return async () => 0;
 };

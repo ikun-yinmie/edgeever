@@ -105,6 +105,61 @@ pub(crate) fn memo_value(
     }).map_err(|e| e.to_string())
 }
 
+pub(crate) fn deleted_memos_for_draft_recovery(
+    database: &Connection,
+    params: &Value,
+) -> Result<Value, String> {
+    let memo_ids = params
+        .get("memoIds")
+        .and_then(Value::as_array)
+        .filter(|ids| ids.len() <= 200 && ids.iter().all(Value::is_string))
+        .ok_or_else(|| "Expected up to 200 memo IDs".to_owned())?;
+    // A mirror rebuild can remove and then repopulate notes. Its temporary
+    // deletes also run the history trigger, so do not classify during a reset.
+    if crate::meta_value(database, crate::sync::SYNC_BOOTSTRAP_RESET_KEY).as_deref() == Some("1") {
+        return Ok(json!({ "deletedMemoIds": [], "discardableMemoIds": [] }));
+    }
+    let mut statement = database
+        .prepare(
+            "WITH latest AS (
+                 SELECT MAX(id) AS change_id FROM mobile_sync_changes
+                  WHERE entity_type = 'memo'
+                    AND entity_id IN (SELECT value FROM json_each(?1))
+                  GROUP BY entity_id
+             )
+             SELECT c.entity_id, NOT EXISTS (
+                 SELECT 1 FROM _edgeever_sidecar_outbox o
+                  WHERE o.entity_id = c.entity_id OR instr(o.payload_json, c.entity_id) > 0
+             )
+               FROM latest JOIN mobile_sync_changes c ON c.id = latest.change_id
+              WHERE c.operation = 'delete'
+                AND NOT EXISTS (SELECT 1 FROM memos m WHERE m.id = c.entity_id)
+                AND NOT EXISTS (SELECT 1 FROM shared_memo_snapshots s WHERE s.memo_id = c.entity_id)
+                AND NOT EXISTS (
+                    SELECT 1 FROM _edgeever_sidecar_meta m
+                     WHERE m.key GLOB (?2 || '*')
+                       AND c.id > CAST(m.value AS INTEGER)
+                       AND c.id <= CAST(substr(m.key, length(?2) + 1) AS INTEGER)
+                )",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map(rusqlite::params![json!(memo_ids).to_string(), crate::sync::SYNC_BOOTSTRAP_HISTORY_PREFIX], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut deleted = Vec::new();
+    let mut discardable = Vec::new();
+    for row in rows {
+        let (id, can_discard) = row.map_err(|e| e.to_string())?;
+        if can_discard {
+            discardable.push(id.clone());
+        }
+        deleted.push(id);
+    }
+    Ok(json!({ "deletedMemoIds": deleted, "discardableMemoIds": discardable }))
+}
+
 fn insert_revision(
     transaction: &rusqlite::Transaction<'_>,
     memo: &Value,

@@ -47,7 +47,7 @@ test.beforeAll(async () => {
         await localDb.drafts.clear();
         await localDb.memos.clear();
         const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-        const fixture = window.fixture = { rpc: [], queued: 0, items: [], nativeMemos: [], openedMemo: null, locale: lang => locale.changeLanguage(lang) };
+        const fixture = window.fixture = { rpc: [], queued: 0, items: [], nativeMemos: [], deletedMemoIds: [], openedMemo: null, locale: lang => locale.changeLanguage(lang) };
         fixture.readWebState = () => readWebRefreshState(localDataScope);
 
         window.addEventListener('edgeever:sync-queue-changed', () => fixture.queued++);
@@ -91,6 +91,10 @@ test.beforeAll(async () => {
               const memos = params.trash ? [] : structuredClone(fixture.nativeMemos);
               return { memos, totalCount: memos.length };
             }
+            if (method === 'memo.deletedForDraftRecovery') {
+              const deletedMemoIds = params.memoIds.filter(id => fixture.deletedMemoIds.includes(id));
+              return { deletedMemoIds, discardableMemoIds: deletedMemoIds };
+            }
             if (method === 'sync.status') return { ...summary, pending: fixture.items.length };
             if (method === 'memo.get' && params.memoId === memo.id) return { memo: structuredClone(memo) };
             if (method === 'sync.apply') return { applied: 1 };
@@ -103,6 +107,16 @@ test.beforeAll(async () => {
         };
         fixture.seedDraftForMemo = async () => {
           await localDb.drafts.put({ memoId: memo.id, title: memo.title, tagsText: '', contentJson: structuredClone(memo.contentJson), updatedAt: new Date().toISOString() });
+        };
+        fixture.seedDeletedRecoveryDrafts = async () => {
+          const blankId = 'memo_local_1793232423805729800';
+          const savedId = 'memo_deleted_with_recovery';
+          const blank = { memoId: blankId, title: '', tagsText: '', updatedAt: '2026-10-29T00:07:04.429Z',
+            contentJson: { type: 'doc', content: [{ type: 'paragraph' }] } };
+          await localDb.memos.put({ id: blankId, scope: localDataScope });
+          await localDb.drafts.bulkPut([blank, { ...blank, memoId: savedId, title: '离线编辑的内容' }]);
+          fixture.deletedMemoIds = [blankId, savedId];
+          window.dispatchEvent(new CustomEvent('edgeever:desktop-memo-availability-changed'));
         };
         const plugins = { extensions: [], panels: [], commands: [] };
         const repository = { listNotebooks: async () => ({ notebooks: [] }) };
@@ -536,4 +550,24 @@ test("recovery draft rows open the note and close the dialog", async ({ page }) 
   await expect(details(page)).toHaveCount(0);
   const opened = await page.evaluate(() => (window as any).fixture.openedMemo);
   expect(opened).toBe(await page.evaluate(() => (window as any).fixture.memo.id));
+});
+
+test("deleted blank recovery clears automatically and offline discard requires confirmation", async ({ page }) => {
+  await update(page, { isOnline: false });
+  await page.evaluate(() => (window as any).fixture.seedDeletedRecoveryDrafts());
+  const drafts = details(page).getByRole("list", { name: "本地恢复草稿", exact: true });
+  await expect(drafts.getByRole("listitem")).toHaveCount(1);
+  await expect(drafts).toContainText("离线编辑的内容");
+  await expect(drafts).toContainText("原笔记已删除");
+  await expect(drafts.getByRole("button", { name: "打开笔记", exact: true })).toHaveCount(0);
+  const discard = drafts.getByRole("button", { name: "放弃草稿", exact: true });
+  const confirmation = page.getByRole("dialog", { name: "放弃这份本地恢复草稿？" });
+  await discard.click();
+  await expect(confirmation).toContainText("离线编辑的内容");
+  await confirmation.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(drafts).toContainText("离线编辑的内容");
+  await discard.click();
+  await confirmation.getByRole("button", { name: "放弃草稿", exact: true }).click();
+  await expect(drafts).toHaveCount(0);
+  expect(await page.evaluate(async () => (await (window as any).fixture.readWebState()).unqueuedDrafts)).toBe(0);
 });

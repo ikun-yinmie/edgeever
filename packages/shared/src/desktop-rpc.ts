@@ -50,6 +50,7 @@ export const DESKTOP_RPC_METHODS = [
   "memo.setStatus",
   "memo.merge",
   "memo.list",
+  "memo.deletedForDraftRecovery",
   "memo.get",
   "memo.create",
   "memo.update",
@@ -133,6 +134,7 @@ export type DesktopRpcResponses = {
   "memo.setStatus": { memo: MemoDetail };
   "memo.merge": { memo: MemoDetail };
   "memo.list": { memos: MemoSummary[]; totalCount: number; nextCursor: string | null };
+  "memo.deletedForDraftRecovery": { deletedMemoIds: string[]; discardableMemoIds: string[] };
   "memo.get": {
     memo: MemoDetail;
     displayPolicy?: {
@@ -194,6 +196,7 @@ export type DesktopRpcParams = {
   "memo.setStatus": { memoId: string; status: MemoStatus | null };
   "memo.merge": { memoIds: string[]; notebookId?: string; title?: string };
   "memo.list": DesktopMemoListParams;
+  "memo.deletedForDraftRecovery": { memoIds: string[] };
   "memo.get": { memoId: string; includeDeleted?: boolean };
   "memo.create": DesktopMemoCreateParams;
   "memo.update": DesktopMemoUpdateParams;

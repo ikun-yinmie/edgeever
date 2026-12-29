@@ -3,11 +3,16 @@ import type { MemoDetail } from "@edgeever/shared";
 export const SYNC_QUEUE_CHANGED_EVENT = "edgeever:sync-queue-changed";
 export const SYNC_QUEUE_DEFERRED_EVENT = "edgeever:sync-queue-deferred";
 export const MEMO_ID_REMAPPED_EVENT = "edgeever:memo-id-remapped";
+export const DESKTOP_MEMO_AVAILABILITY_CHANGED_EVENT = "edgeever:desktop-memo-availability-changed";
 export const MEMO_SYNC_ACKNOWLEDGED_EVENT = "edgeever:memo-sync-acknowledged";
 export const NOTEBOOK_ID_REMAPPED_EVENT = "edgeever:notebook-id-remapped";
 
 export const notifySyncQueueChanged = () => {
   window.dispatchEvent(new CustomEvent(SYNC_QUEUE_CHANGED_EVENT));
+};
+
+export const notifyDesktopMemoAvailabilityChanged = () => {
+  window.dispatchEvent(new CustomEvent(DESKTOP_MEMO_AVAILABILITY_CHANGED_EVENT));
 };
 
 export const notifySyncQueueDeferred = () => {

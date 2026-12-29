@@ -23,11 +23,17 @@ pub(crate) fn sync_status(database: &Connection) -> Result<Value, String> {
 }
 
 pub(crate) const SYNC_BOOTSTRAP_RESET_KEY: &str = "sync.bootstrap.reset_pending";
+pub(crate) const SYNC_BOOTSTRAP_HISTORY_PREFIX: &str = "sync.bootstrap.history:";
 
 fn reset_sync_mirror(database: &Connection) -> Result<(), String> {
     let tx = database
         .unchecked_transaction()
         .map_err(|e| e.to_string())?;
+    let last_change = |tx: &Transaction<'_>| {
+        tx.query_row("SELECT COALESCE(MAX(id), 0) FROM mobile_sync_changes", [], |row| row.get::<_, i64>(0))
+            .map_err(|e| e.to_string())
+    };
+    let history_before = last_change(&tx)?;
     tx.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS _edgeever_bootstrap_preserved_memos (id TEXT PRIMARY KEY);
          CREATE TEMP TABLE IF NOT EXISTS _edgeever_bootstrap_preserved_notebooks (id TEXT PRIMARY KEY);
@@ -76,6 +82,16 @@ fn reset_sync_mirror(database: &Connection) -> Result<(), String> {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;",
     )
     .map_err(|e| e.to_string())?;
+    let history_after = last_change(&tx)?;
+    if history_after > history_before {
+        // Keep the synchronization history intact, but distinguish a rebuild's
+        // temporary removals from actual deletes when checking recovery drafts.
+        set_meta(
+            &tx,
+            &format!("{SYNC_BOOTSTRAP_HISTORY_PREFIX}{history_after}"),
+            &history_before.to_string(),
+        )?;
+    }
     tx.commit().map_err(|e| e.to_string())
 }
 
@@ -1371,6 +1387,71 @@ mod tests {
         }] }),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn draft_recovery_checks_deletion_history_trash_and_batch_outbox() {
+        use crate::memo::deleted_memos_for_draft_recovery;
+
+        let database = test_database();
+        let gone = "memo_local_1793232423805729800";
+        let trashed = "memo_trashed";
+        let reappeared = "memo_newer_upsert";
+        for id in [gone, trashed, reappeared] {
+            apply_remote(&database, remote_memo(id, Value::Null, "2026-10-29T00:07:03.000Z"));
+            delete_memo(&database, &json!({ "memoId": id, "permanent": false })).unwrap();
+        }
+        for id in [gone, reappeared] {
+            database.execute("DELETE FROM memos WHERE id = ?1", [id]).unwrap();
+        }
+        database.execute(
+            "INSERT INTO mobile_sync_changes (workspace_id, entity_type, entity_id, operation)
+             SELECT workspace_id, 'memo', entity_id, 'upsert' FROM mobile_sync_changes
+              WHERE entity_id = ?1 ORDER BY id DESC LIMIT 1",
+            [reappeared],
+        ).unwrap();
+        database.execute("DELETE FROM _edgeever_sidecar_outbox", []).unwrap();
+        let params = json!({ "memoIds": [gone, trashed, reappeared, "memo_unknown"] });
+        assert_eq!(
+            deleted_memos_for_draft_recovery(&database, &params).unwrap(),
+            json!({ "deletedMemoIds": [gone], "discardableMemoIds": [gone] })
+        );
+
+        enqueue_change(&database, "memo.deleteBatch", "batch", &json!({ "memoIds": [gone] })).unwrap();
+        assert_eq!(
+            deleted_memos_for_draft_recovery(&database, &params).unwrap(),
+            json!({ "deletedMemoIds": [gone], "discardableMemoIds": [] })
+        );
+        set_meta(&database, SYNC_BOOTSTRAP_RESET_KEY, "1").unwrap();
+        assert_eq!(
+            deleted_memos_for_draft_recovery(&database, &params).unwrap(),
+            json!({ "deletedMemoIds": [], "discardableMemoIds": [] })
+        );
+    }
+
+    #[test]
+    fn draft_recovery_ignores_rebuild_deletes_even_after_restart() {
+        use crate::memo::deleted_memos_for_draft_recovery;
+
+        let database = test_database();
+        let gone = "memo_permanently_deleted";
+        let mirrored = "memo_removed_by_rebuild";
+        for id in [gone, mirrored] {
+            apply_remote(&database, remote_memo(id, Value::Null, "2026-10-29T00:07:03.000Z"));
+        }
+        database.execute("DELETE FROM memos WHERE id = ?1", [gone]).unwrap();
+        prepare_sync_bootstrap(&database, &json!({ "reset": true })).unwrap();
+        // Finishing a rebuild clears its in-progress flag and temporary tables.
+        database.execute("DELETE FROM _edgeever_sidecar_meta WHERE key = ?1", [SYNC_BOOTSTRAP_RESET_KEY]).unwrap();
+        database.execute_batch("DROP TABLE temp._edgeever_bootstrap_preserved_memos;
+                                DROP TABLE temp._edgeever_bootstrap_preserved_notebooks;").unwrap();
+        let params = json!({ "memoIds": [gone, mirrored] });
+        assert_eq!(deleted_memos_for_draft_recovery(&database, &params).unwrap(),
+            json!({ "deletedMemoIds": [gone], "discardableMemoIds": [gone] }));
+        assert_eq!(database.query_row(
+            "SELECT operation FROM mobile_sync_changes WHERE entity_id = ?1 ORDER BY id DESC LIMIT 1",
+            [mirrored], |row| row.get::<_, String>(0),
+        ).unwrap(), "delete");
     }
 
     fn status_items(database: &Connection, memo_id: &str) -> Vec<Value> {

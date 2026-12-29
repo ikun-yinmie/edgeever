@@ -8,6 +8,7 @@ globalThis.indexedDB = indexedDB; globalThis.IDBKeyRange = IDBKeyRange;
 const { localDb } = await import("./local-db.ts");
 const { api } = await import("./api.ts");
 const { promoteRefreshDrafts } = await import("./refresh-drafts.ts");
+const { readWebRefreshState } = await import("./refresh-state.ts");
 const { setActiveSyncScope } = await import("./sync-preferences.ts");
 const previousWindow = globalThis.window;
 afterEach(async () => {
@@ -224,7 +225,7 @@ test("a no-op upload without a revision bump requires matching server readback",
 
 const webPreservationCases = "web keeps conflicted, error, syncing and newer pending operations intact";
 // Opt-in native gate uses only a fresh scratch database, never installed data.
-(process.env.EDGE_EVER_REFRESH_SIDECAR_TEST === "1" ? test : test.skip)("real sidecar receives inactive draft promotion and acknowledgement cleanup", async () => {
+(process.env.EDGE_EVER_REFRESH_SIDECAR_TEST === "1" ? test : test.skip)("real sidecar confirms uploaded and permanently deleted recovery drafts", async () => {
   const dataDir = mkdtempSync(join(process.env.TMPDIR, "announcement-refresh-sidecar-"));
   const child = spawn(process.env.EDGE_EVER_SIDECAR_PATH ?? join(process.cwd(), "crates/desktop-sidecar/target/debug/edgeever-sidecar"), ["--data-dir", dataDir, "--migrations-dir", join(process.cwd(), "migrations")], { stdio: ["pipe", "pipe", "pipe"] });
   const pending = new Map(); let nextId=0;let readyResolve;let readyReject;
@@ -257,6 +258,26 @@ const webPreservationCases = "web keeps conflicted, error, syncing and newer pen
     expect((await request("memo.get",{memoId:base.id})).memo).toMatchObject({revision:4,title:draft.title,tags:["important"],contentJson:draft.contentJson});
     expect(await localDb.drafts.get(base.id)).toBeUndefined();
     expect((await request("sync.outbox.list",{includeConflicts:true})).items.filter(x=>x.entityId===base.id)).toEqual([]);
+
+    const ghostId = "memo_local_1793232423805729800";
+    const blank = {
+      memoId: ghostId, title: "", tagsText: "", updatedAt: "2026-10-29T00:07:04.429Z",
+      contentJson: { type: "doc", content: [{ type: "paragraph" }] },
+    };
+    await request("sync.apply", { changes: [{ entityType: "memo", operation: "upsert", entityId: ghostId, memo: { ...base, id: ghostId } }] });
+    await localDb.memos.put({ ...base, id: ghostId, scope: "one" });
+    await localDb.drafts.put(blank);
+    // The note is still recoverable in the trash.
+    await request("memo.delete", { memoId: ghostId, permanent: false });
+    expect((await readWebRefreshState("one")).unqueuedDrafts).toBe(1);
+    await request("memo.deleteBatch", { memoIds: [ghostId], permanent: true });
+    expect((await readWebRefreshState("one")).unqueuedDrafts).toBe(1);
+    let operations = (await request("sync.outbox.list", { includeConflicts: true })).items;
+    for (const entry of operations) await request("sync.outbox.ack", { id: entry.id, version: entry.version });
+    expect((await readWebRefreshState("one")).unqueuedDrafts).toBe(0);
+    expect(await localDb.drafts.get(ghostId)).toBeUndefined();
+    expect(await localDb.memos.get(["one", ghostId])).toBeDefined();
+    expect((await request("sync.outbox.list", { includeConflicts: true })).items).toEqual([]);
   } finally {
     clearTimeout(readyTimer);child.stdin.end();
     const killTimer=setTimeout(()=>child.kill("SIGKILL"),2000);await exited;clearTimeout(killTimer);lines.close();

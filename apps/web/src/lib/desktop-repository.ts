@@ -17,7 +17,7 @@ import {
 } from "@/lib/staged-resource-repair";
 import type { ResourceListItem, ResourceStorageSummary } from "@edgeever/shared";
 import type { ShareDisplayPolicySummary, SharedMemoAccess } from "@edgeever/client";
-import { notifyMemoSyncAcknowledged, notifySyncQueueDeferred } from "@/lib/sync-events";
+import { notifyDesktopMemoAvailabilityChanged, notifyMemoSyncAcknowledged, notifySyncQueueDeferred } from "@/lib/sync-events";
 import {
   SyncPausedError,
   canPullFromServer,
@@ -271,10 +271,12 @@ export const createDesktopRepository = (): EdgeEverRepository => ({
     return result;
   }),
   deleteMemos: (input) => request("memo.deleteBatch", input).then((result) => {
+    if (input.permanent) notifyDesktopMemoAvailabilityChanged();
     window.dispatchEvent(new CustomEvent("edgeever:sync-queue-changed"));
     return result;
   }),
   emptyTrash: () => request("memo.emptyTrash", {}).then((result) => {
+    notifyDesktopMemoAvailabilityChanged();
     window.dispatchEvent(new CustomEvent("edgeever:sync-queue-changed"));
     return result;
   }),
@@ -396,6 +398,7 @@ export const createDesktopRepository = (): EdgeEverRepository => ({
   },
 
   deleteMemo: (memoId, permanent = false) => request("memo.delete", { memoId, permanent }).then((result) => {
+    if (permanent) notifyDesktopMemoAvailabilityChanged();
     window.dispatchEvent(new CustomEvent("edgeever:sync-queue-changed"));
     return result;
   }),

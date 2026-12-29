@@ -21,7 +21,7 @@ import { contentReferencesStagedResourceUrl } from "./staged-resource-repair";
 import { captureEditorUpdateCheckpoint, flushEditorBeforeUpdateInstall } from "./update-install-flush";
 import { RefreshBlockedError } from "./safe-refresh";
 import { isDesktopResourceRuntime, mapMarkdownResourceUrls, mapTiptapResourceUrls, toApiResourceUrl } from "@/lib/desktop-resources";
-import { notifyMemoIdRemapped, notifyMemoSyncAcknowledged, notifyNotebookIdRemapped, notifySyncQueueChanged } from "@/lib/sync-events";
+import { notifyDesktopMemoAvailabilityChanged, notifyMemoIdRemapped, notifyMemoSyncAcknowledged, notifyNotebookIdRemapped, notifySyncQueueChanged } from "@/lib/sync-events";
 import {
   canPullFromServer,
   canPushToServer,
@@ -406,6 +406,7 @@ export const syncOutboxItem = async (item: DesktopOutboxItem, stagedRewrites: St
       }
     }
     await acknowledge(item);
+    if (payload.permanent === true) notifyDesktopMemoAvailabilityChanged();
     return null;
   }
 
@@ -431,12 +432,14 @@ export const syncOutboxItem = async (item: DesktopOutboxItem, stagedRewrites: St
       }
     }
     await acknowledge(item);
+    if (permanent) notifyDesktopMemoAvailabilityChanged();
     return null;
   }
 
   if (item.kind === "memo.emptyTrash") {
     await api.emptyTrash();
     await acknowledge(item);
+    notifyDesktopMemoAvailabilityChanged();
     return null;
   }
 
@@ -770,6 +773,7 @@ const bootstrapDesktopMirror = async (reset: boolean, scope?: string) => {
     afterId = page.nextAfterId;
   } while (afterId);
   await request("sync.cursor.set", { cursor: snapshotCursor, syncIdentity });
+  notifyDesktopMemoAvailabilityChanged();
 };
 
 const pullRemoteChanges = async (scope?: string) => {
@@ -788,6 +792,9 @@ const pullRemoteChanges = async (scope?: string) => {
   }
   while (response.changes.length > 0) {
     await request("sync.apply", { changes: orderDesktopSyncChanges(response.changes) });
+    if (response.changes.some((change) => change.entityType === "memo" && change.operation === "delete")) {
+      notifyDesktopMemoAvailabilityChanged();
+    }
     cursor = response.cursor;
     if (!response.hasMore || !canPullFromServer(scope)) break;
     response = await api.syncChanges({ cursor, limit: 200 });
