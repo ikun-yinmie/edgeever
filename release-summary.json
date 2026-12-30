@@ -1,14 +1,20 @@
 {
-  "version": "1.128.0",
+  "version": "1.129.0",
   "changes": {
     "en-US": [
-      "Desktop sync details now lets you manage stale local recovery drafts: open the original memo when it still exists, or discard drafts whose memo was deleted."
+      "Pinned memos can be reordered by holding the left mouse button on a card and dragging it; the order affects only pinned memos, ignores regular sort rules, and is remembered per workspace.",
+      "Completing a parent task marks untouched descendant tasks done, marks a branch that already contains marked work as rejected, and aggregates parents upward as rejected when every child is rejected, done when all are done, and done when done and rejected are mixed.",
+      "Numbered task lists keep the fold control and checkbox consistently aligned next to the task number."
     ],
     "zh-CN": [
-      "桌面端同步详情可管理过期的本地恢复草稿：原笔记仍在时可打开核对，原笔记已删除时可确认放弃这些残留草稿。"
+      "已置顶笔记支持鼠标左键长按拖拽调整顺序；该顺序只作用于置顶笔记、不受常规排序规则影响，并按工作区保存。",
+      "完成父任务时，未打标的子任务随之标记为完成，子任务下已有带标记内容的未定格任务标记为叉号；向上汇总时子级全叉则父级为叉、全对则父级为对，对与叉混合时父级为对。",
+      "编号任务列表中，折叠控件与复选框保持紧邻任务编号对齐。"
     ],
     "ja": [
-      "デスクトップの同期詳細で古いローカル復旧ドラフトを管理できるようになり、元のメモが残っていれば開いて確認し、削除済みなら破棄できます。"
+      "ピン留めしたメモは、カードを左ボタン長押ししてドラッグすると並び替えられます。順序はピン留めされたメモだけに適用され、通常の並び替え規則の影響を受けず、ワークスペースごとに保存されます。",
+      "親タスクを完了すると未設定の子タスクも完了になり、子孫に既にマークがある枝は却下（×）になります。上方への集約は、子がすべて却下なら親も却下、すべて完了なら親も完了、完了と却下が混在する場合は親が完了になります。",
+      "番号付きタスクリストでは、折りたたみコントロールとチェックボックスがタスク番号のすぐ隣に揃います。"
     ]
   }
 }
