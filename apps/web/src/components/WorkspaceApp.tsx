@@ -148,6 +148,8 @@ import { buildOpenMemoWindowUrl, useWorkspaceRoute } from "@/hooks/useWorkspaceR
 import { isDesktopRenderer } from "@/lib/runtime";
 import { closeOtherMemoTabs, remapMemoTabs, reorderMemoTabs, replaceActiveMemoTab } from "@/lib/memo-tabs";
 import { useWorkspacePreferences } from "@/hooks/useWorkspacePreferences";
+import { usePinnedMemoOrder } from "@/hooks/usePinnedMemoOrder";
+import { applyPinnedMemoOrder, loadMemoListPageWithPins, movePinnedMemo, type PinnedMemoDrop } from "@/lib/pinned-memo-order";
 import { useWorkspaceSelection } from "@/hooks/useWorkspaceSelection";
 import { useWorkspaceQueuedSync } from "@/hooks/useWorkspaceQueuedSync";
 import { useSyncPreferences } from "@/hooks/useSyncPreferences";
@@ -245,6 +247,7 @@ const WorkspaceAppForUser = ({
     [user?.id]
   );
   const repository = useMemo(() => createRepository(localDataScope), [localDataScope]);
+  const [pinnedMemoOrder, setPinnedMemoOrder] = usePinnedMemoOrder(localDataScope);
   const [rendererRecoveryMode, setRendererRecoveryMode] = useState(() =>
     Boolean(window.edgeeverDesktop?.recoveredAfterAbnormalExit) || isRendererRecoveryRequired()
   );
@@ -1346,6 +1349,19 @@ const WorkspaceAppForUser = ({
     () => (selectedNotebookId && !selectedTag && includeSubNotebooks ? getNotebookDescendantIds(notebooks, selectedNotebookId) : []),
     [notebooks, selectedNotebookId, selectedTag, includeSubNotebooks]
   );
+  const usesPinnedMemoOrder = !memberNotesView && memoView !== "trash";
+  const listMemoPage = (cursor: string | null) => repository.listMemos({
+    ...resolveMemoListPageParams(cursor),
+    notebookId: memoView === "notebook" && !selectedTag ? selectedNotebookId : null,
+    notebookIds: memoView === "notebook" && !selectedTag && includeSubNotebooks ? selectedNotebookDescendantIds : undefined,
+    includeDescendants: memoView === "notebook" && !selectedTag && includeSubNotebooks,
+    q: search,
+    ...(memoSearchOptions ?? {}),
+    tag: memoView === "notebook" ? selectedTag ?? undefined : undefined,
+    trash: memoView === "trash",
+    filter: memoFilterMode,
+    sort: memoSortMode,
+  });
   const memosQuery = useInfiniteQuery({
     queryKey: memberNotesView
       ? ["member-notes-memos", memberNotesView.id, search, memoFilterMode, memoSortMode]
@@ -1357,18 +1373,7 @@ const WorkspaceAppForUser = ({
           sort: memoSortMode,
           cursor: pageParam,
         })
-      : repository.listMemos({
-          ...resolveMemoListPageParams(pageParam),
-          notebookId: memoView === "notebook" && !selectedTag ? selectedNotebookId : null,
-          notebookIds: memoView === "notebook" && !selectedTag && includeSubNotebooks ? selectedNotebookDescendantIds : undefined,
-          includeDescendants: memoView === "notebook" && !selectedTag && includeSubNotebooks,
-          q: search,
-          ...(memoSearchOptions ?? {}),
-          tag: memoView === "notebook" ? selectedTag ?? undefined : undefined,
-          trash: memoView === "trash",
-          filter: memoFilterMode,
-          sort: memoSortMode,
-        }),
+      : usesPinnedMemoOrder ? loadMemoListPageWithPins(listMemoPage, pageParam) : listMemoPage(pageParam),
     initialPageParam: null as string | null,
     getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
   });
@@ -1396,8 +1401,13 @@ const WorkspaceAppForUser = ({
       }
     }
 
-    return Array.from(memoMap.values());
-  }, [memosQuery.data?.pages, mobileEditorReturnPreview]);
+    const loaded = Array.from(memoMap.values());
+    return usesPinnedMemoOrder ? applyPinnedMemoOrder(loaded, pinnedMemoOrder) : loaded;
+  }, [memosQuery.data?.pages, mobileEditorReturnPreview, pinnedMemoOrder, usesPinnedMemoOrder]);
+  const handleReorderPinnedMemo = (sourceId: string, drop: PinnedMemoDrop) => {
+    const next = movePinnedMemo(memos, pinnedMemoOrder, sourceId, drop);
+    if (next !== pinnedMemoOrder) setPinnedMemoOrder(next);
+  };
   const totalMemoCount = memosQuery.data?.pages[0]?.totalCount ?? memos.length;
   const handleLoadMoreMemos = useCallback(() => {
     if (!memosQuery.hasNextPage || memosQuery.isFetchingNextPage) {
@@ -4138,6 +4148,7 @@ const WorkspaceAppForUser = ({
               searchFocusToken={mobileSearchFocusToken}
               onFilterModeChange={setMemoFilterMode}
               onSortModeChange={setMemoSortMode}
+              onReorderPinnedMemo={usesPinnedMemoOrder ? handleReorderPinnedMemo : undefined}
               onLoadMoreMemos={handleLoadMoreMemos}
               canCreateMemo={canCreateMemo}
               isLoading={memosQuery.isLoading}

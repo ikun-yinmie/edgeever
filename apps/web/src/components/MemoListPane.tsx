@@ -11,7 +11,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import * as m from "motion/react-m";
@@ -105,6 +105,7 @@ import {
   MEMO_LIST_MOBILE_ITEM_GAP_PX,
   MEMO_LIST_VIRTUAL_OVERSCAN,
 } from "@/lib/memo-list-virtual";
+import { PINNED_MEMO_DRAG_MIME, type PinnedMemoDrop } from "@/lib/pinned-memo-order";
 
 const isDesktopViewport = () => window.matchMedia("(min-width: 1024px)").matches;
 
@@ -413,6 +414,7 @@ export const MemoListPane = ({
   sortMode,
   onFilterModeChange,
   onSortModeChange,
+  onReorderPinnedMemo,
   onLoadMoreMemos,
   onOpenMemo,
   onOpenMemoInCurrentTab,
@@ -500,6 +502,7 @@ export const MemoListPane = ({
   sortMode: MemoSortMode;
   onFilterModeChange: (filterMode: MemoFilterMode) => void;
   onSortModeChange: (sortMode: MemoSortMode) => void;
+  onReorderPinnedMemo?: (sourceId: string, drop: PinnedMemoDrop) => void;
   onLoadMoreMemos: () => void;
   onOpenMemo: (memoId: string) => void;
   onOpenMemoInCurrentTab: (memoId: string) => void;
@@ -557,6 +560,12 @@ export const MemoListPane = ({
   const [moveTargetNotebookId, setMoveTargetNotebookId] = useState("");
   const [memoIdCopyNotice, setMemoIdCopyNotice] = useState<{ status: "copied" | "error"; id: string } | null>(null);
   const [fileDragActive, setFileDragActive] = useState(false);
+  const [pinnedDragId, setPinnedDragId] = useState<string | null>(null);
+  const [pinnedDrop, setPinnedDrop] = useState<PinnedMemoDrop | null>(null);
+  const clearPinnedDrag = useCallback(() => {
+    setPinnedDragId(null);
+    setPinnedDrop(null);
+  }, []);
 
   const filterOptions = useMemo(() => getMemoFilterOptions(t), [t]);
   const memoSortOptions = useMemo(() => getMemoSortOptions(t), [t]);
@@ -582,6 +591,22 @@ export const MemoListPane = ({
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const [listScrollElement, setListScrollElement] = useState<HTMLDivElement | null>(null);
   const [isDesktopList, setIsDesktopList] = useState(isDesktopViewport);
+  const pinnedMemoIds = useMemo(() => memos.filter((memo) => memo.isPinned).map((memo) => memo.id), [memos]);
+  const canReorderPins = Boolean(onReorderPinnedMemo) && isDesktopList && !readOnly && view !== "trash"
+    && !selectionMode && !multiSelectKeyDown && pinnedMemoIds.length > 1;
+  const pinnedDragIndex = pinnedDragId ? visibleMemoIds.indexOf(pinnedDragId) : -1;
+  useEffect(() => {
+    if (pinnedDragId && (!canReorderPins || !pinnedMemoIds.includes(pinnedDragId))) clearPinnedDrag();
+  }, [canReorderPins, clearPinnedDrag, pinnedDragId, pinnedMemoIds]);
+  const rangeExtractor = useCallback<NonNullable<Parameters<typeof useVirtualizer>[0]["rangeExtractor"]>>((range) => {
+    const indexes = defaultRangeExtractor(range);
+    // Native dragend must still reach its source if the list scrolls.
+    if (pinnedDragIndex >= 0 && !indexes.includes(pinnedDragIndex)) {
+      indexes.push(pinnedDragIndex);
+      indexes.sort((a, b) => a - b);
+    }
+    return indexes;
+  }, [pinnedDragIndex]);
   const moveTargetSelectRef = useRef<HTMLSelectElement | null>(null);
   const previousSelectionModeRef = useRef(selectionMode);
   const skipSelectedMemoAutoScrollRef = useRef(false);
@@ -596,7 +621,35 @@ export const MemoListPane = ({
     overscan: MEMO_LIST_VIRTUAL_OVERSCAN,
     gap: isDesktopList ? 0 : MEMO_LIST_MOBILE_ITEM_GAP_PX,
     getItemKey: (index) => memos[index]?.id ?? index,
+    rangeExtractor,
   });
+
+  const getPinnedDrop = (event: ReactDragEvent<HTMLDivElement>): PinnedMemoDrop | null => {
+    if (!canReorderPins || !pinnedDragId || !event.dataTransfer.types.includes(PINNED_MEMO_DRAG_MIME)) return null;
+    const row = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-pinned-memo-row]") : null;
+    const memoId = row?.dataset.pinnedMemoRow;
+    if (!row || !memoId || memoId === pinnedDragId) return null;
+    const bounds = row.getBoundingClientRect();
+    return { memoId, side: event.clientY < bounds.top + bounds.height / 2 ? "before" : "after" };
+  };
+
+  const handlePinnedDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!pinnedDragId) return;
+    const drop = getPinnedDrop(event);
+    if (drop) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+    }
+    setPinnedDrop((current) => current?.memoId === drop?.memoId && current?.side === drop?.side ? current : drop);
+  };
+
+  const handlePinnedDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+    const drop = getPinnedDrop(event);
+    if (!drop || !pinnedDragId || event.dataTransfer.getData(PINNED_MEMO_DRAG_MIME) !== pinnedDragId) return;
+    event.preventDefault();
+    clearPinnedDrag();
+    onReorderPinnedMemo?.(pinnedDragId, drop);
+  };
 
   const canEnterSelectionMode = !readOnly && visibleMemoIds.length > 0;
   const selectedVisibleMemoCount = visibleMemoIds.filter((memoId) => selectedMemoIds.has(memoId)).length;
@@ -1635,6 +1688,11 @@ export const MemoListPane = ({
 
       <div
         ref={setListScrollNode}
+        onDragOver={handlePinnedDragOver}
+        onDragLeave={(event) => {
+          if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setPinnedDrop(null);
+        }}
+        onDrop={handlePinnedDrop}
         className="relative min-h-0 flex-1 overflow-y-auto p-3 pb-[calc(7rem+env(safe-area-inset-bottom))] lg:px-0 lg:pb-10 lg:[scrollbar-gutter:stable_both-edges]"
       >
         {isLoading || (isRefreshing && memos.length === 0) ? (
@@ -1677,13 +1735,23 @@ export const MemoListPane = ({
                 if (!memo) {
                   return null;
                 }
+                const canReorderMemo = canReorderPins && memo.isPinned;
+                const dropSide = pinnedDrop?.memoId === memo.id ? pinnedDrop.side : null;
 
                 return (
                   <div
                     key={virtualRow.key}
                     data-index={virtualRow.index}
+                    data-pinned-memo-row={canReorderMemo ? memo.id : undefined}
+                    data-pinned-drop={dropSide ?? undefined}
                     ref={(element) => memoListVirtualizer.measureElement(element)}
-                    className="absolute left-0 top-0 w-full"
+                    className={cn(
+                      "absolute left-0 top-0 w-full",
+                      pinnedDragId === memo.id && "opacity-50",
+                      dropSide && "z-10 after:pointer-events-none after:absolute after:inset-x-0 after:h-0.5 after:bg-emerald-500",
+                      dropSide === "before" && "after:top-0",
+                      dropSide === "after" && "after:bottom-0",
+                    )}
                     style={{ transform: `translateY(${virtualRow.start}px)` }}
                   >
                     <MemoCard
@@ -1700,6 +1768,8 @@ export const MemoListPane = ({
                       multiSelectKeyDown={multiSelectKeyDown}
                       onOpen={() => onOpenMemo(memo.id)}
                       onPrefetch={onPrefetchMemo ? () => onPrefetchMemo(memo.id) : undefined}
+                      onPinnedDragStart={canReorderMemo ? () => setPinnedDragId(memo.id) : undefined}
+                      onPinnedDragEnd={clearPinnedDrag}
                       onRestore={() => onRestoreMemo(memo.id)}
                       onDelete={() => onDeleteMemo(memo.id)}
                       onOpenContextMenu={(event) => handleOpenMemoContextMenu(memo, event)}

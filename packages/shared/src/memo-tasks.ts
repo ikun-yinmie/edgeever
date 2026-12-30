@@ -96,15 +96,21 @@ const setTaskMark = (node: TiptapNode, mark: MemoTaskMark, statusSource: "manual
   node.attrs = { ...node.attrs, ...memoTaskAttributes(mark), statusSource };
 };
 
+const hasMarkedTaskDescendant = (node: TiptapNode): boolean =>
+  (node.content ?? []).some(child => child.type === "taskItem"
+    ? child.attrs?.checked === true || child.attrs?.rejected === true || hasMarkedTaskDescendant(child)
+    : hasMarkedTaskDescendant(child));
+
 const markDescendants = (node: TiptapNode, mark: MemoTaskMark) => {
   for (const child of node.content ?? []) {
+    let childMark = mark;
     if (child.type === "taskItem" && !isManualMemoTask(child)) {
-      // Finishing a parent cancels unfinished work without changing completed work.
-      if (mark !== "done" || child.attrs?.checked !== true) {
-        setTaskMark(child, mark === "done" ? "rejected" : mark, "auto");
-      }
+      // An untouched child follows its parent. A child that already contains
+      // marked work is an incomplete branch when its parent is completed.
+      childMark = mark === "done" && hasMarkedTaskDescendant(child) ? "rejected" : mark;
+      setTaskMark(child, childMark, "auto");
     }
-    markDescendants(child, mark);
+    markDescendants(child, childMark);
   }
 };
 

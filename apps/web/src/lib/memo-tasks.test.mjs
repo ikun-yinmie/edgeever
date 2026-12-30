@@ -32,7 +32,7 @@ describe("memo task progress", () => {
   });
   test("cycling a parent cancels empty descendants, preserves legacy marks, and reopens automatic marks", () => {
     let doc = markdownToDoc(`- [ ] Parent\n  - [x] Done child\n  - [${cross}] Crossed child\n  - [ ] Empty child\n    - [ ] Grandchild`);
-    for (const [mark, childMark] of [["done", "rejected"], ["rejected", "rejected"], ["pending", "pending"]]) {
+    for (const [mark, childMark] of [["done", "done"], ["rejected", "rejected"], ["pending", "pending"]]) {
       expect(nextMemoTaskMark(taskNamed(doc, "Parent"))).toBe(mark);
       doc = markNamed(doc, "Parent", mark);
       expect(marksOf(doc)).toEqual([
@@ -68,8 +68,8 @@ describe("memo task progress", () => {
     for (const text of ["Automatic done", "Automatic rejected", "Automatic empty"]) nodeNamed(doc, text).attrs.statusSource = "auto";
     const updated = markNamed(doc, "Parent", "done");
     expect(marksOf(updated)).toEqual([
-      ["Parent", "done", "manual"], ["Automatic done", "done", "auto"], ["Empty grandchild", "rejected", "auto"],
-      ["Automatic rejected", "rejected", "auto"], ["Automatic empty", "rejected", "auto"],
+      ["Parent", "done", "manual"], ["Automatic done", "done", "auto"], ["Empty grandchild", "done", "auto"],
+      ["Automatic rejected", "done", "auto"], ["Automatic empty", "done", "auto"],
     ]);
     expect(nodeNamed(updated, "Automatic done").attrs).toEqual(nodeNamed(doc, "Automatic done").attrs);
   });
@@ -84,7 +84,7 @@ describe("memo task progress", () => {
       const updated = markNamed(doc, "Parent", mark);
       for (const text of protectedTexts) expect(nodeNamed(updated, text)).toEqual(nodeNamed(before, text));
       expect(nodeNamed(updated, "Parent").attrs).toMatchObject({ ...memoTaskAttributes(mark), statusSource: "manual" });
-      expect(nodeNamed(updated, "Empty").attrs).toMatchObject({ ...memoTaskAttributes(mark === "done" ? "rejected" : mark), statusSource: "auto" });
+      expect(nodeNamed(updated, "Empty").attrs).toMatchObject({ ...memoTaskAttributes(mark), statusSource: "auto" });
       expect(doc).toEqual(before);
     });
     test(`explicit ${mark} replaces an automatic mark with manual provenance`, () => {

@@ -1808,12 +1808,18 @@ textarea {
 .ProseMirror ul[data-type="taskList"][data-task-numbered="true"] > li[data-checked]::before {
   content: counter(edgeever-task-number) ".";
   flex: 0 0 auto;
-  min-width: 1.15rem;
+  min-width: 3ch;
   margin-top: 0.15rem;
   color: rgb(var(--slate-500-rgb));
   font-size: 0.9em;
   font-variant-numeric: tabular-nums;
   line-height: 1.5;
+  text-align: end;
+}
+
+/* Keep the fold control and its placeholder to the left of the number. */
+.ProseMirror ul[data-type="taskList"][data-task-numbered="true"] > li[data-checked] > .edgeever-task-toggle {
+  order: -1;
 }
 
 .ProseMirror .edgeever-task-toggle {

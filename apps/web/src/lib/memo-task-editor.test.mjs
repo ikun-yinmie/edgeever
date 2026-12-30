@@ -47,10 +47,10 @@ const withoutTaskMarks = json => {
 
 const cases = [
   {
-    name: "finishing a parent cancels empty descendants and keeps completed descendants",
+    name: "finishing a parent completes empty descendants and keeps completed descendants",
     markdown: "- [ ] **Parent**\n  - [x] Legacy done\n  - [x] Automatic done\n  - [ ] Empty child\n    - [ ] *Grandchild*\n\nUnrelated paragraph",
     target: "Parent", mark: "done", attrs: { "Parent": { collapsed: true }, "Automatic done": { statusSource: "auto" } },
-    expected: [["Parent", "done", "manual"], ["Legacy done", "done", null], ["Automatic done", "done", "auto"], ["Empty child", "rejected", "auto"], ["Grandchild", "rejected", "auto"]],
+    expected: [["Parent", "done", "manual"], ["Legacy done", "done", null], ["Automatic done", "done", "auto"], ["Empty child", "done", "auto"], ["Grandchild", "done", "auto"]],
   },
   {
     name: "rejecting a parent changes automatic children and traverses protected nodes",
@@ -151,7 +151,7 @@ describe("memo task editor transactions", () => {
     const { editor } = makeEditor(markdownToDoc("- [ ] Parent\n  - [ ] Child\n- [ ] Selected sibling"), "Selected sibling");
     const target = taskNamed(editor.state.doc.toJSON(), "Parent");
     expect(setMemoTaskMark(editor, target.position, "done")).toBe(true);
-    expect(marksOf(editor.state.doc.toJSON())).toEqual([["Parent", "done", "manual"], ["Child", "rejected", "auto"], ["Selected sibling", "pending", null]]);
+    expect(marksOf(editor.state.doc.toJSON())).toEqual([["Parent", "done", "manual"], ["Child", "done", "auto"], ["Selected sibling", "pending", null]]);
   });
   test("returns false without dispatching or adding history when the position is not a task", () => {
     const { editor, transactions } = makeEditor(markdownToDoc("Outside paragraph\n\n- [ ] Task"));

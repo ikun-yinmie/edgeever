@@ -546,6 +546,44 @@ test("the toolbar adds a child task without disturbing siblings and its undo res
 });
 
 for (const viewport of [{ name: "desktop1280", width: 1280, height: 900 }, { name: "compact390", width: 390, height: 844 }]) {
+  test(`numbered tasks keep the checkbox next to the number (${viewport.name})`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await page.evaluate(() => {
+      const editor = window.nestedTaskFixture.editor;
+      const doc = editor.getJSON();
+      const list = doc.content![4]!;
+      for (let index = 3; index <= 10; index += 1) {
+        list.content!.push({
+          type: "taskItem",
+          content: [{ type: "paragraph", content: [{ type: "text", text: `Task ${index}` }] }],
+        });
+      }
+      editor.commands.setContent(doc);
+    });
+
+    const rows = page.locator('.ProseMirror > ul[data-task-numbered="true"] > li');
+    await expect(rows).toHaveCount(10);
+    const layout = await rows.evaluateAll((items) => items.map((row) => {
+      const toggle = row.querySelector(":scope > .edgeever-task-toggle")!.getBoundingClientRect();
+      const checkbox = row.querySelector(":scope > label > input")!.getBoundingClientRect();
+      const numberWidth = parseFloat(getComputedStyle(row, "::before").width);
+      const gap = parseFloat(getComputedStyle(row).columnGap);
+      return { checkboxLeft: checkbox.left, numberGap: checkbox.left - toggle.right - gap - numberWidth };
+    }));
+    for (const row of layout) {
+      expect(row.checkboxLeft).toBeCloseTo(layout[0]!.checkboxLeft, 1);
+      expect(row.numberGap).toBeGreaterThan(0);
+      expect(row.numberGap).toBeLessThanOrEqual(10);
+    }
+
+    const toggle = rows.first().locator(":scope > .edgeever-task-toggle");
+    const child = page.getByText("Numbered child", { exact: true });
+    await toggle.click();
+    await expect(child).toBeHidden();
+    await toggle.click();
+    await expect(child).toBeVisible();
+  });
+
   test(`plain child task inside a numbered parent stays independent (${viewport.name})`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
     await setCaret(page, "Numbered parent");

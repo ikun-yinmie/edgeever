@@ -57,7 +57,7 @@ describe("cross-note task marks", () => {
         return { memo: current, queued: true };
       },
     };
-    for (const [mark, descendantMark] of [["done", "rejected"], ["rejected", "rejected"], ["pending", "pending"]]) {
+    for (const [mark, descendantMark] of [["done", "done"], ["rejected", "rejected"], ["pending", "pending"]]) {
       const parent = collectMemoTasks(current.contentJson, current.id)[0];
       const updated = await saveTaskMark(repository, current, parent, mark);
       const savedTasks = collectMemoTasks(updated.contentJson, updated.id);

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createInstance } from "i18next";
 import { I18nextProvider } from "react-i18next";
@@ -8,7 +8,9 @@ import { enUS } from "../../../apps/web/src/i18n/resources/en-US";
 import { zhCN } from "../../../apps/web/src/i18n/resources/zh-CN";
 import { ja } from "../../../apps/web/src/i18n/resources/ja";
 import type { MemoSummary } from "../../../packages/shared/src/types";
-import type { MemoSortMode } from "../../../apps/web/src/lib/app-helpers";
+import { sortMemos, type MemoSortMode } from "../../../apps/web/src/lib/app-helpers";
+import { usePinnedMemoOrder } from "../../../apps/web/src/hooks/usePinnedMemoOrder";
+import { applyPinnedMemoOrder, movePinnedMemo } from "../../../apps/web/src/lib/pinned-memo-order";
 import "./memo-sort.fixture-types";
 import "../../../apps/web/src/styles/globals.css";
 
@@ -23,12 +25,15 @@ await i18n.init({
 });
 
 const noop = () => {};
-window.memoSortFixture = { events: [], setMemos: noop, dispose: noop };
+window.memoSortFixture = { events: [], openedMemos: [], setMemos: noop, dispose: noop };
 
 function Fixture() {
   const [sortMode, setSortMode] = useState<MemoSortMode>("updated-desc");
   const [actionsOpen, setActionsOpen] = useState(false);
+  const [desktopSortOpen, setDesktopSortOpen] = useState(false);
   const [memos, setMemos] = useState<MemoSummary[]>([]);
+  const [pinnedOrder, setPinnedOrder] = usePinnedMemoOrder("memo-sort-fixture");
+  const sortedMemos = useMemo(() => applyPinnedMemoOrder(sortMemos(memos, sortMode), pinnedOrder), [memos, pinnedOrder, sortMode]);
   window.memoSortFixture.setMemos = setMemos;
   useEffect(() => {
     document.documentElement.dataset.fixtureReady = "true";
@@ -36,12 +41,13 @@ function Fixture() {
 
   return <I18nextProvider i18n={i18n}><TooltipProvider>
     <div style={{ width: "min(360px, 100vw)", height: "100vh" }}>
-      <MemoListPane notebooks={[]} notebook={null} selectedTag={null} memos={memos} totalMemoCount={memos.length}
+      <MemoListPane notebooks={[]} notebook={null} selectedTag={null} memos={sortedMemos} totalMemoCount={memos.length}
         hasMoreMemos={false} isLoadingMoreMemos={false} selectedMemoId={null} selectedMemoIds={new Set()} selectionMode={false}
         isCreating={false} canCreateMemo={true} isPinning={false} isMoving={false} isMerging={false} isExporting={false} isDeleting={false}
         view="notebook" search="" searchFocusToken={0} mobileSearchActive={false} filterMode="all" sortMode={sortMode}
         onFilterModeChange={noop} onSortModeChange={(value) => { window.memoSortFixture.events.push(value); setSortMode(value); }}
-        onLoadMoreMemos={noop} onOpenMemo={noop} onOpenMemoInCurrentTab={noop} onOpenMemoInNewWindow={noop}
+        onReorderPinnedMemo={(source, drop) => setPinnedOrder(movePinnedMemo(sortedMemos, pinnedOrder, source, drop))}
+        onLoadMoreMemos={noop} onOpenMemo={(id) => window.memoSortFixture.openedMemos.push(id)} onOpenMemoInCurrentTab={noop} onOpenMemoInNewWindow={noop}
         onDeleteMemo={noop} onRestoreMemo={noop} onTogglePinMemo={noop} onMoveMemo={noop} onRequestDocumentAction={noop}
         onMoveSelectedMemos={noop} onPinSelectedMemos={noop} onExportSelectedMemos={noop} onDeleteSelectedMemos={noop}
         onEmptyTrash={noop} onMerge={noop} onEnterSelectionMode={noop} onClearSelection={noop} onToggleMemo={noop}
@@ -51,7 +57,7 @@ function Fixture() {
         isSyncingMemos={false} canSyncMemos={false}
         mobileListActionsOpen={actionsOpen} setMobileListActionsOpen={setActionsOpen}
         mobileMoveOpen={false} setMobileMoveOpen={noop} mobileMoreOpen={false} setMobileMoreOpen={noop}
-        desktopFilterOpen={false} setDesktopFilterOpen={noop} desktopSortOpen={false} setDesktopSortOpen={noop}
+        desktopFilterOpen={false} setDesktopFilterOpen={noop} desktopSortOpen={desktopSortOpen} setDesktopSortOpen={setDesktopSortOpen}
         desktopActionsOpen={false} setDesktopActionsOpen={noop}
         isLoading={false} isRefreshing={false} isError={false} multiSelectKeyDown={false} onRetry={noop} />
     </div>

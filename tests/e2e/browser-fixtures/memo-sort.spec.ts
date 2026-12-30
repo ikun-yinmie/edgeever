@@ -161,3 +161,66 @@ test("memo context-menu sort submenu exposes both directions and applies title-d
   expect(await page.evaluate(() => window.memoSortFixture.events)).toEqual(["title-desc"]);
   expectCleanFixture();
 });
+
+test("left-button hold reorders only pins and keeps the order across sorting and reload", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await ready(page);
+  const seedMemos = () => page.evaluate(() => window.memoSortFixture.setMemos(
+    [
+      ["pin-a", "Alpha pin", true, "2026-08-05", "2026-08-01"],
+      ["pin-b", "Zulu pin", true, "2026-08-04", "2026-08-04"],
+      ["pin-c", "Bravo pin", true, "2026-08-03", "2026-08-05"],
+      ["plain-a", "Alpha", false, "2026-08-02", "2026-08-02"],
+      ["plain-b", "Bravo", false, "2026-08-01", "2026-08-01"],
+    ].map(([id, title, isPinned, createdAt, updatedAt]) => ({
+      id: String(id), title: String(title), isPinned: Boolean(isPinned),
+      createdAt: `${createdAt}T00:00:00.000Z`, updatedAt: `${updatedAt}T00:00:00.000Z`,
+      notebookId: "inbox", excerpt: "Body", tags: [], theme: null, status: null,
+      isArchived: false, isDeleted: false, revision: 1, deletedAt: null,
+    })),
+  ));
+  const card = (id: string) => page.locator(`[data-memo-id="${id}"]`);
+  const cardOrder = () => page.locator("article[data-memo-id]").evaluateAll((cards) => cards.map((card) => card.getAttribute("data-memo-id")));
+  const expectOrder = async (...ids: string[]) => expect.poll(cardOrder).toEqual(ids);
+  const drag = async (from: string, to: string, hold: boolean, dropSide?: "before" | "after") => {
+    const source = (await card(from).locator("button").first().boundingBox())!;
+    const target = (await card(to).boundingBox())!;
+    const x = target.x + 80;
+    const y = target.y + target.height * (dropSide === "after" ? 0.75 : 0.25);
+    await page.mouse.move(source.x + 80, source.y + 22);
+    await page.mouse.down();
+    if (hold) await page.waitForTimeout(420);
+    await page.mouse.move(source.x + 90, source.y + 22);
+    await page.mouse.move(x, y, { steps: 12 });
+    // Chromium needs one more move to deliver dragover in the target.
+    await page.mouse.move(x + 1, y);
+    if (dropSide) await expect(page.locator(`[data-pinned-memo-row="${to}"]`)).toHaveAttribute("data-pinned-drop", dropSide);
+    await page.mouse.up();
+  };
+
+  await seedMemos();
+  await expectOrder("pin-a", "pin-b", "pin-c", "plain-a", "plain-b");
+  await card("pin-a").locator("button").first().click();
+  expect(await page.evaluate(() => window.memoSortFixture.openedMemos)).toEqual(["pin-a"]);
+  await drag("pin-c", "pin-a", false);
+  await expectOrder("pin-a", "pin-b", "pin-c", "plain-a", "plain-b");
+  await drag("pin-c", "pin-a", true, "before");
+  await expectOrder("pin-c", "pin-a", "pin-b", "plain-a", "plain-b");
+  await drag("pin-c", "pin-b", true, "after");
+  await expectOrder("pin-a", "pin-b", "pin-c", "plain-a", "plain-b");
+  await drag("pin-b", "pin-a", true, "before");
+  await expectOrder("pin-b", "pin-a", "pin-c", "plain-a", "plain-b");
+  await drag("pin-b", "plain-b", true);
+  await drag("plain-b", "pin-b", true);
+  await expectOrder("pin-b", "pin-a", "pin-c", "plain-a", "plain-b");
+  expect(await page.evaluate(() => window.memoSortFixture.openedMemos)).toEqual(["pin-a"]);
+
+  await page.getByRole("button", { name: /^Sort:/ }).click();
+  await page.getByRole("menuitem", { name: "Title Z-A (Descending)" }).click();
+  await expectOrder("pin-b", "pin-a", "pin-c", "plain-b", "plain-a");
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-fixture-ready", "true");
+  await seedMemos();
+  await expectOrder("pin-b", "pin-a", "pin-c", "plain-a", "plain-b");
+  expectCleanFixture();
+});

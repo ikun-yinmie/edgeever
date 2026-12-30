@@ -9,9 +9,11 @@ import { cn } from "@/lib/utils";
 import { selectionSettleMotion } from "@/lib/motion";
 import type { MemoListDensity, MemoSortMode } from "@/lib/app-helpers";
 import { isDefaultMemoTitle, MEMO_DRAG_MIME, setMemoDragPreview } from "@/lib/app-helpers";
+import { PINNED_MEMO_DRAG_MIME } from "@/lib/pinned-memo-order";
 
 const MEMO_LONG_PRESS_DELAY_MS = 520;
 const MEMO_LONG_PRESS_MOVE_TOLERANCE_PX = 14;
+const PINNED_MEMO_DRAG_DELAY_MS = 350;
 
 const isDesktopViewport = () => window.matchMedia("(min-width: 1024px)").matches;
 
@@ -55,6 +57,8 @@ export const MemoCard = ({
   multiSelectKeyDown,
   onOpen,
   onPrefetch,
+  onPinnedDragStart,
+  onPinnedDragEnd,
   onRestore,
   onDelete,
   onOpenContextMenu,
@@ -76,6 +80,8 @@ export const MemoCard = ({
   multiSelectKeyDown: boolean;
   onOpen: () => void;
   onPrefetch?: () => void;
+  onPinnedDragStart?: () => void;
+  onPinnedDragEnd?: () => void;
   onRestore: () => void;
   onDelete: () => void;
   onOpenContextMenu: (event: MouseEvent<HTMLElement>) => void;
@@ -88,6 +94,8 @@ export const MemoCard = ({
   const handledModifierPointerRef = useRef(false);
   const longPressTimerRef = useRef<number | null>(null);
   const longPressPointRef = useRef<{ x: number; y: number } | null>(null);
+  const pinnedPressStartedAt = useRef<number | null>(null);
+  const draggingPinnedMemo = useRef(false);
   const [modifierHoverActive, setModifierHoverActive] = useState(false);
   const memoTitle = memo.title?.trim() && !isDefaultMemoTitle(memo.title) ? memo.title.trim() : t("common.untitledMemo");
   const memoExcerpt = memo.excerpt.trim() || t("memoCard.emptyMemo");
@@ -192,6 +200,10 @@ export const MemoCard = ({
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.pointerType !== "touch") {
+      pinnedPressStartedAt.current = onPinnedDragStart && event.pointerType === "mouse"
+        && event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+        ? performance.now()
+        : null;
       onPrefetch?.();
       return;
     }
@@ -229,6 +241,7 @@ export const MemoCard = ({
   };
 
   const handlePointerEnd = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    pinnedPressStartedAt.current = null;
     if (event.pointerType === "touch") {
       try {
         if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -243,8 +256,18 @@ export const MemoCard = ({
   };
 
   const handleDragStart = (event: DragEvent<HTMLElement>) => {
+    const pressedAt = pinnedPressStartedAt.current;
+    pinnedPressStartedAt.current = null;
     if (readOnly || isTrashView || !isDesktopViewport() || dragMemoIds.length === 0) {
       event.preventDefault();
+      return;
+    }
+
+    if (onPinnedDragStart && pressedAt !== null && performance.now() - pressedAt >= PINNED_MEMO_DRAG_DELAY_MS) {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData(PINNED_MEMO_DRAG_MIME, memo.id);
+      draggingPinnedMemo.current = true;
+      onPinnedDragStart();
       return;
     }
 
@@ -352,7 +375,13 @@ export const MemoCard = ({
     <article
       data-memo-id={memo.id}
       draggable={!readOnly && !isTrashView}
+      onPointerDownCapture={() => { pinnedPressStartedAt.current = null; }}
       onDragStart={handleDragStart}
+      onDragEnd={() => {
+        if (!draggingPinnedMemo.current) return;
+        draggingPinnedMemo.current = false;
+        onPinnedDragEnd?.();
+      }}
       className={cn(
         "edgeever-memo-divider group relative overflow-hidden border border-slate-100 bg-card transition lg:rounded-none lg:border-x-0 lg:border-t-0 lg:border-slate-200 lg:shadow-none transition-all duration-200 select-none",
         isLast && "lg:border-b-0",
