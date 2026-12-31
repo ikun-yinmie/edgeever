@@ -1,14 +1,14 @@
 {
-  "version": "1.129.1",
+  "version": "1.130.0",
   "changes": {
     "en-US": [
-      "Fixed account email and login devices failing to load in Settings → Login on native clients, and restored email binding and password changes from desktop and mobile clients."
+      "Pinned notes gain independent sort controls: they default to drag order, support the same six sort modes as other notes, and never change the regular note ordering."
     ],
     "zh-CN": [
-      "修复原生客户端在“我的 → 登录设置”中无法加载账号邮箱和登录设备的问题，并恢复桌面端与移动端的邮箱绑定和修改密码功能。"
+      "置顶笔记新增独立排序控制：默认按拖拽顺序显示，也可选择与普通笔记相同的 6 种排序方式，且不影响普通笔记排序。"
     ],
     "ja": [
-      "ネイティブクライアントの「マイ → ログイン設定」でアカウントメールとログイン端末が読み込めない問題を修正し、デスクトップおよびモバイルでのメール紐付けとパスワード変更を復旧しました。"
+      "ピン留めしたノートに独立した並び替え操作を追加しました。既定ではドラッグ順で表示され、通常のノートと同じ 6 種類の並び替えも選べ、通常ノートの並び順には影響しません。"
     ]
   }
 }
