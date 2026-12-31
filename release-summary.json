@@ -1,14 +1,20 @@
 {
-  "version": "1.130.0",
+  "version": "1.131.0",
   "changes": {
     "en-US": [
-      "Pinned notes gain independent sort controls: they default to drag order, support the same six sort modes as other notes, and never change the regular note ordering."
+      "When another session blocks a login on the same platform, the sign-in page shows its domain when available. You can confirm to sign out that session and continue on this device.",
+      "For three hours after a deployment, web workspaces and shared pages show an update notice once per account or per device for anonymous visitors. The workspace checks that notes are saved and synced before refreshing.",
+      "On desktop, hover over pinned or regular notes in the toolbar or context menu to see the sorting options for that group."
     ],
     "zh-CN": [
-      "置顶笔记新增独立排序控制：默认按拖拽顺序显示，也可选择与普通笔记相同的 6 种排序方式，且不影响普通笔记排序。"
+      "同平台登录冲突时，登录页会在可用时显示原登录域名。确认后可退出原会话并在当前设备继续登录。",
+      "新版部署后的三小时内，网页版工作区和分享页会提示更新。每个账号只提示一次，匿名访客按设备记录。刷新工作区前仍会检查保存和同步状态。",
+      "桌面端的工具栏和右键菜单将置顶笔记与普通笔记的排序选项分开显示，悬停即可展开对应子菜单。"
     ],
     "ja": [
-      "ピン留めしたノートに独立した並び替え操作を追加しました。既定ではドラッグ順で表示され、通常のノートと同じ 6 種類の並び替えも選べ、通常ノートの並び順には影響しません。"
+      "同じプラットフォームでログインが競合した場合、取得できれば元のドメインを表示します。確認すると元のセッションからログアウトし、この端末でログインを続けられます。",
+      "新版の導入後3時間、ウェブのワークスペースと共有ページにアカウントごとに一度だけ更新通知を表示します。匿名の訪問者は端末ごとに記録し、ワークスペースの再読み込み前には保存と同期の状態を確認します。",
+      "デスクトップでは、ツールバーと右クリックメニューでピン留めしたノートと通常のノートの並び替えを分けました。各項目にポインターを合わせると選択肢が開きます。"
     ]
   }
 }
