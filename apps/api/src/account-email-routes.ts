@@ -12,7 +12,7 @@ import { AppError } from "./app-error";
 import { apiError, forbidden, unauthorized } from "./http-errors";
 
 type Dependencies = AccountEmailDependencies & {
-  authenticateSession: (context: AppContext, touch: boolean) => Promise<AuthContext | null>;
+  authenticateRequest: (context: AppContext, touch: boolean) => Promise<AuthContext | null>;
   isDemoEnvironment: (environment: Bindings) => boolean;
 };
 
@@ -28,10 +28,11 @@ const requestDetails = (context: AppContext) => ({
 });
 
 export const registerAccountEmailRoutes = (app: Hono<AppEnv>, dependencies: Dependencies) => {
-  // Explicit cookie-session authentication runs before validation on every
-  // endpoint. Never fall back to API tokens or the unauthenticated local owner.
+  // Explicit interactive-session authentication runs before validation on every
+  // endpoint. Bearer sessions from native clients are accepted like cookies;
+  // API tokens and the unauthenticated local owner are still rejected.
   const requirePersonalSession: MiddlewareHandler<AppEnv> = async (context, next) => {
-    const auth = await dependencies.authenticateSession(context, true);
+    const auth = await dependencies.authenticateRequest(context, true);
     if (!auth || auth.kind !== "user" || auth.actorType !== "user" || !auth.actorId || !auth.sessionId || auth.tokenId) {
       return unauthorized(context, "An interactive user session is required.");
     }

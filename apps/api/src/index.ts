@@ -11,7 +11,6 @@ import apiProbe from "../../../docs/openapi.json";
 import releaseSummary from "../../../release-summary.json";
 import {
   authenticateRequest,
-  authenticateSession,
   capSessionsToRetention,
   createSession,
   getBearerToken,
@@ -258,7 +257,6 @@ registerPublicShareRoutes(app);
 
 registerAuthRoutes(app, {
   authenticateRequest: (...args) => authenticateRequest(...args),
-  authenticateSession: (...args) => authenticateSession(...args),
   capSessionsToRetention: (...args) => capSessionsToRetention(...args),
   createSession: (...args) => createSession(...args),
   ensureUserWorkspace: (...args) => ensureUserWorkspace(...args),

@@ -30,7 +30,6 @@ const createApp = (overrides = {}) => {
   const app = new Hono();
   registerAuthRoutes(app, {
     authenticateRequest: async () => null,
-    authenticateSession: async () => null,
     createSession: async () => ({ id: "session", token: "token", maxAge: 60 }),
     ensureUserWorkspace: async () => ({ workspaceId: "workspace", role: "owner" }),
     getBearerToken: () => null,

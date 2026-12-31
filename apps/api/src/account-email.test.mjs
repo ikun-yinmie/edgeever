@@ -9,7 +9,7 @@ import { AccountEmailCodeRequestSchema, AccountEmailVerifySchema } from "@edgeev
 import { registerAccountEmailRoutes } from "./account-email-routes.ts";
 import { getAccountEmailStatus, requestAccountEmailCode, verifyAccountEmail } from "./account-email-service.ts";
 import { hashPassword } from "./auth-crypto.ts";
-import { authenticateSession, getInstanceUser, verifyLogin } from "./auth-service.ts";
+import { authenticateRequest, getInstanceUser, verifyLogin } from "./auth-service.ts";
 import { registerAuthRoutes } from "./auth-routes.ts";
 import { registerUserRoutes } from "./user-routes.ts";
 import { registerInstanceAdminRoutes } from "./instance-admin-routes.ts";
@@ -98,7 +98,7 @@ const personalAuth = (id = "alice") => ({ kind: "user", actorType: "user", actor
   displayName: id, accountType: "user", role: "member", scopes: [], workspaceId: `ws_${id}`, sessionId: `session_${id}` });
 const makeApp = (fixture, overrides = {}) => {
   const app = new Hono();
-  registerAccountEmailRoutes(app, { authenticateSession: async () => personalAuth(), isDemoEnvironment: () => false,
+  registerAccountEmailRoutes(app, { authenticateRequest: async () => personalAuth(), isDemoEnvironment: () => false,
     ...fixture.dependencies, ...overrides });
   return app;
 };
@@ -423,7 +423,7 @@ describe("account email HTTP contracts and linked account changes", () => {
 
   test("untrusted forwarding headers create no shared IP budget and cannot bypass account cooldown", async () => {
     const f = setup(); f.configure({ code_ip_hourly_limit: 1 });
-    const app = makeApp(f, { authenticateSession: async (context) => personalAuth(context.req.header("X-Test-User") ?? "alice") });
+    const app = makeApp(f, { authenticateRequest: async (context) => personalAuth(context.req.header("X-Test-User") ?? "alice") });
     const send = (id, fakeIp, email) => app.request("/api/v1/auth/email/code", {
       method: "POST", headers: { "content-type": "application/json", "X-Test-User": id,
         "CF-Connecting-IP": fakeIp, "X-Real-IP": fakeIp, "X-Forwarded-For": fakeIp },
@@ -440,7 +440,7 @@ describe("account email HTTP contracts and linked account changes", () => {
 
   test("Cloudflare runtime metadata enforces trusted-IP limits despite spoofed forwarding headers", async () => {
     const f = setup(); f.configure({ code_ip_hourly_limit: 1 });
-    const app = makeApp(f, { authenticateSession: async (context) => personalAuth(context.req.header("X-Test-User") ?? "alice") });
+    const app = makeApp(f, { authenticateRequest: async (context) => personalAuth(context.req.header("X-Test-User") ?? "alice") });
     const send = (id, forwarded) => {
       const request = new Request("http://localhost/api/v1/auth/email/code", {
         method: "POST", headers: { "content-type": "application/json", "X-Test-User": id,
@@ -458,19 +458,23 @@ describe("account email HTTP contracts and linked account changes", () => {
 
   test("auth route registration exposes the account-email endpoints", async () => {
     const f = setup(); const app = new Hono();
-    registerAuthRoutes(app, { authenticateSession: async () => personalAuth(), isDemoEnvironment: () => false });
+    registerAuthRoutes(app, { authenticateRequest: async () => personalAuth(), isDemoEnvironment: () => false });
     expect((await app.request("/api/v1/auth/email", {}, f.environment)).status).toBe(200);
   });
 
-  test("uses real cookie sessions and rejects bearer API tokens before body validation", async () => {
-    const f = setup(); const app = makeApp(f, { authenticateSession });
+  test("uses real interactive cookie and bearer sessions and rejects bearer API tokens before body validation", async () => {
+    const f = setup(); const app = makeApp(f, { authenticateRequest });
     const now = new Date().toISOString();
     f.sqlite.query(`INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at)
       VALUES ('session_alice', 'alice', ?, ?, ?, ?)`).run(await sha256("interactive-cookie"), new Date(Date.now() + 60_000).toISOString(), now, now);
+    f.sqlite.query(`INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at)
+      VALUES ('session_desktop', 'alice', ?, ?, ?, ?)`).run(await sha256("interactive-desktop"), new Date(Date.now() + 60_000).toISOString(), now, now);
     const denied = await app.request("/api/v1/auth/email/code", { method: "POST", headers: { authorization: "Bearer token_test", "content-type": "application/json" }, body: "{}" }, f.environment);
     expect(denied.status).toBe(401);
     const allowed = await app.request("/api/v1/auth/email", { headers: { cookie: "edgeever_session=interactive-cookie" } }, f.environment);
     expect(allowed.status).toBe(200);
+    const desktopAllowed = await app.request("/api/v1/auth/email", { headers: { authorization: "Bearer interactive-desktop" } }, f.environment);
+    expect(desktopAllowed.status).toBe(200);
   });
 
   test.each([
@@ -482,7 +486,7 @@ describe("account email HTTP contracts and linked account changes", () => {
     [{ ...personalAuth(), actorId: "local" }, false, 403],
     [personalAuth(), true, 403],
   ])("rejects unsupported session context %#", async (auth, demo, status) => {
-    const f = setup(); const app = makeApp(f, { authenticateSession: async () => auth, isDemoEnvironment: () => demo });
+    const f = setup(); const app = makeApp(f, { authenticateRequest: async () => auth, isDemoEnvironment: () => demo });
     expect((await app.request("/api/v1/auth/email", {}, f.environment)).status).toBe(status);
     expect((await post(app, f.environment, "/code", {})).status).toBe(status);
     expect((await post(app, f.environment, "/verify", {})).status).toBe(status);
@@ -520,10 +524,13 @@ describe("account email HTTP contracts and linked account changes", () => {
   test("actual password-change route invalidates pending email challenges while preserving password login", async () => {
     const f = setup(); f.configure(); await f.request();
     const app = new Hono();
-    registerAuthRoutes(app, { authenticateSession: async () => personalAuth(), isDemoMode: () => false });
-    const response = await jsonPost(app, f.environment, "/api/v1/auth/change-password", {
-      currentPassword: password, newPassword: "changed-password", confirmPassword: "changed-password",
-    });
+    const authenticateDesktop = async (context) => context.req.header("authorization") === "Bearer desktop-session" ? personalAuth() : null;
+    registerAuthRoutes(app, { authenticateRequest: authenticateDesktop, isDemoMode: () => false });
+    const response = await app.request("/api/v1/auth/change-password", {
+      method: "POST",
+      headers: { authorization: "Bearer desktop-session", "content-type": "application/json" },
+      body: JSON.stringify({ currentPassword: password, newPassword: "changed-password", confirmPassword: "changed-password" }),
+    }, f.environment);
     expect(response.status).toBe(200);
     expect(f.challenge()).toBeNull();
     expect(await verifyLogin(f.environment, "alice", "changed-password")).toMatchObject({ id: "alice" });
