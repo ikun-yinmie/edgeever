@@ -406,12 +406,14 @@ export const api = {
     return session;
   },
 
-  login: async (payload: { username: string; password: string }) => {
+  login: async (payload: { username: string; password: string; revokeConflictSessionId?: string }) => {
+    const desktop = typeof window !== "undefined" && window.edgeeverDesktop?.isAvailable === true;
     const session = await client.login({
       ...payload,
       deviceId: getOrCreateClientDeviceId(),
       clientKind: resolveLoginClientKind(),
       clientPlatform: resolveLoginClientPlatform(),
+      ...(!desktop && typeof window !== "undefined" ? { clientOrigin: window.location.origin } : {}),
     });
     desktopSessionRejected = false;
     return session;

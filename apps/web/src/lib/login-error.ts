@@ -7,6 +7,12 @@ type LoginProblemDetails = {
   rayId?: string;
 };
 
+export type SessionPlatformConflict = {
+  sessionId: string;
+  clientOrigin: string | null;
+  deviceLabel: string | null;
+};
+
 export type LoginProblem = LoginProblemDetails & (
   | { kind: "invalidInstanceUrl"; diagnosticCode: "instance_url_invalid" }
   | { kind: "instanceUnreachable"; diagnosticCode: "network_unreachable" }
@@ -15,7 +21,7 @@ export type LoginProblem = LoginProblemDetails & (
   | { kind: "sessionExpired"; diagnosticCode: "session_expired" }
   | { kind: "loginRateLimited"; diagnosticCode: "login_rate_limited" }
   | { kind: "terminalIpConflict"; diagnosticCode: "terminal_ip_conflict" }
-  | { kind: "sessionPlatformConflict"; diagnosticCode: "session_platform_conflict" }
+  | { kind: "sessionPlatformConflict"; diagnosticCode: "session_platform_conflict"; conflict?: SessionPlatformConflict }
   | { kind: "authNotConfigured"; diagnosticCode: "auth_not_configured" }
   | { kind: "databaseNotReady"; diagnosticCode: "database_not_ready" }
   | { kind: "passwordHashInvalid"; diagnosticCode: "password_hash_invalid" }
@@ -37,6 +43,7 @@ export type LoginProblemMessageKey =
   | "login.loginRateLimited"
   | "login.terminalIpConflict"
   | "login.sessionPlatformConflict"
+  | "login.sessionPlatformConflictAtOrigin"
   | "login.authNotConfigured"
   | "login.databaseNotReady"
   | "login.passwordHashInvalid"
@@ -47,6 +54,29 @@ export type LoginProblemMessageKey =
   | "login.requestRejected"
   | "login.invalidInstanceResponse"
   | "login.unexpectedError";
+
+const readSessionConflict = (details: unknown): SessionPlatformConflict | undefined => {
+  if (!details || typeof details !== "object") return undefined;
+  const conflict = (details as { conflict?: unknown }).conflict;
+  if (!conflict || typeof conflict !== "object") return undefined;
+  const record = conflict as Record<string, unknown>;
+  if (typeof record.sessionId !== "string" || !record.sessionId) return undefined;
+  return {
+    sessionId: record.sessionId,
+    clientOrigin: typeof record.clientOrigin === "string" ? record.clientOrigin : null,
+    deviceLabel: typeof record.deviceLabel === "string" ? record.deviceLabel : null,
+  };
+};
+
+export const getConflictDomain = (conflict: SessionPlatformConflict): string | null => {
+  if (!conflict.clientOrigin) return null;
+  try {
+    const parsed = new URL(conflict.clientOrigin);
+    return parsed.host || null;
+  } catch {
+    return conflict.clientOrigin;
+  }
+};
 
 const withRayId = <T extends LoginProblem>(problem: T, error: ApiRequestError): T => {
   const rayId = error.responseDiagnostics?.rayId;
@@ -62,7 +92,9 @@ export const getLoginProblemMessageKey = (problem: LoginProblem): LoginProblemMe
     case "sessionExpired": return "login.sessionExpired";
     case "loginRateLimited": return "login.loginRateLimited";
     case "terminalIpConflict": return "login.terminalIpConflict";
-    case "sessionPlatformConflict": return "login.sessionPlatformConflict";
+    case "sessionPlatformConflict": return problem.conflict?.clientOrigin
+      ? "login.sessionPlatformConflictAtOrigin"
+      : "login.sessionPlatformConflict";
     case "authNotConfigured": return "login.authNotConfigured";
     case "databaseNotReady": return "login.databaseNotReady";
     case "passwordHashInvalid": return "login.passwordHashInvalid";
@@ -95,7 +127,12 @@ export const classifyLoginError = (error: unknown, phase: LoginErrorPhase): Logi
       return withRayId({ kind: "passwordHashInvalid", diagnosticCode: "password_hash_invalid" }, error);
     }
     if (error.code === "session_platform_conflict") {
-      return withRayId({ kind: "sessionPlatformConflict", diagnosticCode: "session_platform_conflict" }, error);
+      const conflict = readSessionConflict(error.details);
+      return withRayId({
+        kind: "sessionPlatformConflict",
+        diagnosticCode: "session_platform_conflict",
+        ...(conflict ? { conflict } : {}),
+      }, error);
     }
     if (error.code === "terminal_ip_conflict") {
       return withRayId({ kind: "terminalIpConflict", diagnosticCode: "terminal_ip_conflict" }, error);

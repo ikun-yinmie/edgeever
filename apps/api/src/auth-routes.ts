@@ -70,6 +70,8 @@ type AuthRouteDependencies = {
     requestedDeviceId?: string,
     requestedClientKind?: string,
     requestedClientPlatform?: string,
+    requestedClientOrigin?: string,
+    revokeConflictSessionId?: string,
   ) => Promise<LoginSession>;
   ensureUserWorkspace: (
     database: DatabaseAdapter,
@@ -380,7 +382,15 @@ export const registerAuthRoutes = (
       user.username,
       context.req.header("accept-language"),
     );
-    const session = await dependencies.createSession(context, user, input.deviceId, input.clientKind, input.clientPlatform);
+    const session = await dependencies.createSession(
+      context,
+      user,
+      input.deviceId,
+      input.clientKind,
+      input.clientPlatform,
+      input.clientOrigin,
+      input.revokeConflictSessionId,
+    );
     dependencies.setSessionCookie(context, session.token, session.maxAge);
 
     const now = isoNow();

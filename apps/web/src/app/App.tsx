@@ -20,7 +20,7 @@ import {
   selectActiveDesktopApiBaseUrl,
 } from "@/lib/api";
 import { lazyWithChunkRetry } from "@/lib/lazy-retry";
-import { classifyLoginError, getLoginProblemMessageKey } from "@/lib/login-error";
+import { classifyLoginError, getConflictDomain, getLoginProblemMessageKey, type SessionPlatformConflict } from "@/lib/login-error";
 import { ADMIN_CONSOLE_PATH, EVERNOTE_MIGRATION_PATH } from "@/lib/routes";
 import { isBrowserOffline } from "@/lib/network-status";
 import { getSiteDisplayName, refreshSiteBranding, useSiteBranding } from "@/lib/site-branding";
@@ -99,9 +99,9 @@ const AuthEntryScreen = ({
 }: {
   desktopBridgeAvailable: boolean;
   instanceUrl?: string;
-  loginError: { message: string; diagnosticCode: string; rayId?: string } | null;
+  loginError: { message: string; diagnosticCode: string; rayId?: string; conflict?: SessionPlatformConflict } | null;
   loginPending: boolean;
-  onLogin: (payload: { instanceUrl?: string; username: string; password: string }) => void;
+  onLogin: (payload: { instanceUrl?: string; username: string; password: string; revokeConflictSessionId?: string }) => void;
 }) => {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [registrationConfig, setRegistrationConfig] = useState<{ enabled: boolean; codeRequired: boolean; inviteRequired: boolean } | null>(null);
@@ -236,14 +236,18 @@ const AuthenticatedWorkspace = () => {
   }, [desktopAccountId, desktopBridge, desktopScopeAttempt, sessionQuery.isLoading]);
 
   const loginMutation = useMutation({
-    mutationFn: async (payload: { instanceUrl?: string; instanceActiveUrl?: string; username: string; password: string }) => {
+    mutationFn: async (payload: { instanceUrl?: string; instanceActiveUrl?: string; username: string; password: string; revokeConflictSessionId?: string }) => {
       if (desktopBridge?.isAvailable && payload.instanceUrl !== undefined) {
         await saveDesktopApiBaseUrl(payload.instanceUrl);
       }
       if (desktopBridge?.isAvailable && payload.instanceActiveUrl) {
         await selectActiveDesktopApiBaseUrl(payload.instanceActiveUrl);
       }
-      const session = await api.login({ username: payload.username, password: payload.password });
+      const session = await api.login({
+        username: payload.username,
+        password: payload.password,
+        ...(payload.revokeConflictSessionId ? { revokeConflictSessionId: payload.revokeConflictSessionId } : {}),
+      });
       await cacheDesktopSession(session);
       return session;
     },
@@ -298,18 +302,23 @@ const AuthenticatedWorkspace = () => {
     : sessionQuery.error
       ? classifyLoginError(sessionQuery.error, "session")
       : null;
+  const conflict = problem?.kind === "sessionPlatformConflict" ? problem.conflict : undefined;
+  const conflictDomain = conflict ? getConflictDomain(conflict) : null;
   const loginError = problem
     ? {
         message: t(
           getLoginProblemMessageKey(problem),
           problem.kind === "terminalIpConflict"
             ? { terminal: t(`loginDevices.terminal_${resolveLoginClientKind()}`) }
-            : "status" in problem
-              ? { status: problem.status }
-              : undefined,
+            : problem.kind === "sessionPlatformConflict"
+              ? { domain: conflictDomain ?? t("login.revokeConflictUnknownDomain") }
+              : "status" in problem
+                ? { status: problem.status }
+                : undefined,
         ),
         diagnosticCode: problem.diagnosticCode,
         rayId: problem.rayId,
+        ...(conflict ? { conflict } : {}),
       }
     : null;
 

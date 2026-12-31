@@ -179,6 +179,11 @@ export const LoginSchema = z.object({
   // from their user agent when this is missing.
   clientKind: z.enum(["desktop", "web", "mobile"]).optional(),
   clientPlatform: z.enum(["windows", "macos", "linux", "android", "ios", "unknown"]).optional(),
+  // Browser origin (for example https://notes.example.com) so a same-platform
+  // conflict can tell the user which domain holds the active session.
+  clientOrigin: z.string().trim().max(300).optional(),
+  // Explicit user consent to replace that conflicting session during login.
+  revokeConflictSessionId: z.string().trim().min(1).max(160).optional(),
 });
 
 export const LoginSessionPolicyUpdateSchema = z.object({

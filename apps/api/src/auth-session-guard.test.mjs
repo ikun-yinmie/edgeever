@@ -115,7 +115,7 @@ const activeSessions = (sqlite) => sqlite.query("SELECT * FROM sessions WHERE re
 
 const createLoginApp = () => {
   const app = new Hono();
-  app.onError((error, c) => c.json({ error: { code: error.code, message: error.message } }, error.status ?? 500));
+  app.onError((error, c) => c.json({ error: { code: error.code, message: error.message, ...(error.details !== undefined ? { details: error.details } : {}) } }, error.status ?? 500));
   registerAuthRoutes(app, {
     getInstanceAuthMode: async () => "required",
     getLoginAttemptKeys: async () => [],
@@ -194,6 +194,69 @@ describe("personal session guard on real SQLite", () => {
       .rejects.toMatchObject({ code: "session_platform_conflict" });
   });
 
+  test("records the browser origin and returns it with the blocking session", async () => {
+    const { sqlite, storage } = createRealDatabase();
+    seedSession(sqlite, { client_origin: "https://first.example.com" });
+    const error = await createSession(
+      contextFor(storage, { userAgent: windowsFirefox }),
+      personalUser,
+      "firefox-device-identifier",
+      "web",
+      undefined,
+      "https://second.example.com/notes",
+    ).catch((caught) => caught);
+    expect(error).toMatchObject({ code: "session_platform_conflict", status: 409 });
+    expect(error.details).toEqual({
+      conflict: {
+        sessionId: "sess_old",
+        clientOrigin: "https://first.example.com",
+        deviceLabel: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        lastSeenAt: null,
+      },
+    });
+    const next = await createSession(
+      contextFor(storage, { userAgent: windowsFirefox }),
+      personalUser,
+      "firefox-device-identifier",
+      "web",
+      undefined,
+      "https://second.example.com/notes",
+      "sess_old",
+    );
+    expect(activeSessions(sqlite).map((row) => row.id)).toEqual([next.id]);
+    expect(sqlite.query("SELECT client_origin FROM sessions WHERE id = ?").get(next.id).client_origin)
+      .toBe("https://second.example.com");
+    expect(sqlite.query("SELECT revoked_at FROM sessions WHERE id = 'sess_old'").get().revoked_at).toBeTruthy();
+  });
+
+  test("cannot revoke a session from another platform slot", async () => {
+    const { sqlite, storage } = createRealDatabase();
+    seedSession(sqlite, { client_origin: "https://windows.example.com" });
+    seedSession(sqlite, {
+      id: "sess_linux",
+      token_hash: "linux-token-hash",
+      device_id: "linux-device-identifier",
+      user_agent: linuxChrome,
+      client_platform: "linux",
+      client_origin: "https://linux.example.com",
+    });
+    await expect(createSession(
+      contextFor(storage, { userAgent: linuxChrome }),
+      personalUser,
+      "new-linux-identifier",
+      "web",
+      "linux",
+      "https://other.example.com",
+      "sess_old",
+    )).rejects.toMatchObject({
+      code: "session_platform_conflict",
+      details: { conflict: { sessionId: "sess_linux", clientOrigin: "https://linux.example.com" } },
+    });
+    expect(activeSessions(sqlite).map((row) => row.id).sort()).toEqual(["sess_linux", "sess_old"]);
+    expect(sqlite.query("SELECT revoked_at FROM sessions WHERE id = 'sess_old'").get().revoked_at).toBeNull();
+  });
+
   test("group accounts are exempt in the database, including same-device reauthentication", async () => {
     const { sqlite, storage } = createRealDatabase();
     sqlite.query("UPDATE users SET account_type = 'group' WHERE id = ?").run(personalUser.id);
@@ -259,6 +322,41 @@ describe("personal session guard on real SQLite", () => {
     expect((await loginRequest(app, storage, undefined)).status).toBe(200);
     expect((await loginRequest(app, storage, "linux-device-identifier", windowsChrome, { clientKind: "web", clientPlatform: "linux" })).status).toBe(200);
     expect(activeSessions(sqlite).map((row) => row.client_platform).sort()).toEqual(["linux", "windows"]);
+  });
+
+  test("HTTP login exposes the conflicting domain and replaces it only on explicit consent", async () => {
+    const { sqlite, storage } = createRealDatabase();
+    const app = createLoginApp();
+    const first = await loginRequest(app, storage, "first-browser-device", windowsChrome, {
+      clientOrigin: "https://first.example.com",
+    });
+    expect(first.status).toBe(200);
+    const firstSession = sqlite.query("SELECT id, client_origin FROM sessions WHERE revoked_at IS NULL").get();
+    expect(firstSession.client_origin).toBe("https://first.example.com");
+
+    const conflict = await loginRequest(app, storage, "second-browser-device", windowsFirefox, {
+      clientOrigin: "https://second.example.com",
+    });
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({
+      error: {
+        code: "session_platform_conflict",
+        details: {
+          conflict: { sessionId: firstSession.id, clientOrigin: "https://first.example.com" },
+        },
+      },
+    });
+    expect(activeSessions(sqlite).map((row) => row.id)).toEqual([firstSession.id]);
+
+    const replaced = await loginRequest(app, storage, "second-browser-device", windowsFirefox, {
+      clientOrigin: "https://second.example.com",
+      revokeConflictSessionId: firstSession.id,
+    });
+    expect(replaced.status).toBe(200);
+    expect(activeSessions(sqlite)).toHaveLength(1);
+    expect(sqlite.query("SELECT client_origin FROM sessions WHERE revoked_at IS NULL").get().client_origin)
+      .toBe("https://second.example.com");
+    expect(sqlite.query("SELECT revoked_at FROM sessions WHERE id = ?").get(firstSession.id).revoked_at).toBeTruthy();
   });
 });
 

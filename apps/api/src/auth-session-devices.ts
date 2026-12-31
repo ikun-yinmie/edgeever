@@ -81,6 +81,33 @@ export const resolveSessionDeviceId = (
   sessionId: string,
 ) => requestedDeviceId ?? (userAgent?.trim() ? `legacy-ua:${userAgent}` : `legacy-session:${sessionId}`);
 
+/** Keep only http(s) origins; invalid or native-scheme values are ignored. */
+export const normalizeClientOrigin = (value: string | null | undefined): string | null => {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+};
+
+export const requestClientOrigin = (
+  requested: string | null | undefined,
+  request: { originHeader?: string | null; url?: string | null },
+): string | null => {
+  const fromRequest = normalizeClientOrigin(requested) ?? normalizeClientOrigin(request.originHeader);
+  if (fromRequest) return fromRequest;
+  if (!request.url) return null;
+  try {
+    return normalizeClientOrigin(new URL(request.url).origin);
+  } catch {
+    return null;
+  }
+};
+
 export const groupLoginDeviceSessions = (
   rows: LoginDeviceSessionRow[],
   currentSessionId: string,

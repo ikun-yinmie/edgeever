@@ -5,6 +5,7 @@ import { hasBootstrapCredential, isSupportedPasswordHash, verifyBootstrapPasswor
 import { hashPassword, randomToken, SESSION_TOKEN_BYTES, verifyPassword } from "./auth-crypto";
 import type { LoginAttemptKey } from "./auth-login-limiter";
 import {
+  requestClientOrigin,
   resolveSessionClientKind,
   resolveSessionDeviceId,
   sessionClientKind,
@@ -221,12 +222,71 @@ export const getInstanceUser = (db: DatabaseAdapter, userId: string) =>
      WHERE u.id = ?`
   ).bind(userId).first<InstanceUserRow>();
 
+type ConflictSessionRow = {
+  id: string;
+  client_origin: string | null;
+  device_label: string | null;
+  created_at: string;
+  last_seen_at: string | null;
+};
+
+const findBlockingSession = async (
+  database: DatabaseAdapter,
+  userId: string,
+  now: string,
+  clientPlatform: string,
+  clientFamily: string,
+  requestedDeviceId: string | undefined,
+  sessionId?: string,
+): Promise<ConflictSessionRow | null> => {
+  const row = await database
+    .prepare(
+      `SELECT s.id, s.client_origin, s.device_label, s.created_at, s.last_seen_at
+       FROM sessions s
+       WHERE s.user_id = ? AND s.revoked_at IS NULL AND s.expires_at > ?
+         AND ${sessionPlatformSql} = ? AND (${sessionFamilySql}) = ?
+         AND (? IS NULL OR s.device_id IS NULL OR s.device_id != ?)
+         ${sessionId ? "AND s.id = ?" : ""}
+       ORDER BY COALESCE(s.last_seen_at, s.created_at) DESC
+       LIMIT 1`,
+    )
+    .bind(
+      userId,
+      now,
+      clientPlatform,
+      clientFamily,
+      requestedDeviceId ?? null,
+      requestedDeviceId ?? null,
+      ...(sessionId ? [sessionId] : []),
+    )
+    .first<ConflictSessionRow>();
+  return row ?? null;
+};
+
+const requestOriginFromContext = (c: AppContext) => {
+  let url: string | null = null;
+  try {
+    url = c.req.url ?? null;
+  } catch {
+    url = null;
+  }
+  let originHeader: string | null = null;
+  try {
+    originHeader = c.req.header("origin") ?? null;
+  } catch {
+    originHeader = null;
+  }
+  return { originHeader, url };
+};
+
 export const createSession = async (
   c: AppContext,
   user: UserRow,
   requestedDeviceId?: string,
   requestedClientKind?: string,
   requestedClientPlatform?: string,
+  requestedClientOrigin?: string,
+  revokeConflictSessionId?: string,
 ) => {
   const token = randomToken(SESSION_TOKEN_BYTES);
   const id = createId("sess");
@@ -253,39 +313,75 @@ export const createSession = async (
   const cf = c.req.raw.cf as { country?: string; region?: string } | undefined;
   const ipCountry = c.req.header("CF-IPCountry") ?? cf?.country ?? null;
   const ipRegion = cf?.region ?? null;
+  const clientOrigin = requestClientOrigin(requestedClientOrigin, requestOriginFromContext(c));
 
   const clientPlatform = resolveSessionPlatform(requestedClientPlatform, userAgent);
   const clientFamily = clientKind === "web" ? "web" : "native";
+  // Only replace a session the caller explicitly identified AND that actually
+  // occupies this exact platform/family slot. A stale or unrelated id is
+  // ignored and the normal conflict guard still refuses the login.
+  const replaceSessionId = revokeConflictSessionId && !isSharedAccount
+    ? (await findBlockingSession(
+      c.env.storage.db,
+      user.id,
+      now,
+      clientPlatform,
+      clientFamily,
+      requestedDeviceId,
+      revokeConflictSessionId,
+    ))?.id ?? null
+    : null;
   // INSERT checks and claims the slot atomically, including on D1. Revocation
   // runs only after that claim succeeds, in the same database batch transaction.
   // Neither a refused login nor an upgrade may evict an existing session.
   const results = await c.env.storage.db.batch([
     c.env.storage.db.prepare(
       `INSERT INTO sessions (
-        id, user_id, token_hash, device_id, client_kind, client_platform, user_agent, ip_hash, device_label, ip_address, ip_country, ip_region, expires_at, created_at, last_seen_at
-      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        id, user_id, token_hash, device_id, client_kind, client_platform, user_agent, ip_hash, device_label, ip_address, ip_country, ip_region, expires_at, created_at, last_seen_at, client_origin
+      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       WHERE EXISTS (SELECT 1 FROM users WHERE id = ? AND account_type = 'group')
          OR NOT EXISTS (
            SELECT 1 FROM sessions s
            WHERE s.user_id = ? AND s.revoked_at IS NULL AND s.expires_at > ?
              AND ${sessionPlatformSql} = ? AND (${sessionFamilySql}) = ?
              AND (? IS NULL OR s.device_id IS NULL OR s.device_id != ?)
+             AND (? IS NULL OR s.id != ?)
          )`
-    ).bind(id, user.id, await sha256(token), deviceId, clientKind, clientPlatform, userAgent, ipHash, null, ip, ipCountry, ipRegion, expiresAt, now, now,
-      user.id, user.id, now, clientPlatform, clientFamily, requestedDeviceId ?? null, requestedDeviceId ?? null),
+    ).bind(id, user.id, await sha256(token), deviceId, clientKind, clientPlatform, userAgent, ipHash, null, ip, ipCountry, ipRegion, expiresAt, now, now, clientOrigin,
+      user.id, user.id, now, clientPlatform, clientFamily, requestedDeviceId ?? null, requestedDeviceId ?? null, replaceSessionId, replaceSessionId),
     c.env.storage.db.prepare(
       `UPDATE sessions SET revoked_at = ?
-       WHERE user_id = ? AND device_id = ? AND id != ? AND revoked_at IS NULL
+       WHERE user_id = ? AND id != ? AND revoked_at IS NULL
+         AND (device_id = ? OR (? IS NOT NULL AND id = ?))
          AND EXISTS (SELECT 1 FROM sessions WHERE id = ?)
          AND NOT EXISTS (SELECT 1 FROM users WHERE id = ? AND account_type = 'group')`
-    ).bind(now, user.id, deviceId, id, id, user.id),
+    ).bind(now, user.id, id, deviceId, replaceSessionId, replaceSessionId, id, user.id),
   ]);
   if (Number(results[0]?.meta?.changes) !== 1) {
+    const conflict = await findBlockingSession(
+      c.env.storage.db,
+      user.id,
+      now,
+      clientPlatform,
+      clientFamily,
+      requestedDeviceId,
+    );
     throw new AppError(
       "session_platform_conflict",
       "This account is already signed in on another device using the same operating system and client type."
         + " Sign out that session in login devices before signing in here. Your existing session is still active.",
       409,
+      conflict
+        ? {
+            conflict: {
+              sessionId: conflict.id,
+              clientOrigin: conflict.client_origin,
+              deviceLabel: conflict.device_label,
+              createdAt: conflict.created_at,
+              lastSeenAt: conflict.last_seen_at,
+            },
+          }
+        : undefined,
     );
   }
 

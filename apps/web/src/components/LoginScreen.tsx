@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import { GitHubRepositoryLink } from "@/components/GitHubRepositoryLink";
 import { Input } from "@/components/ui/input";
 import { getSiteDisplayName, useSiteBranding } from "@/lib/site-branding";
+import { getConflictDomain, type SessionPlatformConflict } from "@/lib/login-error";
+import { AppConfirmDialog } from "@/components/dialogs/ConfirmDialogs";
 import { getConfiguredDesktopApiBaseUrl, probeDesktopInstanceUrls, selectActiveDesktopApiBaseUrl } from "@/lib/api";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import {
@@ -27,11 +29,17 @@ import {
 } from "@/lib/desktop-instance-urls";
 
 interface LoginScreenProps {
-  error: { message: string; diagnosticCode: string; rayId?: string } | null;
+  error: { message: string; diagnosticCode: string; rayId?: string; conflict?: SessionPlatformConflict } | null;
   instanceUrl?: string;
   isSubmitting: boolean;
   onRegister?: () => void;
-  onSubmit: (payload: { instanceUrl?: string; instanceActiveUrl?: string; username: string; password: string }) => void;
+  onSubmit: (payload: {
+    instanceUrl?: string;
+    instanceActiveUrl?: string;
+    username: string;
+    password: string;
+    revokeConflictSessionId?: string;
+  }) => void;
 }
 
 const DEMO_LOGIN_CREDENTIALS = {
@@ -78,15 +86,22 @@ export const LoginScreen = ({ error, instanceUrl: initialInstanceUrl, isSubmitti
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [diagnosticsCopied, setDiagnosticsCopied] = useState(false);
   const [diagnosticsTime, setDiagnosticsTime] = useState("");
+  const [conflictDialogOpen, setConflictDialogOpen] = useState(false);
+  const conflict = error?.conflict ?? null;
+  const conflictDomain = conflict ? getConflictDomain(conflict) : null;
   // The error prop is rebuilt on every App render; only re-arm the panel when
   // the failure itself changes so the timestamp stays meaningful and the panel
   // is not collapsed by unrelated background rerenders.
-  const errorSignature = error ? `${error.diagnosticCode}|${error.rayId ?? ""}|${error.message}` : "";
+  const errorSignature = error ? `${error.diagnosticCode}|${error.rayId ?? ""}|${error.message}|${error.conflict?.sessionId ?? ""}` : "";
   useEffect(() => {
-    if (!error) return;
+    if (!error) {
+      setConflictDialogOpen(false);
+      return;
+    }
     setDiagnosticsOpen(false);
     setDiagnosticsCopied(false);
     setDiagnosticsTime(formatDiagnosticsTime(new Date()));
+    setConflictDialogOpen(Boolean(error.conflict));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
   }, [errorSignature]);
 
@@ -183,6 +198,17 @@ export const LoginScreen = ({ error, instanceUrl: initialInstanceUrl, isSubmitti
     });
   };
 
+  const confirmRevokeConflict = () => {
+    if (!conflict || isSubmitting) return;
+    setConflictDialogOpen(false);
+    onSubmit({
+      ...(initialInstanceUrl !== undefined ? { instanceUrl: normalizeInstanceUrl(instanceUrl) } : {}),
+      username: username.trim(),
+      password,
+      revokeConflictSessionId: conflict.sessionId,
+    });
+  };
+
   const proxyLatency = (value: number | null) =>
     value === null ? t("login.desktopProxyProbeUnavailable") : t("login.desktopProxyProbeLatencyValue", { ms: value });
 
@@ -232,6 +258,20 @@ export const LoginScreen = ({ error, instanceUrl: initialInstanceUrl, isSubmitti
                 </span>
                 <p className="text-sm font-medium leading-6">{error.message}</p>
               </div>
+              {conflict ? (
+                <div className="px-3.5 pb-3">
+                  <button
+                    className="inline-flex h-8 items-center rounded-md border border-rose-200 bg-card/80 px-2.5 text-xs font-semibold text-rose-700 transition hover:bg-card hover:text-rose-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/40 disabled:opacity-60"
+                    disabled={isSubmitting}
+                    type="button"
+                    onClick={() => setConflictDialogOpen(true)}
+                  >
+                    {conflictDomain
+                      ? t("login.revokeConflictAction", { domain: conflictDomain })
+                      : t("login.revokeConflictActionGeneric")}
+                  </button>
+                </div>
+              ) : null}
               <button
                 aria-expanded={diagnosticsOpen}
                 className="flex w-full items-center gap-1 border-t border-rose-200/60 bg-rose-100/25 px-3.5 py-1.5 text-left text-[11px] font-medium text-rose-400 transition hover:bg-rose-100/50 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/40"
@@ -497,6 +537,21 @@ export const LoginScreen = ({ error, instanceUrl: initialInstanceUrl, isSubmitti
           ) : null}
         </form>
       </section>
+      {conflict && conflictDialogOpen ? (
+        <AppConfirmDialog
+          title={conflictDomain
+            ? t("login.revokeConflictTitle", { domain: conflictDomain })
+            : t("login.revokeConflictTitleGeneric")}
+          description={conflictDomain
+            ? t("login.revokeConflictDescription", { domain: conflictDomain })
+            : t("login.revokeConflictDescriptionGeneric")}
+          confirmLabel={t("login.revokeConflictConfirm")}
+          tone="danger"
+          isWorking={isSubmitting}
+          onCancel={() => setConflictDialogOpen(false)}
+          onConfirm={confirmRevokeConflict}
+        />
+      ) : null}
     </main>
   );
 };
