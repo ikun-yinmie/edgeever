@@ -3,7 +3,7 @@
     "name": "EdgeEver",
     "slug": "edgeever",
     "scheme": "edgeever",
-    "version": "1.129.0",
+    "version": "1.129.1",
     "runtimeVersion": {
       "policy": "appVersion"
     },
