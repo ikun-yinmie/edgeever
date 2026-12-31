@@ -76,17 +76,26 @@ describe("memo context menu", () => {
     expect(source).toContain('t("memoList.compactList")');
     expect(source).toContain('t("memoList.previewList")');
 
-    const selectMemoIndex = source.indexOf('t("memoList.selectMemo")');
+    const contextMenuIndex = source.indexOf("data-memo-actions-menu");
+    const selectMemoIndex = source.indexOf('t("memoList.selectMemo")', contextMenuIndex);
     const filterIndex = source.indexOf('t("memoList.filter")', selectMemoIndex);
     const sortIndex = source.indexOf('t("memoList.sort")', selectMemoIndex);
     const densityIndex = source.indexOf('t("memoList.listDensity")', selectMemoIndex);
     const showInFileManagerIndex = source.indexOf('t("common.showInFileManager")', selectMemoIndex);
 
-    expect(selectMemoIndex).toBeGreaterThan(-1);
+    expect(selectMemoIndex).toBeGreaterThan(contextMenuIndex);
     expect(filterIndex).toBeGreaterThan(selectMemoIndex);
     expect(sortIndex).toBeGreaterThan(filterIndex);
     expect(densityIndex).toBeGreaterThan(sortIndex);
     expect(showInFileManagerIndex).toBeGreaterThan(densityIndex);
+  });
+
+  test("nests pinned and other sort choices in right-expanding submenus", () => {
+    const source = readFileSync(new URL("./MemoListPane.tsx", import.meta.url), "utf8");
+    const sortSections = [...source.matchAll(/<DropdownMenuSubContent\s+data-sort-section="(pinned|regular)"/g)].map((match) => match[1]);
+
+    expect(sortSections).toEqual(["pinned", "regular", "pinned", "regular"]);
+    expect(source).not.toContain('<DropdownMenuGroup data-sort-section');
   });
 
   test("offers every memo status in the shared filter menus", () => {

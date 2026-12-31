@@ -9,6 +9,7 @@ import {
   type MouseEvent,
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
@@ -63,9 +64,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -112,6 +111,8 @@ import {
 import { PINNED_MEMO_DRAG_MIME, type PinnedMemoDrop } from "@/lib/pinned-memo-order";
 
 const isDesktopViewport = () => window.matchMedia("(min-width: 1024px)").matches;
+
+type SortMenuSection = "pinned" | "regular";
 
 const MobileListActionsSheet = lazy(() =>
   import("./MemoListMobileSheets").then((module) => ({ default: module.MobileListActionsSheet }))
@@ -570,6 +571,42 @@ export const MemoListPane = ({
   const [fileDragActive, setFileDragActive] = useState(false);
   const [pinnedDragId, setPinnedDragId] = useState<string | null>(null);
   const [pinnedDrop, setPinnedDrop] = useState<PinnedMemoDrop | null>(null);
+  const [openSortSubmenu, setOpenSortSubmenu] = useState<SortMenuSection | null>(null);
+  const sortSubmenuOpenTimerRef = useRef<number | null>(null);
+  const cancelSortSubmenuOpen = useCallback(() => {
+    if (sortSubmenuOpenTimerRef.current !== null) {
+      window.clearTimeout(sortSubmenuOpenTimerRef.current);
+      sortSubmenuOpenTimerRef.current = null;
+    }
+  }, []);
+  const requestSortSubmenuOpen = useCallback((section: SortMenuSection) => {
+    cancelSortSubmenuOpen();
+    sortSubmenuOpenTimerRef.current = window.setTimeout(() => {
+      sortSubmenuOpenTimerRef.current = null;
+      setOpenSortSubmenu(section);
+    }, 100);
+  }, [cancelSortSubmenuOpen]);
+  const changeSortSubmenuOpen = useCallback((section: SortMenuSection, open: boolean) => {
+    cancelSortSubmenuOpen();
+    setOpenSortSubmenu((current) => (open ? section : current === section ? null : current));
+  }, [cancelSortSubmenuOpen]);
+  const closeSortSubmenu = useCallback(() => {
+    cancelSortSubmenuOpen();
+    setOpenSortSubmenu(null);
+  }, [cancelSortSubmenuOpen]);
+  const sortSubmenuState = (section: SortMenuSection) => ({
+    open: openSortSubmenu === section,
+    onOpenChange: (open: boolean) => changeSortSubmenuOpen(section, open),
+  });
+  const sortSubmenuTriggerHandlers = (section: SortMenuSection) => ({
+    onPointerEnter: () => requestSortSubmenuOpen(section),
+    onPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      requestSortSubmenuOpen(section);
+    },
+    onPointerLeave: cancelSortSubmenuOpen,
+  });
+  useEffect(() => cancelSortSubmenuOpen, [cancelSortSubmenuOpen]);
   const clearPinnedDrag = useCallback(() => {
     setPinnedDragId(null);
     setPinnedDrop(null);
@@ -1410,7 +1447,7 @@ export const MemoListPane = ({
               </DropdownMenuContent>
             </DropdownMenu>
 
-            <DropdownMenu>
+            <DropdownMenu onOpenChange={(open) => { if (!open) closeSortSubmenu(); }}>
               <Tooltip>
                 <TooltipTrigger asChild>
                   <DropdownMenuTrigger asChild>
@@ -1424,51 +1461,70 @@ export const MemoListPane = ({
                 </TooltipTrigger>
                 <TooltipContent>{t("memoList.sortTitle", { label: activeSortLabel })}</TooltipContent>
               </Tooltip>
-              <DropdownMenuContent align="start" className="w-72 bg-card border border-slate-200 rounded-md py-1 shadow-md">
+              <DropdownMenuContent align="start" className="w-60 bg-card border border-slate-200 rounded-md py-1 shadow-md">
                 {showPinnedSort && (
                   <>
-                    <DropdownMenuLabel className="px-3 pb-1 pt-1.5 text-xs font-semibold text-slate-400">
-                      {t("memoList.pinnedSortLabel")}
-                    </DropdownMenuLabel>
-                    <DropdownMenuGroup data-sort-section="pinned" aria-label={t("memoList.pinnedSortLabel")}>
-                      {pinnedSortOptions.map((option) => (
-                        <DropdownMenuItem
-                          key={option.value}
-                          className={cn(
-                            "flex h-9 w-full items-center gap-2 px-3 text-left text-sm cursor-pointer outline-none",
-                            pinnedSortModeValue === option.value ? "bg-slate-100 text-slate-900" : "text-slate-700 hover:bg-slate-50"
-                          )}
-                          onClick={() => onPinnedSortModeChange(option.value)}
-                        >
-                          <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                          {pinnedSortModeValue === option.value && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuGroup>
+                    <DropdownMenuSub {...sortSubmenuState("pinned")}>
+                      <DropdownMenuSubTrigger
+                        data-sort-trigger="pinned"
+                        {...sortSubmenuTriggerHandlers("pinned")}
+                        className="flex h-9 w-full items-center gap-2 px-3 text-left text-sm text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
+                      >
+                        <span className="min-w-0 flex-1 truncate">{t("memoList.pinnedSortLabel")}</span>
+                      </DropdownMenuSubTrigger>
+                      <DropdownMenuSubContent
+                        data-sort-section="pinned"
+                        aria-label={t("memoList.pinnedSortLabel")}
+                        className="w-72 bg-card border border-slate-200 rounded-md py-1 shadow-md"
+                      >
+                        {pinnedSortOptions.map((option) => (
+                          <DropdownMenuItem
+                            key={option.value}
+                            className={cn(
+                              "flex h-9 w-full items-center gap-2 px-3 text-left text-sm cursor-pointer outline-none",
+                              pinnedSortModeValue === option.value ? "bg-slate-100 text-slate-900" : "text-slate-700 hover:bg-slate-50"
+                            )}
+                            onClick={() => onPinnedSortModeChange(option.value)}
+                          >
+                            <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                            {pinnedSortModeValue === option.value && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuSubContent>
+                    </DropdownMenuSub>
                     <DropdownMenuSeparator className="my-1 h-px bg-slate-100" />
-                    <DropdownMenuLabel className="px-3 pb-1 pt-1.5 text-xs font-semibold text-slate-400">
-                      {t("memoList.regularSortLabel")}
-                    </DropdownMenuLabel>
                   </>
                 )}
-                <DropdownMenuGroup
-                  data-sort-section="regular"
-                  aria-label={showPinnedSort ? t("memoList.regularSortLabel") : undefined}
-                >
-                  {memoSortOptions.map((option) => (
-                    <DropdownMenuItem
-                      key={option.value}
-                      className={cn(
-                        "flex h-9 w-full items-center gap-2 px-3 text-left text-sm cursor-pointer outline-none",
-                        sortMode === option.value ? "bg-slate-100 text-slate-900" : "text-slate-700 hover:bg-slate-50"
-                      )}
-                      onClick={() => onSortModeChange(option.value)}
-                    >
-                      <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                      {sortMode === option.value && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuGroup>
+                <DropdownMenuSub {...sortSubmenuState("regular")}>
+                  <DropdownMenuSubTrigger
+                    data-sort-trigger="regular"
+                    {...sortSubmenuTriggerHandlers("regular")}
+                    className="flex h-9 w-full items-center gap-2 px-3 text-left text-sm text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
+                  >
+                    <span className="min-w-0 flex-1 truncate">
+                      {showPinnedSort ? t("memoList.regularSortLabel") : t("memoList.sort")}
+                    </span>
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent
+                    data-sort-section="regular"
+                    aria-label={showPinnedSort ? t("memoList.regularSortLabel") : undefined}
+                    className="w-72 bg-card border border-slate-200 rounded-md py-1 shadow-md"
+                  >
+                    {memoSortOptions.map((option) => (
+                      <DropdownMenuItem
+                        key={option.value}
+                        className={cn(
+                          "flex h-9 w-full items-center gap-2 px-3 text-left text-sm cursor-pointer outline-none",
+                          sortMode === option.value ? "bg-slate-100 text-slate-900" : "text-slate-700 hover:bg-slate-50"
+                        )}
+                        onClick={() => onSortModeChange(option.value)}
+                      >
+                        <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                        {sortMode === option.value && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
               </DropdownMenuContent>
             </DropdownMenu>
 
@@ -1849,7 +1905,7 @@ export const MemoListPane = ({
           are not offset by the memo pane's backdrop-filter containing block. */}
       {memoContextMenu && typeof document !== "undefined" ? createPortal(
         <div style={{ position: "fixed", left: memoContextMenu.x, top: memoContextMenu.y, zIndex: 100 }}>
-          <DropdownMenu modal={false} open={true} onOpenChange={(open) => { if (!open) setMemoContextMenu(null); }}>
+          <DropdownMenu modal={false} open={true} onOpenChange={(open) => { if (!open) { setMemoContextMenu(null); closeSortSubmenu(); } }}>
             <DropdownMenuTrigger asChild>
               <span className="sr-only" />
             </DropdownMenuTrigger>
@@ -1857,7 +1913,7 @@ export const MemoListPane = ({
               ref={(el) => alignContextMenuToPoint(el, { x: memoContextMenu.x, y: memoContextMenu.y })}
               align="start"
               onCloseAutoFocus={(event) => event.preventDefault()}
-              className="max-h-[min(26rem,70vh)] w-56 max-w-[calc(100vw-1.5rem)] overflow-y-auto bg-card border border-slate-200 rounded-md py-1 shadow-md duration-0 data-[state=open]:animate-none data-[state=closed]:animate-none"
+              className="max-h-[min(26rem,70vh)] w-64 max-w-[calc(100vw-1.5rem)] overflow-y-auto bg-card border border-slate-200 rounded-md py-1 shadow-md duration-0 data-[state=open]:animate-none data-[state=closed]:animate-none"
               data-memo-actions-menu
             >
               <DropdownMenuSub>
@@ -1945,65 +2001,72 @@ export const MemoListPane = ({
                   ))}
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger
-                  className="flex h-9 w-full items-center gap-2 px-3 text-left text-sm text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
-                >
-                  <ArrowDownWideNarrow className="h-4 w-4" />
-                  <span className="min-w-0 flex-1 truncate">{t("memoList.sort")}</span>
-                  <span className="text-xs text-slate-400 font-normal">{activeSortLabel}</span>
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="w-72 bg-card border border-slate-200 rounded-md py-1 shadow-md">
-                  {showPinnedSort && (
-                    <>
-                      <DropdownMenuLabel className="px-3 pb-1 pt-1.5 text-xs font-semibold text-slate-400">
-                        {t("memoList.pinnedSortLabel")}
-                      </DropdownMenuLabel>
-                      <DropdownMenuGroup data-sort-section="pinned" aria-label={t("memoList.pinnedSortLabel")}>
-                        {pinnedSortOptions.map((option) => (
-                          <DropdownMenuItem
-                            key={option.value}
-                            className={cn(
-                              "flex h-9 w-full items-center justify-between gap-2 px-3 text-left text-sm cursor-pointer outline-none",
-                              pinnedSortModeValue === option.value ? "bg-slate-100 font-medium text-slate-900" : "text-slate-700 hover:bg-slate-50"
-                            )}
-                            onClick={() => {
-                              setMemoContextMenu(null);
-                              onPinnedSortModeChange(option.value);
-                            }}
-                          >
-                            <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                            {pinnedSortModeValue === option.value && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}
-                          </DropdownMenuItem>
-                        ))}
-                      </DropdownMenuGroup>
-                      <DropdownMenuSeparator className="my-1 h-px bg-slate-100" />
-                      <DropdownMenuLabel className="px-3 pb-1 pt-1.5 text-xs font-semibold text-slate-400">
-                        {t("memoList.regularSortLabel")}
-                      </DropdownMenuLabel>
-                    </>
-                  )}
-                  <DropdownMenuGroup
-                    data-sort-section="regular"
-                    aria-label={showPinnedSort ? t("memoList.regularSortLabel") : undefined}
+              {showPinnedSort && (
+                <DropdownMenuSub {...sortSubmenuState("pinned")}>
+                  <DropdownMenuSubTrigger
+                    data-sort-trigger="pinned"
+                    {...sortSubmenuTriggerHandlers("pinned")}
+                    className="flex h-9 w-full items-center gap-2 px-3 text-left text-sm text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
                   >
-                    {memoSortOptions.map((option) => (
+                    <Star className="h-4 w-4" />
+                    <span className="min-w-0 flex-1 truncate">{t("memoList.pinnedSortLabel")}</span>
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent
+                    data-sort-section="pinned"
+                    aria-label={t("memoList.pinnedSortLabel")}
+                    className="w-72 bg-card border border-slate-200 rounded-md py-1 shadow-md"
+                  >
+                    {pinnedSortOptions.map((option) => (
                       <DropdownMenuItem
                         key={option.value}
                         className={cn(
                           "flex h-9 w-full items-center justify-between gap-2 px-3 text-left text-sm cursor-pointer outline-none",
-                          sortMode === option.value ? "bg-slate-100 font-medium text-slate-900" : "text-slate-700 hover:bg-slate-50"
+                          pinnedSortModeValue === option.value ? "bg-slate-100 font-medium text-slate-900" : "text-slate-700 hover:bg-slate-50"
                         )}
                         onClick={() => {
                           setMemoContextMenu(null);
-                          onSortModeChange(option.value);
+                          onPinnedSortModeChange(option.value);
                         }}
                       >
                         <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                        {sortMode === option.value && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}
+                        {pinnedSortModeValue === option.value && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}
                       </DropdownMenuItem>
                     ))}
-                  </DropdownMenuGroup>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              )}
+              <DropdownMenuSub {...sortSubmenuState("regular")}>
+                <DropdownMenuSubTrigger
+                  data-sort-trigger="regular"
+                  {...sortSubmenuTriggerHandlers("regular")}
+                  className="flex h-9 w-full items-center gap-2 px-3 text-left text-sm text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
+                >
+                  <ArrowDownWideNarrow className="h-4 w-4" />
+                  <span className="min-w-0 flex-1 truncate">
+                    {showPinnedSort ? t("memoList.regularSortLabel") : t("memoList.sort")}
+                  </span>
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent
+                  data-sort-section="regular"
+                  aria-label={showPinnedSort ? t("memoList.regularSortLabel") : undefined}
+                  className="w-72 bg-card border border-slate-200 rounded-md py-1 shadow-md"
+                >
+                  {memoSortOptions.map((option) => (
+                    <DropdownMenuItem
+                      key={option.value}
+                      className={cn(
+                        "flex h-9 w-full items-center justify-between gap-2 px-3 text-left text-sm cursor-pointer outline-none",
+                        sortMode === option.value ? "bg-slate-100 font-medium text-slate-900" : "text-slate-700 hover:bg-slate-50"
+                      )}
+                      onClick={() => {
+                        setMemoContextMenu(null);
+                        onSortModeChange(option.value);
+                      }}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                      {sortMode === option.value && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}
+                    </DropdownMenuItem>
+                  ))}
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
               <DropdownMenuSub>

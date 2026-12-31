@@ -203,7 +203,7 @@ describe("memo sort menu in Chromium", () => {
   // Browser binaries are optional in the normal unit gate. Execute explicitly:
   // EDGE_EVER_MEMO_SORT_BROWSER_TEST=1 bun test apps/web/src/lib/app-helpers.memo-sort.test.mjs
   const browserTest = process.env.EDGE_EVER_MEMO_SORT_BROWSER_TEST === "1" ? test : test.skip;
-  browserTest("desktop menu visibly exposes every direction without truncating labels", async () => {
+  browserTest("desktop menu nests pinned and other sorts in hover submenus without truncating labels", async () => {
     const fixture = await openMemoSortFixture();
     try {
       const { page } = fixture;
@@ -213,22 +213,45 @@ describe("memo sort menu in Chromium", () => {
       await page.keyboard.press("Shift+Tab");
       await page.keyboard.press("Tab");
       expect(await trigger.evaluate((element) => document.activeElement === element)).toBe(true);
-      await page.getByRole("tooltip", { name: "Sort: Recently updated (Descending)", exact: true }).waitFor();
+      await page.getByRole("tooltip", { name: "Sort: Recently updated (Descending)", exact: true }).waitFor({ timeout: 15000 });
       await trigger.click();
-      const menu = page.getByRole("menu");
+      const menu = page.locator('[role="menu"]:has([data-sort-trigger])');
       await menu.waitFor();
-      expect(await menu.locator('[data-sort-section="pinned"] [role="menuitem"]').count()).toBe(7);
-      expect(await menu.locator('[data-sort-section="regular"] [role="menuitem"]').count()).toBe(6);
-      expect(await menu.locator("span").evaluateAll((labels) => labels.every((label) => label.scrollWidth <= label.clientWidth))).toBe(true);
+      expect(await menu.locator("[data-sort-trigger]").count()).toBe(2);
+      expect(await menu.locator('[role="menuitem"]:not([aria-haspopup])').count()).toBe(0);
+      const pinnedSubmenu = page.locator('[data-sort-section="pinned"]');
+      const regularSubmenu = page.locator('[data-sort-section="regular"]');
+      await menu.locator('[data-sort-trigger="pinned"]').hover();
+      await pinnedSubmenu.waitFor();
+      expect(await pinnedSubmenu.locator('[role="menuitem"]').count()).toBe(7);
+      expect(await pinnedSubmenu.locator("svg.text-emerald-600").count()).toBe(1);
+      expect(await pinnedSubmenu.locator("span").evaluateAll((labels) => labels.every((label) => label.scrollWidth <= label.clientWidth))).toBe(true);
+      await menu.locator('[data-sort-trigger="regular"]').hover();
+      await regularSubmenu.waitFor();
+      await page.waitForFunction(() => !document.querySelector('[data-sort-section="pinned"]'));
+      expect(await regularSubmenu.locator('[role="menuitem"]').count()).toBe(6);
+      expect(await regularSubmenu.locator("svg.text-emerald-600").count()).toBe(1);
+      expect(await regularSubmenu.locator("span").evaluateAll((labels) => labels.every((label) => label.scrollWidth <= label.clientWidth))).toBe(true);
       for (const mode of sortModes) {
         const index = sortModes.indexOf(mode);
-        if (index > 0) await trigger.click();
-        await page.getByRole("menu").locator('[data-sort-section="regular"] [role="menuitem"]').nth(index).click();
-        await page.getByRole("menu").waitFor({ state: "hidden" });
+        if (index > 0) {
+          await trigger.click();
+          await page.locator('[data-sort-trigger="regular"]').waitFor();
+          await page.locator('[data-sort-trigger="regular"]').hover();
+          await regularSubmenu.waitFor();
+        }
+        await regularSubmenu.locator('[role="menuitem"]').nth(index).click();
+        await page.waitForFunction(() => !document.querySelector('[role="menu"]'));
         await page.waitForFunction((value) => document.querySelector("#sort-mode").textContent === value, mode);
       }
       expect(await page.evaluate(() => window.sortEvents)).toEqual(sortModes);
       expect(await page.evaluate(() => document.querySelector("#pinned-sort-mode").textContent)).toBe("drag");
+      await trigger.click();
+      await page.locator('[data-sort-trigger="pinned"]').hover();
+      await pinnedSubmenu.waitFor();
+      await pinnedSubmenu.locator('[role="menuitem"]').nth(1).click();
+      await page.waitForFunction(() => document.querySelector("#pinned-sort-mode").textContent === "updated-desc");
+      expect(await page.evaluate(() => window.pinnedSortEvents)).toEqual(["updated-desc"]);
       expect(fixture.errors).toEqual([]);
       expect(fixture.unexpectedRequests).toEqual([]);
     } finally {
@@ -265,7 +288,7 @@ describe("memo sort menu in Chromium", () => {
     }
   }, 60000);
 
-  browserTest("context submenu visibly exposes both directions and selects the requested mode", async () => {
+  browserTest("context sort submenus expose both sections and select the requested mode", async () => {
     const fixture = await openMemoSortFixture();
     try {
       const { page } = fixture;
@@ -274,16 +297,28 @@ describe("memo sort menu in Chromium", () => {
         theme: null, status: null, isPinned: false, isArchived: false, isDeleted: false, revision: 1,
         createdAt: "2026-08-01T00:00:00.000Z", updatedAt: "2026-08-02T00:00:00.000Z", deletedAt: null,
       }]));
+      const contextMenu = page.locator("[data-memo-actions-menu]");
       await page.locator('[data-memo-id="sort-memo"] button').first().click({ button: "right" });
-      await page.locator('[data-memo-actions-menu] [role="menuitem"][aria-haspopup="menu"]').filter({ hasText: "Sort" }).hover();
-      const options = page.locator('[data-sort-section="regular"] [role="menuitem"]:not([aria-haspopup])');
+      await contextMenu.waitFor();
+      expect(await contextMenu.locator("[data-sort-trigger]").count()).toBe(2);
+      await contextMenu.locator('[data-sort-trigger="regular"]').hover();
+      const options = page.locator('[data-sort-section="regular"] [role="menuitem"]');
       await options.nth(5).waitFor();
       expect(await options.count()).toBe(6);
-      expect(await page.locator('[data-sort-section="pinned"] [role="menuitem"]:not([aria-haspopup])').count()).toBe(7);
       expect(await options.locator("span").evaluateAll((labels) => labels.every((label) => label.scrollWidth <= label.clientWidth))).toBe(true);
       await options.nth(5).click();
       await page.waitForFunction(() => document.querySelector("#sort-mode").textContent === "title-desc");
       expect(await page.evaluate(() => window.sortEvents)).toEqual(["title-desc"]);
+
+      await page.locator('[data-memo-id="sort-memo"] button').first().click({ button: "right" });
+      await contextMenu.locator('[data-sort-trigger="pinned"]').hover();
+      const pinnedOptions = page.locator('[data-sort-section="pinned"] [role="menuitem"]');
+      await pinnedOptions.nth(5).waitFor();
+      expect(await pinnedOptions.count()).toBe(7);
+      expect(await pinnedOptions.locator("span").evaluateAll((labels) => labels.every((label) => label.scrollWidth <= label.clientWidth))).toBe(true);
+      await pinnedOptions.nth(5).click();
+      await page.waitForFunction(() => document.querySelector("#pinned-sort-mode").textContent === "title-asc");
+      expect(await page.evaluate(() => window.pinnedSortEvents)).toEqual(["title-asc"]);
       expect(fixture.errors).toEqual([]);
     } finally {
       await fixture.close();
