@@ -22,6 +22,7 @@ import {
   recordCheckpointRun,
   RELEASE_WORKFLOWS,
   RELEASE_VALIDATIONS,
+  resolveGithubAndroidReleaseAsset,
   resolveReleasePlans,
   resolveReleaseVersion,
   reusedAssetMatches,
@@ -708,6 +709,42 @@ describe("release automation", () => {
     expect(
       reusedAssetMatches(previous, [{ ...previous[0], digest: "sha256:def" }], "app.apk"),
     ).toBe(false);
+  });
+
+  test("a reused GitHub Android APK keeps its original filename and version", () => {
+    expect(resolveGithubAndroidReleaseAsset({
+      tag: "v1.129.1",
+      releaseVersion: "1.129.1",
+      mobileRebuild: false,
+      previousAssets: [
+        { name: "EdgeEver-1.129.0-windows-x64.exe", size: 1, digest: "sha256:aaa" },
+        { name: "edgeever-android-v1.129.0-arm64-v8a.apk", size: 2, digest: "sha256:bbb" },
+      ],
+    })).toEqual({
+      assetName: "edgeever-android-v1.129.0-arm64-v8a.apk",
+      version: "1.129.0",
+    });
+  });
+
+  test("a rebuilt GitHub Android APK uses the new tag name and version", () => {
+    expect(resolveGithubAndroidReleaseAsset({
+      tag: "v1.129.1",
+      releaseVersion: "1.129.1",
+      mobileRebuild: true,
+      previousAssets: [],
+    })).toEqual({
+      assetName: "edgeever-android-v1.129.1-arm64-v8a.apk",
+      version: "1.129.1",
+    });
+  });
+
+  test("reusing the GitHub Android APK fails closed without a previous APK", () => {
+    expect(() => resolveGithubAndroidReleaseAsset({
+      tag: "v1.129.1",
+      releaseVersion: "1.129.1",
+      mobileRebuild: false,
+      previousAssets: [],
+    })).toThrow("missing the Android APK");
   });
 
   test("selects the DMG matching the current Mac architecture", () => {

@@ -388,6 +388,30 @@ export const resolveReleasePlans = ({
 export const androidReleaseAssetName = (tag) =>
   `edgeever-android-${tag}-arm64-v8a.apk`;
 
+// A reused Android asset keeps the filename and binary from the last published
+// APK (AGENTS.md forbids renaming reused release assets just to match a new
+// version). Only a native rebuild produces an APK named after the new tag.
+export const resolveGithubAndroidReleaseAsset = ({
+  tag,
+  releaseVersion,
+  mobileRebuild,
+  previousAssets,
+}) => {
+  if (mobileRebuild) {
+    return { assetName: androidReleaseAssetName(tag), version: releaseVersion };
+  }
+  const previousApk = previousAssets.find((asset) =>
+    /^edgeever-android-v.*-arm64-v8a\.apk$/.test(asset.name)
+  );
+  const previousVersion = previousApk
+    ? /^edgeever-android-v(.+)-arm64-v8a\.apk$/.exec(previousApk.name)?.[1]
+    : null;
+  if (!previousApk || !previousVersion) {
+    throw new Error("Latest published Release is missing the Android APK required for reuse.");
+  }
+  return { assetName: previousApk.name, version: previousVersion };
+};
+
 export const parseAndroidApkBadging = (output) => {
   const text = String(output);
   const match = /^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'/m.exec(text);
@@ -1347,11 +1371,11 @@ export const FORK_ANDROID_UPLOAD_SIGNER_SHA256 =
 const verifyDraftGithubAndroidApk = ({
   repository,
   tag,
+  assetName = androidReleaseAssetName(tag),
   version,
   versionCode,
   signerSha256 = FORK_ANDROID_UPLOAD_SIGNER_SHA256,
 }) => {
-  const assetName = androidReleaseAssetName(tag);
   const temporaryDirectory = mkdtempSync(join(tmpdir(), "edgeever-android-apk-"));
   try {
     run("gh", [
@@ -1405,8 +1429,14 @@ const verifyDraftGithubAndroidApk = ({
 // it to the Draft. The fork has no self-hosted Android runner, so the release
 // must fail closed when the artifact is missing instead of publishing a stale
 // binary.
-const ensureGithubAndroidDraftApk = async ({ repository, tag, rebuild, version, versionCode }) => {
-  const assetName = androidReleaseAssetName(tag);
+const ensureGithubAndroidDraftApk = async ({
+  repository,
+  tag,
+  assetName = androidReleaseAssetName(tag),
+  rebuild,
+  version,
+  versionCode,
+}) => {
   const draftAssets = ghJson([
     "release", "view", tag, "--repo", repository, "--json", "assets",
   ]).assets;
@@ -1771,6 +1801,15 @@ const releaseMain = async (options) => {
     return;
   }
 
+  const githubAndroidAsset = options.githubAndroid
+    ? resolveGithubAndroidReleaseAsset({
+        tag,
+        releaseVersion,
+        mobileRebuild: mobilePlan.rebuild,
+        previousAssets: latestRelease.assets,
+      })
+    : null;
+
   if (desktopPlan.rebuild) {
     assertWindowsUpdateSigningKey({
       privateKeyPath: process.env.EDGE_EVER_WINDOWS_UPDATE_SIGNING_KEY,
@@ -1941,8 +1980,9 @@ const releaseMain = async (options) => {
     ? ensureGithubAndroidDraftApk({
         repository: options.repository,
         tag,
+        assetName: githubAndroidAsset.assetName,
         rebuild: mobilePlan.rebuild,
-        version: releaseVersion,
+        version: githubAndroidAsset.version,
         versionCode: readJson("apps/mobile/app.json").expo.android.versionCode,
       })
     : Promise.resolve();
@@ -2024,7 +2064,8 @@ const releaseMain = async (options) => {
     verifyDraftGithubAndroidApk({
       repository: options.repository,
       tag,
-      version: releaseVersion,
+      assetName: githubAndroidAsset.assetName,
+      version: githubAndroidAsset.version,
       versionCode: readJson("apps/mobile/app.json").expo.android.versionCode,
     });
   }
