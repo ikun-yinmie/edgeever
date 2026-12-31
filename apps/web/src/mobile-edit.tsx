@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import { MobileStandaloneTiptapEditor } from "@/components/MobileStandaloneTiptapEditor";
 import { InstanceAnnouncementNotice } from "@/components/InstanceAnnouncementNotice";
+import { ReleaseUpdateNotice } from "@/components/ReleaseUpdateNotice";
 import { getStandaloneMobileEditorScope } from "@/lib/mobile-editor";
 import "./styles/globals.css";
 import { initializeTheme } from "@/components/ThemeProvider";
@@ -92,6 +93,7 @@ const MobileEditorApp = () => {
       <QueryClientProvider client={queryClient}>
         <MobileStandaloneTiptapEditor />
         <InstanceAnnouncementNotice scope={getStandaloneMobileEditorScope() ?? "standalone"} />
+        <ReleaseUpdateNotice surface="workspace" />
       </QueryClientProvider>
     </MobileEditorErrorBoundary>
   );

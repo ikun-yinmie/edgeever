@@ -16,6 +16,11 @@ describe("instance release metadata", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual(releaseSummary);
+    expect(await response.json()).toEqual({
+      ...releaseSummary,
+      build: "unknown",
+      releaseKey: `${releaseSummary.version}:unknown`,
+      releasedAt: null,
+    });
   });
 });

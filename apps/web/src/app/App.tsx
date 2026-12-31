@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Navigate, Route, Routes, useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
-import { PwaUpdateNotice } from "@/components/PwaUpdateNotice";
+import { ReleaseUpdateNotice } from "@/components/ReleaseUpdateNotice";
 import { PwaInstallProvider } from "@/components/PwaInstallContext";
 import { PwaIosPrompt } from "@/components/PwaIosPrompt";
 import { Button } from "@/components/ui/button";
@@ -399,8 +399,8 @@ export const App = () => {
     <TooltipProvider delayDuration={0} skipDelayDuration={0}>
       <PwaInstallProvider>
         <Routes>
-          <Route path="/share/:token" element={<Suspense fallback={<AuthLoadingScreen />}><PublicSharePage /></Suspense>} />
-          <Route path="/share/:token/linked/:memoId" element={<Suspense fallback={<AuthLoadingScreen />}><PublicLinkedSharePage /></Suspense>} />
+          <Route path="/share/:token" element={<><Suspense fallback={<AuthLoadingScreen />}><PublicSharePage /></Suspense><ReleaseUpdateNotice surface="share" /></>} />
+          <Route path="/share/:token/linked/:memoId" element={<><Suspense fallback={<AuthLoadingScreen />}><PublicLinkedSharePage /></Suspense><ReleaseUpdateNotice surface="share" /></>} />
           <Route path={EVERNOTE_MIGRATION_PATH} element={<EvernoteMigrationRoute />} />
           <Route path="/" element={<AuthenticatedWorkspace />} />
           <Route path={ADMIN_CONSOLE_PATH} element={<AdminConsoleRoute />} />
@@ -412,7 +412,6 @@ export const App = () => {
           <Route path="/execution-center" element={<AuthenticatedWorkspace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
-        <PwaUpdateNotice />
         <PwaIosPrompt />
       </PwaInstallProvider>
     </TooltipProvider>

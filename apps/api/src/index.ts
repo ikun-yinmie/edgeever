@@ -49,6 +49,8 @@ import {
 import { sha256, sha256Bytes } from "./hash-utils";
 import { INSTANCE_BUILD_ID } from "./instance-build";
 import { resolveInstanceDeploymentMetadata } from "./instance-deployment";
+import { registerReleaseNoticeRoutes } from "./release-notice-routes";
+import { getReleaseMetadata } from "./release-notice-service";
 import type {
   DatabaseAdapter,
   PreparedStatementAdapter,
@@ -186,7 +188,10 @@ app.use(
   })
 );
 
-app.get("/api/release", (c) => c.json(releaseSummary));
+app.get("/api/release", async (c) => {
+  const metadata = await getReleaseMetadata(c.env.storage?.db);
+  return c.json({ ...releaseSummary, ...metadata });
+});
 
 const getAppliedMigration = async (env: Bindings) => {
   try {
@@ -211,6 +216,9 @@ const getActiveObjectStorageProvider = async (env: Bindings) => {
 };
 
 app.get("/api/health", async (c) => {
+  // The Docker healthcheck runs every 30 seconds, so this also pins the
+  // deployment's announcement window close to the actual rollout time.
+  await getReleaseMetadata(c.env.storage?.db);
   const authMode = await getInstanceAuthMode(c.env, true);
 
   if (authMode === "unconfigured") {
@@ -254,6 +262,7 @@ app.get("/api/health", async (c) => {
 app.get("/api/openapi.json", (c) => c.json(apiProbe));
 
 registerPublicShareRoutes(app);
+registerReleaseNoticeRoutes(app);
 
 registerAuthRoutes(app, {
   authenticateRequest: (...args) => authenticateRequest(...args),

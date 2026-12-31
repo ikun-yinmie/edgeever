@@ -17,23 +17,18 @@ test.beforeAll(async () => {
       resolveDir: process.cwd(), loader: "tsx", contents: `
         import React, { useEffect } from 'react';
         import { createRoot } from 'react-dom/client';
+        import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
         import { BrowserRouter, useNavigate, useLocation } from 'react-router';
         import i18next from 'i18next';
         import { I18nextProvider } from 'react-i18next';
         import { zhCN } from './apps/web/src/i18n/resources/zh-CN';
         import { enUS } from './apps/web/src/i18n/resources/en-US';
         import { ja } from './apps/web/src/i18n/resources/ja';
-        import { PwaUpdateNotice } from './apps/web/src/components/PwaUpdateNotice';
+        import { ReleaseUpdateNotice } from './apps/web/src/components/ReleaseUpdateNotice';
         import { emitPwaUpdateNotice, registerServiceWorkerApplication } from './apps/web/src/lib/pwa-update-notice';
         import { safeRefreshRegistry, RefreshBlockedError } from './apps/web/src/lib/safe-refresh';
         import './apps/web/src/styles/globals.css';
         const params = new URLSearchParams(location.search);
-        const versionRequests = [];
-        const browserFetch = window.fetch.bind(window);
-        window.fetch = (input, options) => {
-          if (input === '/api/release') versionRequests.push({ cache: options?.cache, credentials: options?.credentials });
-          return browserFetch(input, options);
-        };
         const audit = () => JSON.parse(sessionStorage.getItem('update-audit') || '{"worker":0,"guard":0,"checkpoint":0}');
         const count = key => { const state = audit(); state[key]++; sessionStorage.setItem('update-audit', JSON.stringify(state)); };
         let workerFailure = params.has('worker-failure');
@@ -63,15 +58,17 @@ test.beforeAll(async () => {
           useEffect(() => {
             window.updateNoticeFixture = {
               announce: () => emitPwaUpdateNotice({ kind: 'reload-required' }),
-              audit, navigate, versionRequests, releaseWorker: () => releaseWorker?.(),
+              audit, navigate, releaseWorker: () => releaseWorker?.(),
               setConflict: value => { conflict = value; },
               setWorkerFailure: value => { workerFailure = value; },
               setLocale: value => locale.changeLanguage(value),
             };
           }, [navigate]);
-          return <><main><h1>{path.startsWith('/share/') ? 'Read-only share fixture' : 'Workspace fixture'}</h1></main><PwaUpdateNotice /></>;
+          if (path === '/login') return <main><h1>Login fixture</h1></main>;
+          return <><main><h1>{path.startsWith('/share/') ? 'Read-only share fixture' : 'Workspace fixture'}</h1></main><ReleaseUpdateNotice surface={path.startsWith('/share/') ? 'share' : 'workspace'} /></>;
         };
-        createRoot(document.querySelector('#root')).render(<I18nextProvider i18n={locale}><BrowserRouter><Host /></BrowserRouter></I18nextProvider>);
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 0, staleTime: 0 } } });
+        createRoot(document.querySelector('#root')).render(<QueryClientProvider client={queryClient}><I18nextProvider i18n={locale}><BrowserRouter><Host /></BrowserRouter></I18nextProvider></QueryClientProvider>);
       `,
     },
     bundle: true, write: false, format: "esm", platform: "browser", outdir: "pwa-notice-fixture", jsx: "automatic",
@@ -84,7 +81,7 @@ test.beforeAll(async () => {
   const script = outputFiles.find(file => file.path.endsWith(".js"))!.text;
   const rawCss = outputFiles.find(file => file.path.endsWith(".css"))!.text;
   const css = (await postcss([tailwindcss({ ...webTailwind, content: [
-    "./apps/web/src/components/PwaUpdateNotice.tsx", "./apps/web/src/components/ui/button.tsx",
+    "./apps/web/src/components/ReleaseUpdateNotice.tsx", "./apps/web/src/components/ui/button.tsx",
   ] })]).process(rawCss, { from: undefined })).css;
   server = createServer((request, response) => {
     response.setHeader("Cache-Control", "no-store");
@@ -107,19 +104,46 @@ test.afterAll(async () => {
   if (server) await new Promise<void>((done, reject) => server.close(error => error ? reject(error) : done()));
 });
 
-const openNotice = async (page: Page, path: string, release: unknown = { version: "1.120.0", changes: { "en-US": ["Fixture update"] } }) => {
+const defaultStatus = () => ({
+  release: {
+    version: "1.120.0",
+    build: "fixture-new-build",
+    releaseKey: "1.120.0:fixture-new-build",
+    releasedAt: new Date().toISOString(),
+  },
+  active: true,
+  remainingMs: 60_000,
+  windowMs: 3 * 60 * 60 * 1000,
+  authenticated: true,
+  seen: false,
+});
+
+const openFixture = async (
+  page: Page,
+  path: string,
+  options: { status?: ReturnType<typeof defaultStatus> | null } = {},
+) => {
   const errors: string[] = [];
   const unexpected: string[] = [];
+  const state = {
+    status: options.status === undefined ? defaultStatus() : options.status,
+    seenPosts: 0,
+  };
   page.on("pageerror", error => errors.push(error.message));
   await page.route("**/*", route => {
     const request = route.request(), target = new URL(request.url());
-    if (target.origin !== url || request.method() !== "GET") {
-      unexpected.push(`${request.method()} ${target.pathname}`);
+    if (target.origin !== url) {
+      unexpected.push(`${request.method()} ${target.origin}`);
       return route.abort("blockedbyclient");
     }
-    if (target.pathname === "/api/release") {
-      expect(request.headers()["authorization"]).toBeUndefined();
-      return release === null ? route.fulfill({ status: 503, json: { error: "unavailable" } }) : route.fulfill({ json: release });
+    if (target.pathname === "/api/v1/release-notice" && request.method() === "GET") {
+      if (!state.status) return route.fulfill({ status: 503, json: { error: { code: "unavailable" } } });
+      return route.fulfill({ json: state.status });
+    }
+    if (target.pathname === "/api/v1/release-notice/seen" && request.method() === "POST") {
+      state.seenPosts++;
+      if (state.status) state.status = { ...state.status, seen: true };
+      return route.fulfill({ json: { ok: true } });
     }
     if (target.pathname.startsWith("/api/")) {
       unexpected.push(`${request.method()} ${target.pathname}`);
@@ -129,20 +153,24 @@ const openNotice = async (page: Page, path: string, release: unknown = { version
   });
   await page.goto(`${url}${path}`);
   await expect.poll(() => page.evaluate(() => Boolean((window as any).updateNoticeFixture))).toBe(true);
-  await page.evaluate(() => (window as any).updateNoticeFixture.announce());
+  return { state, errors, unexpected };
+};
+
+const openNotice = async (page: Page, path: string) => {
+  const fixture = await openFixture(page, path);
   const notice = page.getByRole("status");
   await expect(notice).toContainText("新版本已就绪");
-  return { notice, errors, unexpected };
+  return { notice, ...fixture };
 };
 const audit = (page: Page) => page.evaluate(() => JSON.parse(sessionStorage.getItem("update-audit") || "null"));
 
 test("shows both the running version and the available instance version", async ({ page }) => {
-  const { notice, errors, unexpected } = await openNotice(page, "/");
+  const { notice, errors, unexpected, state } = await openNotice(page, "/");
   await expect(notice).toContainText("当前版本");
   await expect(notice).toContainText("1.119.0");
   await expect(notice).toContainText("最新版本");
   await expect(notice).toContainText("1.120.0");
-  expect(await page.evaluate(() => (window as any).updateNoticeFixture.versionRequests)).toEqual([{ cache: "no-store", credentials: "omit" }]);
+  await expect.poll(() => state.seenPosts).toBe(1);
   expect(errors).toEqual([]);
   expect(unexpected).toEqual([]);
 });
@@ -191,18 +219,33 @@ test("worker activation failure is not reported as a note save/sync failure", as
   expect(unexpected).toEqual([]);
 });
 
-for (const invalid of [null, {}, { version: "" }, { version: "not-a-version" }]) {
-  test(`unavailable or malformed version ${JSON.stringify(invalid)} does not block a share refresh`, async ({ page }) => {
-    const { notice, errors, unexpected } = await openNotice(page, "/share/fixture-token", invalid);
-    await expect(notice).toContainText("暂时无法获取");
-    await expect(notice).toContainText("1.119.0");
-    const before = await page.evaluate(() => performance.timeOrigin);
-    await notice.getByRole("button", { name: "立即刷新", exact: true }).click();
-    await expect.poll(() => page.evaluate(() => performance.timeOrigin)).not.toBe(before);
-    expect(errors).toEqual([]);
-    expect(unexpected).toEqual([]);
-  });
-}
+test("unavailable release status never shows a notice", async ({ page }) => {
+  const { errors, unexpected } = await openFixture(page, "/", { status: null });
+  await page.waitForTimeout(300);
+  await expect(page.getByRole("status")).toHaveCount(0);
+  expect(errors).toEqual([]);
+  expect(unexpected).toEqual([]);
+});
+
+test("login route never renders the update notice", async ({ page }) => {
+  const { errors, unexpected } = await openFixture(page, "/login");
+  await page.waitForTimeout(200);
+  await expect(page.getByRole("status")).toHaveCount(0);
+  expect(errors).toEqual([]);
+  expect(unexpected).toEqual([]);
+});
+
+test("closing the notice hides it and it does not reappear for the same release", async ({ page }) => {
+  const { notice, errors, unexpected, state } = await openNotice(page, "/");
+  await notice.getByRole("button", { name: "关闭更新通知", exact: true }).click();
+  await expect(notice).toHaveCount(0);
+  await page.evaluate(() => (window as any).updateNoticeFixture.announce());
+  await page.waitForTimeout(200);
+  await expect(page.getByRole("status")).toHaveCount(0);
+  expect(state.seenPosts).toBe(1);
+  expect(errors).toEqual([]);
+  expect(unexpected).toEqual([]);
+});
 
 for (const width of [1280, 390]) for (const theme of ["light", "dark"]) {
   test(`notice fits ${width}px ${theme} and updates locale without remounting`, async ({ page }) => {

@@ -162,6 +162,23 @@ export type InstanceHealth = {
 export type InstanceRelease = {
   version: string;
   changes: Record<string, readonly string[]>;
+  build?: string;
+  releaseKey?: string;
+  releasedAt?: string | null;
+};
+
+export type ReleaseNoticeStatus = {
+  release: {
+    version: string;
+    build: string;
+    releaseKey: string;
+    releasedAt: string | null;
+  };
+  active: boolean;
+  remainingMs: number;
+  windowMs: number;
+  authenticated: boolean;
+  seen: boolean;
 };
 
 export type MemoFilterMode = "all" | "tagged" | "untagged" | "pinned" | MemoStatus | "no-status";
@@ -1169,6 +1186,11 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
     },
 
     getInstanceRelease: () => request<InstanceRelease>("/api/release"),
+
+    getReleaseNotice: () => request<ReleaseNoticeStatus>("/api/v1/release-notice"),
+
+    markReleaseNoticeSeen: () =>
+      request<{ ok: true }>("/api/v1/release-notice/seen", { method: "POST" }),
 
     getSession: () => request<AuthSession>("/api/v1/auth/session"),
 

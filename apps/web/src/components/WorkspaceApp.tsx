@@ -24,6 +24,7 @@ import { LoadingSurface } from "@/components/ui/LoadingSurface";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { MemoListPane, MemoSelectionActionBar } from "./MemoListPane";
 import { InstanceAnnouncementNotice } from "./InstanceAnnouncementNotice";
+import { ReleaseUpdateNotice } from "./ReleaseUpdateNotice";
 import { MemoTabsBar } from "./MemoTabsBar";
 import { MobileBottomNav, MobileNotebookPicker } from "./WorkspaceMobileChrome";
 import { QuickMemoSwitcher } from "./QuickMemoSwitcher";
@@ -3955,6 +3956,7 @@ const WorkspaceAppForUser = ({
   return (
     <WorkspaceMotionProvider>
       <InstanceAnnouncementNotice scope={localDataScope} />
+      <ReleaseUpdateNotice surface="workspace" />
       <div className="edgeever-workspace-shell flex h-[100dvh] overflow-hidden text-slate-950">
       {pullToRefreshVisible && (
         <div

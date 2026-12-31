@@ -21,6 +21,7 @@ export type {
   InstanceAdminSettingsUpdatePayload,
   InstanceHealth,
   InstanceRelease,
+  ReleaseNoticeStatus,
   RegistrationInvite,
   SharedNotebookMemo,
   SharedWithMeGroup,
