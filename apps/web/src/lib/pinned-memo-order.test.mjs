@@ -1,12 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import {
   applyPinnedMemoOrder,
+  isPinnedMemoSortMode,
   loadMemoListPageWithPins,
   movePinnedMemo,
   pinnedMemoOrderStorageKey,
+  pinnedMemoSortStorageKey,
   readPinnedMemoOrder,
+  readPinnedMemoSortMode,
   remapPinnedMemoOrder,
   writePinnedMemoOrder,
+  writePinnedMemoSortMode,
 } from "./pinned-memo-order";
 import { sortMemos } from "./app-helpers";
 
@@ -37,6 +41,35 @@ describe("pinned memo order", () => {
     },
   );
 
+  test.each(["updated-desc", "updated-asc", "created-desc", "created-asc", "title-asc", "title-desc"])(
+    "sorts pinned memos by their own %s mode without touching the regular order",
+    (pinnedSortMode) => {
+      const regular = sortMemos(memos, "updated-desc");
+      const regularIds = ids(regular.filter((memo) => !memo.isPinned));
+      const expectedPinned = ids(sortMemos([a, b, c], pinnedSortMode, false));
+      expect(ids(applyPinnedMemoOrder(regular, emptyOrder, pinnedSortMode))).toEqual([
+        ...expectedPinned, ...regularIds,
+      ]);
+    },
+  );
+
+  test("uses the regular title comparator for pins and keeps a hidden drag order intact", () => {
+    const tricky = [
+      { ...a, id: "space", title: "  alpha" },
+      { ...a, id: "empty", title: "" },
+      { ...a, id: "null-title", title: null },
+      { ...a, id: "lower", title: "alpha" },
+      { ...a, id: "upper", title: "ALPHA" },
+    ];
+    for (const mode of ["title-asc", "title-desc"]) {
+      expect(ids(applyPinnedMemoOrder(tricky, emptyOrder, mode))).toEqual(ids(sortMemos(tricky, mode, false)));
+    }
+
+    const order = movePinnedMemo(memos, emptyOrder, "c", { memoId: "a", side: "before" });
+    expect(ids(applyPinnedMemoOrder(memos, order, "title-asc")).slice(0, 3)).toEqual(["a", "c", "b"]);
+    expect(ids(applyPinnedMemoOrder(memos, order, "drag")).slice(0, 3)).toEqual(["c", "a", "b"]);
+  });
+
   test("preserves the rank of pins hidden by a filter", () => {
     const filtered = [a, c, d];
     const order = movePinnedMemo(filtered, emptyOrder, "a", { memoId: "c", side: "after" });
@@ -59,6 +92,34 @@ describe("pinned memo order", () => {
     const order = movePinnedMemo([datedA, b, c], emptyOrder, "c", { memoId: "b", side: "before" });
     const remapped = remapPinnedMemoOrder(order, new Map([["b", "bb"], ["c", "cc"]]));
     expect(ids(applyPinnedMemoOrder([{ ...b, id: "bb" }, datedA, { ...c, id: "cc" }], remapped))).toEqual(["cc", "bb", "a"]);
+  });
+
+  test("stores the pinned sort mode per workspace, defaults to drag and recovers from invalid data", () => {
+    const previousWindow = globalThis.window;
+    const storage = new Map();
+    globalThis.window = { localStorage: {
+      setItem: (key, value) => storage.set(key, value),
+      getItem: (key) => storage.get(key) ?? null,
+      removeItem: (key) => storage.delete(key),
+    } };
+    try {
+      const account = pinnedMemoSortStorageKey("account");
+      const otherAccount = pinnedMemoSortStorageKey("another-account");
+      expect(readPinnedMemoSortMode(account)).toBe("drag");
+      writePinnedMemoSortMode(account, "title-asc");
+      expect(readPinnedMemoSortMode(account)).toBe("title-asc");
+      expect(readPinnedMemoSortMode(otherAccount)).toBe("drag");
+      storage.set(account, "newest");
+      expect(readPinnedMemoSortMode(account)).toBe("drag");
+      expect(isPinnedMemoSortMode("drag")).toBe(true);
+      expect(isPinnedMemoSortMode("newest")).toBe(false);
+      writePinnedMemoSortMode(account, "created-asc");
+      writePinnedMemoSortMode(account, "drag");
+      expect(storage.has(account)).toBe(false);
+    } finally {
+      if (previousWindow === undefined) delete globalThis.window;
+      else globalThis.window = previousWindow;
+    }
   });
 
   test("stores manual positions per workspace and recovers from invalid data", () => {

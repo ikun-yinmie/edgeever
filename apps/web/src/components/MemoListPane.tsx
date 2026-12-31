@@ -63,7 +63,9 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -82,6 +84,7 @@ import { toggleMobileMemoFilterMode } from "@edgeever/shared/mobile-ui";
 import type {
   MemoFilterMode,
   MemoSortMode,
+  PinnedMemoSortMode,
   MemoListDensity,
   MemoContextMenuState,
   MemoDocumentAction,
@@ -95,6 +98,7 @@ import { canRevealLocalStorage, revealLocalStorage } from "@/lib/desktop-storage
 import {
   getMemoFilterOptions,
   getMemoSortOptions,
+  getPinnedMemoSortOptions,
   getNotebookMoveOptions,
   resolveSelectionMoveTargetNotebookId,
   readMemoListDensityPreference,
@@ -412,8 +416,10 @@ export const MemoListPane = ({
   mobileSearchActive,
   filterMode,
   sortMode,
+  pinnedSortMode,
   onFilterModeChange,
   onSortModeChange,
+  onPinnedSortModeChange,
   onReorderPinnedMemo,
   onLoadMoreMemos,
   onOpenMemo,
@@ -500,8 +506,10 @@ export const MemoListPane = ({
   mobileSearchActive: boolean;
   filterMode: MemoFilterMode;
   sortMode: MemoSortMode;
+  pinnedSortMode: PinnedMemoSortMode;
   onFilterModeChange: (filterMode: MemoFilterMode) => void;
   onSortModeChange: (sortMode: MemoSortMode) => void;
+  onPinnedSortModeChange: (sortMode: PinnedMemoSortMode) => void;
   onReorderPinnedMemo?: (sourceId: string, drop: PinnedMemoDrop) => void;
   onLoadMoreMemos: () => void;
   onOpenMemo: (memoId: string) => void;
@@ -569,6 +577,9 @@ export const MemoListPane = ({
 
   const filterOptions = useMemo(() => getMemoFilterOptions(t), [t]);
   const memoSortOptions = useMemo(() => getMemoSortOptions(t), [t]);
+  const pinnedSortOptions = useMemo(() => getPinnedMemoSortOptions(t), [t]);
+  const pinnedSortModeValue: PinnedMemoSortMode = pinnedSortMode ?? "drag";
+  const showPinnedSort = Boolean(onReorderPinnedMemo);
   const mobileFilterOptions = useMemo(
     () => filterOptions.filter((option) => option.value === "pinned" || option.value === "tagged" || option.value === "untagged"),
     [filterOptions],
@@ -593,7 +604,8 @@ export const MemoListPane = ({
   const [isDesktopList, setIsDesktopList] = useState(isDesktopViewport);
   const pinnedMemoIds = useMemo(() => memos.filter((memo) => memo.isPinned).map((memo) => memo.id), [memos]);
   const canReorderPins = Boolean(onReorderPinnedMemo) && isDesktopList && !readOnly && view !== "trash"
-    && !selectionMode && !multiSelectKeyDown && pinnedMemoIds.length > 1;
+    && !selectionMode && !multiSelectKeyDown && pinnedMemoIds.length > 1
+    && pinnedSortModeValue === "drag";
   const pinnedDragIndex = pinnedDragId ? visibleMemoIds.indexOf(pinnedDragId) : -1;
   useEffect(() => {
     if (pinnedDragId && (!canReorderPins || !pinnedMemoIds.includes(pinnedDragId))) clearPinnedDrag();
@@ -855,7 +867,7 @@ export const MemoListPane = ({
     }, 0);
 
     return () => window.clearTimeout(resetSkipTimer);
-  }, [filterMode, notebook?.id, search, sortMode, view]);
+  }, [filterMode, notebook?.id, pinnedSortModeValue, search, sortMode, view]);
 
   useEffect(() => {
     if (!selectionMode || selectedMemoIds.size === 0) {
@@ -1413,18 +1425,50 @@ export const MemoListPane = ({
                 <TooltipContent>{t("memoList.sortTitle", { label: activeSortLabel })}</TooltipContent>
               </Tooltip>
               <DropdownMenuContent align="start" className="w-72 bg-card border border-slate-200 rounded-md py-1 shadow-md">
-                {memoSortOptions.map((option) => (
-                  <DropdownMenuItem
-                    key={option.value}
-                    className={cn(
-                      "flex h-9 w-full items-center gap-2 px-3 text-left text-sm cursor-pointer outline-none",
-                      sortMode === option.value ? "bg-slate-100 text-slate-900" : "text-slate-700 hover:bg-slate-50"
-                    )}
-                    onClick={() => onSortModeChange(option.value)}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                  </DropdownMenuItem>
-                ))}
+                {showPinnedSort && (
+                  <>
+                    <DropdownMenuLabel className="px-3 pb-1 pt-1.5 text-xs font-semibold text-slate-400">
+                      {t("memoList.pinnedSortLabel")}
+                    </DropdownMenuLabel>
+                    <DropdownMenuGroup data-sort-section="pinned" aria-label={t("memoList.pinnedSortLabel")}>
+                      {pinnedSortOptions.map((option) => (
+                        <DropdownMenuItem
+                          key={option.value}
+                          className={cn(
+                            "flex h-9 w-full items-center gap-2 px-3 text-left text-sm cursor-pointer outline-none",
+                            pinnedSortModeValue === option.value ? "bg-slate-100 text-slate-900" : "text-slate-700 hover:bg-slate-50"
+                          )}
+                          onClick={() => onPinnedSortModeChange(option.value)}
+                        >
+                          <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                          {pinnedSortModeValue === option.value && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuGroup>
+                    <DropdownMenuSeparator className="my-1 h-px bg-slate-100" />
+                    <DropdownMenuLabel className="px-3 pb-1 pt-1.5 text-xs font-semibold text-slate-400">
+                      {t("memoList.regularSortLabel")}
+                    </DropdownMenuLabel>
+                  </>
+                )}
+                <DropdownMenuGroup
+                  data-sort-section="regular"
+                  aria-label={showPinnedSort ? t("memoList.regularSortLabel") : undefined}
+                >
+                  {memoSortOptions.map((option) => (
+                    <DropdownMenuItem
+                      key={option.value}
+                      className={cn(
+                        "flex h-9 w-full items-center gap-2 px-3 text-left text-sm cursor-pointer outline-none",
+                        sortMode === option.value ? "bg-slate-100 text-slate-900" : "text-slate-700 hover:bg-slate-50"
+                      )}
+                      onClick={() => onSortModeChange(option.value)}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                      {sortMode === option.value && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
               </DropdownMenuContent>
             </DropdownMenu>
 
@@ -1764,7 +1808,9 @@ export const MemoListPane = ({
                       selectionMode={selectionMode}
                       readOnly={readOnly}
                       listDensity={listDensity}
-                      sortMode={view === "trash" ? "updated-desc" : sortMode}
+                      sortMode={view === "trash" ? "updated-desc" : memo.isPinned
+                        ? (pinnedSortModeValue === "drag" ? sortMode : pinnedSortModeValue)
+                        : sortMode}
                       multiSelectKeyDown={multiSelectKeyDown}
                       onOpen={() => onOpenMemo(memo.id)}
                       onPrefetch={onPrefetchMemo ? () => onPrefetchMemo(memo.id) : undefined}
@@ -1908,22 +1954,56 @@ export const MemoListPane = ({
                   <span className="text-xs text-slate-400 font-normal">{activeSortLabel}</span>
                 </DropdownMenuSubTrigger>
                 <DropdownMenuSubContent className="w-72 bg-card border border-slate-200 rounded-md py-1 shadow-md">
-                  {memoSortOptions.map((option) => (
-                    <DropdownMenuItem
-                      key={option.value}
-                      className={cn(
-                        "flex h-9 w-full items-center justify-between gap-2 px-3 text-left text-sm cursor-pointer outline-none",
-                        sortMode === option.value ? "bg-slate-100 font-medium text-slate-900" : "text-slate-700 hover:bg-slate-50"
-                      )}
-                      onClick={() => {
-                        setMemoContextMenu(null);
-                        onSortModeChange(option.value);
-                      }}
-                    >
-                      <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                      {sortMode === option.value && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}
-                    </DropdownMenuItem>
-                  ))}
+                  {showPinnedSort && (
+                    <>
+                      <DropdownMenuLabel className="px-3 pb-1 pt-1.5 text-xs font-semibold text-slate-400">
+                        {t("memoList.pinnedSortLabel")}
+                      </DropdownMenuLabel>
+                      <DropdownMenuGroup data-sort-section="pinned" aria-label={t("memoList.pinnedSortLabel")}>
+                        {pinnedSortOptions.map((option) => (
+                          <DropdownMenuItem
+                            key={option.value}
+                            className={cn(
+                              "flex h-9 w-full items-center justify-between gap-2 px-3 text-left text-sm cursor-pointer outline-none",
+                              pinnedSortModeValue === option.value ? "bg-slate-100 font-medium text-slate-900" : "text-slate-700 hover:bg-slate-50"
+                            )}
+                            onClick={() => {
+                              setMemoContextMenu(null);
+                              onPinnedSortModeChange(option.value);
+                            }}
+                          >
+                            <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                            {pinnedSortModeValue === option.value && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuGroup>
+                      <DropdownMenuSeparator className="my-1 h-px bg-slate-100" />
+                      <DropdownMenuLabel className="px-3 pb-1 pt-1.5 text-xs font-semibold text-slate-400">
+                        {t("memoList.regularSortLabel")}
+                      </DropdownMenuLabel>
+                    </>
+                  )}
+                  <DropdownMenuGroup
+                    data-sort-section="regular"
+                    aria-label={showPinnedSort ? t("memoList.regularSortLabel") : undefined}
+                  >
+                    {memoSortOptions.map((option) => (
+                      <DropdownMenuItem
+                        key={option.value}
+                        className={cn(
+                          "flex h-9 w-full items-center justify-between gap-2 px-3 text-left text-sm cursor-pointer outline-none",
+                          sortMode === option.value ? "bg-slate-100 font-medium text-slate-900" : "text-slate-700 hover:bg-slate-50"
+                        )}
+                        onClick={() => {
+                          setMemoContextMenu(null);
+                          onSortModeChange(option.value);
+                        }}
+                      >
+                        <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                        {sortMode === option.value && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuGroup>
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
               <DropdownMenuSub>
@@ -2211,6 +2291,8 @@ export const MemoListPane = ({
             listDensity={listDensity}
             listTitle={listTitle}
             sortMode={sortMode}
+            pinnedSortMode={pinnedSortModeValue}
+            showPinnedSort={showPinnedSort}
             view={view}
             onClose={() => setMobileListActionsOpen(false)}
             onToggleIncludeSubNotebooks={onToggleIncludeSubNotebooks}
@@ -2243,6 +2325,9 @@ export const MemoListPane = ({
             }}
             onSortModeChange={(value) => {
               onSortModeChange(value);
+            }}
+            onPinnedSortModeChange={(value) => {
+              onPinnedSortModeChange(value);
             }}
           />
         </Suspense>

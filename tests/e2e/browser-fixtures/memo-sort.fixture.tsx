@@ -9,7 +9,7 @@ import { zhCN } from "../../../apps/web/src/i18n/resources/zh-CN";
 import { ja } from "../../../apps/web/src/i18n/resources/ja";
 import type { MemoSummary } from "../../../packages/shared/src/types";
 import { sortMemos, type MemoSortMode } from "../../../apps/web/src/lib/app-helpers";
-import { usePinnedMemoOrder } from "../../../apps/web/src/hooks/usePinnedMemoOrder";
+import { usePinnedMemoOrder, usePinnedMemoSortMode } from "../../../apps/web/src/hooks/usePinnedMemoOrder";
 import { applyPinnedMemoOrder, movePinnedMemo } from "../../../apps/web/src/lib/pinned-memo-order";
 import "./memo-sort.fixture-types";
 import "../../../apps/web/src/styles/globals.css";
@@ -25,7 +25,7 @@ await i18n.init({
 });
 
 const noop = () => {};
-window.memoSortFixture = { events: [], openedMemos: [], setMemos: noop, dispose: noop };
+window.memoSortFixture = { events: [], pinnedEvents: [], openedMemos: [], setMemos: noop, dispose: noop };
 
 function Fixture() {
   const [sortMode, setSortMode] = useState<MemoSortMode>("updated-desc");
@@ -33,7 +33,11 @@ function Fixture() {
   const [desktopSortOpen, setDesktopSortOpen] = useState(false);
   const [memos, setMemos] = useState<MemoSummary[]>([]);
   const [pinnedOrder, setPinnedOrder] = usePinnedMemoOrder("memo-sort-fixture");
-  const sortedMemos = useMemo(() => applyPinnedMemoOrder(sortMemos(memos, sortMode), pinnedOrder), [memos, pinnedOrder, sortMode]);
+  const [pinnedSortMode, setPinnedSortMode] = usePinnedMemoSortMode("memo-sort-fixture");
+  const sortedMemos = useMemo(
+    () => applyPinnedMemoOrder(sortMemos(memos, sortMode), pinnedOrder, pinnedSortMode),
+    [memos, pinnedOrder, pinnedSortMode, sortMode],
+  );
   window.memoSortFixture.setMemos = setMemos;
   useEffect(() => {
     document.documentElement.dataset.fixtureReady = "true";
@@ -45,7 +49,9 @@ function Fixture() {
         hasMoreMemos={false} isLoadingMoreMemos={false} selectedMemoId={null} selectedMemoIds={new Set()} selectionMode={false}
         isCreating={false} canCreateMemo={true} isPinning={false} isMoving={false} isMerging={false} isExporting={false} isDeleting={false}
         view="notebook" search="" searchFocusToken={0} mobileSearchActive={false} filterMode="all" sortMode={sortMode}
+        pinnedSortMode={pinnedSortMode}
         onFilterModeChange={noop} onSortModeChange={(value) => { window.memoSortFixture.events.push(value); setSortMode(value); }}
+        onPinnedSortModeChange={(value) => { window.memoSortFixture.pinnedEvents.push(value); setPinnedSortMode(value); }}
         onReorderPinnedMemo={(source, drop) => setPinnedOrder(movePinnedMemo(sortedMemos, pinnedOrder, source, drop))}
         onLoadMoreMemos={noop} onOpenMemo={(id) => window.memoSortFixture.openedMemos.push(id)} onOpenMemoInCurrentTab={noop} onOpenMemoInNewWindow={noop}
         onDeleteMemo={noop} onRestoreMemo={noop} onTogglePinMemo={noop} onMoveMemo={noop} onRequestDocumentAction={noop}
@@ -62,6 +68,7 @@ function Fixture() {
         isLoading={false} isRefreshing={false} isError={false} multiSelectKeyDown={false} onRetry={noop} />
     </div>
     <output id="sort-mode">{sortMode}</output>
+    <output id="pinned-sort-mode">{pinnedSortMode}</output>
   </TooltipProvider></I18nextProvider>;
 }
 

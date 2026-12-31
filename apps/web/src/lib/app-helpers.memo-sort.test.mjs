@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { createInstance } from "i18next";
-import { getMemoSortOptions, sortMemos } from "./app-helpers.ts";
+import { getMemoSortOptions, getPinnedMemoSortOptions, sortMemos } from "./app-helpers.ts";
 import { enUS as sharedEnUS } from "../../../../packages/shared/src/i18n/en-US.ts";
 import { enUS } from "../i18n/resources/en-US.ts";
 import { zhCN as sharedZhCN } from "../../../../packages/shared/src/i18n/zh-CN.ts";
@@ -49,6 +49,10 @@ describe("memo sort options", () => {
     const i18n = createInstance();
     await i18n.init({ lng: locale, resources: { [locale]: { translation: web } }, fallbackLng: false });
     expect(getMemoSortOptions(i18n.t)).toEqual(sortModes.map((value, index) => ({ value, label: labels[index] })));
+    expect(getPinnedMemoSortOptions(i18n.t)).toEqual([
+      { value: "drag", label: locale === "zh-CN" ? "拖拽排序" : "ドラッグ順" },
+      ...sortModes.map((value, index) => ({ value, label: labels[index] })),
+    ]);
     expect(web.options.memoSort).toEqual(shared.options.memoSort);
     expect([shared.options.memoSort.updatedDesc, shared.options.memoSort.createdDesc, shared.options.memoSort.titleAsc]).toEqual(
       locale === "zh-CN" ? ["最近更新", "创建时间", "标题 A-Z"] : ["最近の更新", "作成日時", "タイトル A-Z"],
@@ -66,8 +70,17 @@ describe("memo sort options", () => {
       { value: "title-asc", label: "Title A-Z (Ascending)" },
       { value: "title-desc", label: "Title Z-A (Descending)" },
     ]);
+    expect(getPinnedMemoSortOptions(i18n.t)).toEqual([
+      { value: "drag", label: "Drag order" },
+      { value: "updated-desc", label: "Recently updated (Descending)" },
+      { value: "updated-asc", label: "Updated time (Ascending)" },
+      { value: "created-desc", label: "Created time (Descending)" },
+      { value: "created-asc", label: "Created time (Ascending)" },
+      { value: "title-asc", label: "Title A-Z (Ascending)" },
+      { value: "title-desc", label: "Title Z-A (Descending)" },
+    ]);
     expect(sharedEnUS.options.memoSort).toMatchObject({
-      updatedDesc: "Recently updated", createdDesc: "Created time", titleAsc: "Title A-Z",
+      updatedDesc: "Recently updated", createdDesc: "Created time", titleAsc: "Title A-Z", drag: "Drag order",
     });
     expect(enUS.options.memoSort).toEqual(sharedEnUS.options.memoSort);
   });
@@ -116,10 +129,12 @@ const openMemoSortFixture = async (mobile = false) => {
       "en-US": { translation: enUS }, "zh-CN": { translation: zhCN }, ja: { translation: ja },
     } });
     window.sortEvents = [];
+    window.pinnedSortEvents = [];
     window.fixtureI18n = i18n;
     const noop = () => {};
     function Fixture() {
       const [sortMode, setSortMode] = useState("updated-desc");
+      const [pinnedSortMode, setPinnedSortMode] = useState("drag");
       const [actionsOpen, setActionsOpen] = useState(false);
       const [memos, setMemos] = useState([]);
       window.setFixtureMemos = setMemos;
@@ -127,12 +142,15 @@ const openMemoSortFixture = async (mobile = false) => {
         <div style={{ width: "min(360px, 100vw)", height: "100vh" }}>
           <MemoListPane notebooks={[]} memos={memos} totalMemoCount={memos.length} selectedMemoIds={new Set()}
             view="notebook" search="" searchFocusToken={0} filterMode="all" sortMode={sortMode}
+            pinnedSortMode={pinnedSortMode}
             onSortModeChange={(value) => { window.sortEvents.push(value); setSortMode(value); }}
+            onPinnedSortModeChange={(value) => { window.pinnedSortEvents.push(value); setPinnedSortMode(value); }}
+            onReorderPinnedMemo={noop}
             onLoadMoreMemos={noop} onFilterModeChange={noop} onSearch={noop}
             mobileListActionsOpen={actionsOpen} setMobileListActionsOpen={setActionsOpen}
             setMobileMoreOpen={noop} setMobileMoveOpen={noop} onCancelMobileSearch={noop}
             onCreateMemo={noop} onOpenNotebookPicker={noop} onRetry={noop} />
-        </div><output id="sort-mode">{sortMode}</output>
+        </div><output id="sort-mode">{sortMode}</output><output id="pinned-sort-mode">{pinnedSortMode}</output>
       </TooltipProvider></I18nextProvider>;
     }
     const root = createRoot(document.getElementById("root"));
@@ -199,16 +217,18 @@ describe("memo sort menu in Chromium", () => {
       await trigger.click();
       const menu = page.getByRole("menu");
       await menu.waitFor();
-      expect(await menu.getByRole("menuitem").count()).toBe(6);
+      expect(await menu.locator('[data-sort-section="pinned"] [role="menuitem"]').count()).toBe(7);
+      expect(await menu.locator('[data-sort-section="regular"] [role="menuitem"]').count()).toBe(6);
       expect(await menu.locator("span").evaluateAll((labels) => labels.every((label) => label.scrollWidth <= label.clientWidth))).toBe(true);
       for (const mode of sortModes) {
         const index = sortModes.indexOf(mode);
         if (index > 0) await trigger.click();
-        await page.getByRole("menu").getByRole("menuitem").nth(index).click();
+        await page.getByRole("menu").locator('[data-sort-section="regular"] [role="menuitem"]').nth(index).click();
         await page.getByRole("menu").waitFor({ state: "hidden" });
         await page.waitForFunction((value) => document.querySelector("#sort-mode").textContent === value, mode);
       }
       expect(await page.evaluate(() => window.sortEvents)).toEqual(sortModes);
+      expect(await page.evaluate(() => document.querySelector("#pinned-sort-mode").textContent)).toBe("drag");
       expect(fixture.errors).toEqual([]);
       expect(fixture.unexpectedRequests).toEqual([]);
     } finally {
@@ -225,8 +245,12 @@ describe("memo sort menu in Chromium", () => {
       const i18n = createInstance();
       await i18n.init({ lng: "en-US", resources: { "en-US": { translation: enUS } } });
       const options = getMemoSortOptions(i18n.t);
+      await page.locator('[data-sort-section="pinned"]').getByRole("button").first().waitFor();
+      expect(await page.locator('[data-sort-section="pinned"]').getByRole("button").count()).toBe(7);
+      const regularSection = page.locator('[data-sort-section="regular"]');
+      expect(await regularSection.getByRole("button").count()).toBe(6);
       for (const option of options) {
-        const button = page.getByRole("button", { name: option.label, exact: true });
+        const button = regularSection.getByRole("button", { name: option.label, exact: true });
         await button.waitFor();
         expect(await button.locator("span").first().evaluate((label) => label.scrollWidth <= label.clientWidth)).toBe(true);
         await button.tap();
@@ -252,9 +276,10 @@ describe("memo sort menu in Chromium", () => {
       }]));
       await page.locator('[data-memo-id="sort-memo"] button').first().click({ button: "right" });
       await page.locator('[data-memo-actions-menu] [role="menuitem"][aria-haspopup="menu"]').filter({ hasText: "Sort" }).hover();
-      const options = page.locator('[role="menuitem"]:not([aria-haspopup])').filter({ hasText: /\((?:Ascending|Descending)\)$/ });
+      const options = page.locator('[data-sort-section="regular"] [role="menuitem"]:not([aria-haspopup])');
       await options.nth(5).waitFor();
       expect(await options.count()).toBe(6);
+      expect(await page.locator('[data-sort-section="pinned"] [role="menuitem"]:not([aria-haspopup])').count()).toBe(7);
       expect(await options.locator("span").evaluateAll((labels) => labels.every((label) => label.scrollWidth <= label.clientWidth))).toBe(true);
       await options.nth(5).click();
       await page.waitForFunction(() => document.querySelector("#sort-mode").textContent === "title-desc");

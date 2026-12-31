@@ -148,7 +148,7 @@ import { buildOpenMemoWindowUrl, useWorkspaceRoute } from "@/hooks/useWorkspaceR
 import { isDesktopRenderer } from "@/lib/runtime";
 import { closeOtherMemoTabs, remapMemoTabs, reorderMemoTabs, replaceActiveMemoTab } from "@/lib/memo-tabs";
 import { useWorkspacePreferences } from "@/hooks/useWorkspacePreferences";
-import { usePinnedMemoOrder } from "@/hooks/usePinnedMemoOrder";
+import { usePinnedMemoOrder, usePinnedMemoSortMode } from "@/hooks/usePinnedMemoOrder";
 import { applyPinnedMemoOrder, loadMemoListPageWithPins, movePinnedMemo, type PinnedMemoDrop } from "@/lib/pinned-memo-order";
 import { useWorkspaceSelection } from "@/hooks/useWorkspaceSelection";
 import { useWorkspaceQueuedSync } from "@/hooks/useWorkspaceQueuedSync";
@@ -248,6 +248,7 @@ const WorkspaceAppForUser = ({
   );
   const repository = useMemo(() => createRepository(localDataScope), [localDataScope]);
   const [pinnedMemoOrder, setPinnedMemoOrder] = usePinnedMemoOrder(localDataScope);
+  const [pinnedMemoSortMode, setPinnedMemoSortMode] = usePinnedMemoSortMode(localDataScope);
   const [rendererRecoveryMode, setRendererRecoveryMode] = useState(() =>
     Boolean(window.edgeeverDesktop?.recoveredAfterAbnormalExit) || isRendererRecoveryRequired()
   );
@@ -1402,9 +1403,10 @@ const WorkspaceAppForUser = ({
     }
 
     const loaded = Array.from(memoMap.values());
-    return usesPinnedMemoOrder ? applyPinnedMemoOrder(loaded, pinnedMemoOrder) : loaded;
-  }, [memosQuery.data?.pages, mobileEditorReturnPreview, pinnedMemoOrder, usesPinnedMemoOrder]);
+    return usesPinnedMemoOrder ? applyPinnedMemoOrder(loaded, pinnedMemoOrder, pinnedMemoSortMode) : loaded;
+  }, [memosQuery.data?.pages, mobileEditorReturnPreview, pinnedMemoOrder, pinnedMemoSortMode, usesPinnedMemoOrder]);
   const handleReorderPinnedMemo = (sourceId: string, drop: PinnedMemoDrop) => {
+    if (pinnedMemoSortMode !== "drag") return;
     const next = movePinnedMemo(memos, pinnedMemoOrder, sourceId, drop);
     if (next !== pinnedMemoOrder) setPinnedMemoOrder(next);
   };
@@ -4144,10 +4146,12 @@ const WorkspaceAppForUser = ({
               search={search}
               filterMode={memoFilterMode}
               sortMode={memoSortMode}
+              pinnedSortMode={pinnedMemoSortMode}
               mobileSearchActive={mobileSearchActive}
               searchFocusToken={mobileSearchFocusToken}
               onFilterModeChange={setMemoFilterMode}
               onSortModeChange={setMemoSortMode}
+              onPinnedSortModeChange={setPinnedMemoSortMode}
               onReorderPinnedMemo={usesPinnedMemoOrder ? handleReorderPinnedMemo : undefined}
               onLoadMoreMemos={handleLoadMoreMemos}
               canCreateMemo={canCreateMemo}

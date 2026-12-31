@@ -1,13 +1,38 @@
 import type { MemoSummary } from "@edgeever/shared";
-import { compareMemoSortText } from "./app-helpers";
+import { compareMemoSortText, sortMemos, type PinnedMemoSortMode } from "./app-helpers";
 
 export type PinnedMemoDropSide = "before" | "after";
 export type PinnedMemoDrop = { memoId: string; side: PinnedMemoDropSide };
 export const PINNED_MEMO_DRAG_MIME = "application/x-edgeever-pinned-memo-order";
 
 type Rank = readonly [createdAt: string, memoId: string];
-type Memo = Pick<MemoSummary, "id" | "createdAt" | "isPinned">;
+type Memo = Pick<MemoSummary, "id" | "title" | "createdAt" | "updatedAt" | "isPinned">;
 export type PinnedMemoOrder = ReadonlyMap<string, Rank>;
+
+export const PINNED_MEMO_SORT_MODES: readonly PinnedMemoSortMode[] = [
+  "drag", "updated-desc", "updated-asc", "created-desc", "created-asc", "title-asc", "title-desc",
+];
+export const isPinnedMemoSortMode = (value: unknown): value is PinnedMemoSortMode =>
+  typeof value === "string" && (PINNED_MEMO_SORT_MODES as readonly string[]).includes(value);
+export const pinnedMemoSortStorageKey = (scope: string) => `edgeever.pinned-memo-sort:${scope}`;
+
+export const readPinnedMemoSortMode = (key: string): PinnedMemoSortMode => {
+  try {
+    const value = window.localStorage.getItem(key);
+    return isPinnedMemoSortMode(value) ? value : "drag";
+  } catch {
+    return "drag";
+  }
+};
+
+export const writePinnedMemoSortMode = (key: string, mode: PinnedMemoSortMode) => {
+  try {
+    if (mode === "drag") window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, mode);
+  } catch {
+    // Keep the selected mode in React state for the current session.
+  }
+};
 
 // The repository paginates pins using the regular sort. Finish loading that
 // group before displaying it so changing the regular sort can't swap which
@@ -33,7 +58,11 @@ export const loadMemoListPageWithPins = async (
 const rankOf = (memo: Memo, order: PinnedMemoOrder): Rank =>
   order.get(memo.id) ?? [memo.createdAt, memo.id];
 
-export const applyPinnedMemoOrder = <T extends Memo>(memos: T[], order: PinnedMemoOrder): T[] => {
+export const applyPinnedMemoOrder = <T extends Memo>(
+  memos: T[],
+  order: PinnedMemoOrder,
+  sortMode: PinnedMemoSortMode = "drag",
+): T[] => {
   const pinned: T[] = [];
   const unpinned: T[] = [];
   for (const memo of memos) {
@@ -41,14 +70,19 @@ export const applyPinnedMemoOrder = <T extends Memo>(memos: T[], order: PinnedMe
   }
   if (pinned.length === 0) return memos;
 
-  pinned.sort((a, b) => {
-    const [aDate, aId] = rankOf(a, order);
-    const [bDate, bId] = rankOf(b, order);
-    return compareMemoSortText(bDate, aDate)
-      || compareMemoSortText(bId, aId)
-      || compareMemoSortText(b.id, a.id);
-  });
-  return [...pinned, ...unpinned];
+  if (sortMode === "drag") {
+    pinned.sort((a, b) => {
+      const [aDate, aId] = rankOf(a, order);
+      const [bDate, bId] = rankOf(b, order);
+      return compareMemoSortText(bDate, aDate)
+        || compareMemoSortText(bId, aId)
+        || compareMemoSortText(b.id, a.id);
+    });
+    return [...pinned, ...unpinned];
+  }
+
+  // Same comparator as the regular list so title folding, default-title fallback and ID ties stay in parity.
+  return [...sortMemos(pinned, sortMode, false), ...unpinned];
 };
 
 // Redistribute the existing positions of the affected visible pins. A note

@@ -14,6 +14,8 @@ const labels = [
   "Created time (Descending)", "Created time (Ascending)",
   "Title A-Z (Ascending)", "Title Z-A (Descending)",
 ];
+const pinnedSortModes = ["drag", ...sortModes];
+const pinnedLabels = ["Drag order", ...labels];
 let server: Server;
 let url: string;
 let browserErrors: string[];
@@ -85,12 +87,28 @@ const ready = async (page: Page) => {
   await page.goto(url);
   await expect(page.locator("html")).toHaveAttribute("data-fixture-ready", "true");
   await expect(page.locator("#sort-mode")).toHaveText("updated-desc");
+  await expect(page.locator("#pinned-sort-mode")).toHaveText("drag");
 };
 
 const expectCleanFixture = () => {
   expect(browserErrors, "production component has no browser errors").toEqual([]);
   expect(blockedRequests, "fixture does not access APIs, databases, accounts, or external origins").toEqual([]);
 };
+
+const seedSortFixtureMemos = (page: Page) => page.evaluate(() => window.memoSortFixture.setMemos(
+  [
+    ["pin-a", "Alpha pin", true, "2026-08-05", "2026-08-01"],
+    ["pin-b", "Zulu pin", true, "2026-08-04", "2026-08-04"],
+    ["pin-c", "Bravo pin", true, "2026-08-03", "2026-08-05"],
+    ["plain-a", "Alpha", false, "2026-08-02", "2026-08-02"],
+    ["plain-b", "Bravo", false, "2026-08-01", "2026-08-01"],
+  ].map(([id, title, isPinned, createdAt, updatedAt]) => ({
+    id: String(id), title: String(title), isPinned: Boolean(isPinned),
+    createdAt: `${createdAt}T00:00:00.000Z`, updatedAt: `${updatedAt}T00:00:00.000Z`,
+    notebookId: "inbox", excerpt: "Body", tags: [], theme: null, status: null,
+    isArchived: false, isDeleted: false, revision: 1, deletedAt: null,
+  })),
+));
 
 test("desktop toolbar exposes and selects all six localized directions", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -108,16 +126,25 @@ test("desktop toolbar exposes and selects all six localized directions", async (
   await expect(page.getByRole("tooltip", { name: "Sort: Recently updated (Descending)", exact: true })).toBeVisible();
   await trigger.click();
   const menu = page.getByRole("menu");
-  await expect(menu.getByRole("menuitem")).toHaveCount(6);
-  await expect(menu.locator("span")).toHaveCount(6);
+  await expect(menu.locator('[data-sort-section="pinned"] [role="menuitem"]')).toHaveCount(7);
+  await expect(menu.locator('[data-sort-section="regular"] [role="menuitem"]')).toHaveCount(6);
+  await expect(menu.locator("span")).toHaveCount(13);
   expect(await menu.locator("span").evaluateAll((items) => items.every((item) => item.scrollWidth <= item.clientWidth))).toBe(true);
   for (const [index, mode] of sortModes.entries()) {
     if (index > 0) await trigger.click();
-    await page.getByRole("menu").getByRole("menuitem").nth(index).click();
+    await page.getByRole("menu").locator('[data-sort-section="regular"] [role="menuitem"]').nth(index).click();
     await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(page.locator("#sort-mode")).toHaveText(mode);
   }
   expect(await page.evaluate(() => window.memoSortFixture.events)).toEqual(sortModes);
+  for (const [index, mode] of pinnedSortModes.entries()) {
+    await trigger.click();
+    await page.getByRole("menu").locator('[data-sort-section="pinned"] [role="menuitem"]').nth(index).click();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(page.locator("#pinned-sort-mode")).toHaveText(mode);
+  }
+  await expect(page.locator("#sort-mode")).toHaveText("title-desc");
+  expect(await page.evaluate(() => window.memoSortFixture.pinnedEvents)).toEqual(pinnedSortModes);
   expectCleanFixture();
 });
 
@@ -127,8 +154,12 @@ test("mobile list-options sheet selects all six directions with trusted taps", a
   try {
     await ready(page);
     await page.getByRole("button", { name: enUS.memoList.listOptions, exact: true }).tap();
+    const pinnedSection = page.locator('[data-sort-section="pinned"]');
+    const regularSection = page.locator('[data-sort-section="regular"]');
+    await expect(pinnedSection.getByRole("button")).toHaveCount(7);
+    await expect(regularSection.getByRole("button")).toHaveCount(6);
     for (const [index, mode] of sortModes.entries()) {
-      const option = page.getByRole("button", { name: labels[index], exact: true });
+      const option = regularSection.getByRole("button", { name: labels[index], exact: true });
       await expect(option).toBeVisible();
       expect(await option.locator("span").first().evaluate((label) => label.scrollWidth <= label.clientWidth)).toBe(true);
       await option.tap();
@@ -136,6 +167,16 @@ test("mobile list-options sheet selects all six directions with trusted taps", a
       await expect(option).toHaveAttribute("aria-pressed", "true");
     }
     expect(await page.evaluate(() => window.memoSortFixture.events)).toEqual(sortModes);
+    for (const [index, mode] of pinnedSortModes.entries()) {
+      const option = pinnedSection.getByRole("button", { name: pinnedLabels[index], exact: true });
+      await expect(option).toBeVisible();
+      expect(await option.locator("span").first().evaluate((label) => label.scrollWidth <= label.clientWidth)).toBe(true);
+      await option.tap();
+      await expect(page.locator("#pinned-sort-mode")).toHaveText(mode);
+      await expect(option).toHaveAttribute("aria-pressed", "true");
+    }
+    await expect(page.locator("#sort-mode")).toHaveText("title-desc");
+    expect(await page.evaluate(() => window.memoSortFixture.pinnedEvents)).toEqual(pinnedSortModes);
     expectCleanFixture();
   } finally {
     await context.close();
@@ -153,12 +194,83 @@ test("memo context-menu sort submenu exposes both directions and applies title-d
   await expect(card).toBeVisible();
   await card.locator("button").first().click({ button: "right" });
   await page.locator('[data-memo-actions-menu] [role="menuitem"][aria-haspopup="menu"]').filter({ hasText: "Sort" }).hover();
-  const options = page.locator('[role="menuitem"]:not([aria-haspopup])').filter({ hasText: /\((?:Ascending|Descending)\)$/ });
+  const options = page.locator('[data-sort-section="regular"] [role="menuitem"]:not([aria-haspopup])');
+  const pinnedOptions = page.locator('[data-sort-section="pinned"] [role="menuitem"]:not([aria-haspopup])');
   await expect(options).toHaveCount(6);
+  await expect(pinnedOptions).toHaveCount(7);
   expect(await options.locator("span").evaluateAll((items) => items.every((item) => item.scrollWidth <= item.clientWidth))).toBe(true);
+  expect(await pinnedOptions.locator("span").evaluateAll((items) => items.every((item) => item.scrollWidth <= item.clientWidth))).toBe(true);
   await options.nth(5).click();
   await expect(page.locator("#sort-mode")).toHaveText("title-desc");
   expect(await page.evaluate(() => window.memoSortFixture.events)).toEqual(["title-desc"]);
+
+  await card.locator("button").first().click({ button: "right" });
+  await page.locator('[data-memo-actions-menu] [role="menuitem"][aria-haspopup="menu"]').filter({ hasText: "Sort" }).hover();
+  await page.locator('[data-sort-section="pinned"] [role="menuitem"]:not([aria-haspopup])').nth(5).click();
+  await expect(page.locator("#pinned-sort-mode")).toHaveText("title-asc");
+  await expect(page.locator("#sort-mode")).toHaveText("title-desc");
+  expect(await page.evaluate(() => window.memoSortFixture.pinnedEvents)).toEqual(["title-asc"]);
+  expectCleanFixture();
+});
+
+test("pinned sort control sorts pins independently and disables dragging outside drag order", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await ready(page);
+  await seedSortFixtureMemos(page);
+  const cardOrder = () => page.locator("article[data-memo-id]").evaluateAll((cards) => cards.map((card) => card.getAttribute("data-memo-id")));
+  const expectOrder = async (...ids: string[]) => expect.poll(cardOrder).toEqual(ids);
+  const selectSort = async (section: "pinned" | "regular", index: number) => {
+    await page.getByRole("button", { name: /^Sort:/ }).click();
+    await page.getByRole("menu").locator(`[data-sort-section="${section}"] [role="menuitem"]`).nth(index).click();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  };
+  const dragHeld = async (from: string, to: string) => {
+    const source = (await page.locator(`[data-memo-id="${from}"] button`).first().boundingBox())!;
+    const target = (await page.locator(`[data-memo-id="${to}"]`).boundingBox())!;
+    await page.mouse.move(source.x + 80, source.y + 22);
+    await page.mouse.down();
+    await page.waitForTimeout(420);
+    await page.mouse.move(source.x + 90, source.y + 22);
+    await page.mouse.move(target.x + 80, target.y + target.height * 0.25, { steps: 12 });
+    await page.mouse.move(target.x + 81, target.y + target.height * 0.25);
+    await page.mouse.up();
+  };
+
+  await expectOrder("pin-a", "pin-b", "pin-c", "plain-a", "plain-b");
+  await expect(page.locator("[data-pinned-memo-row]")).toHaveCount(3);
+
+  await selectSort("pinned", 5);
+  await expect(page.locator("#pinned-sort-mode")).toHaveText("title-asc");
+  await expect(page.locator("#sort-mode")).toHaveText("updated-desc");
+  await expectOrder("pin-a", "pin-c", "pin-b", "plain-a", "plain-b");
+  await expect(page.locator("[data-pinned-memo-row]")).toHaveCount(0);
+  await dragHeld("pin-c", "pin-a");
+  await expectOrder("pin-a", "pin-c", "pin-b", "plain-a", "plain-b");
+
+  await selectSort("regular", 5);
+  await expect(page.locator("#sort-mode")).toHaveText("title-desc");
+  await expect(page.locator("#pinned-sort-mode")).toHaveText("title-asc");
+  await expectOrder("pin-a", "pin-c", "pin-b", "plain-b", "plain-a");
+
+  await selectSort("pinned", 0);
+  await expect(page.locator("#pinned-sort-mode")).toHaveText("drag");
+  await expectOrder("pin-a", "pin-b", "pin-c", "plain-b", "plain-a");
+  await expect(page.locator("[data-pinned-memo-row]")).toHaveCount(3);
+
+  await selectSort("pinned", 4);
+  await expect(page.locator("#pinned-sort-mode")).toHaveText("created-asc");
+  await expectOrder("pin-c", "pin-b", "pin-a", "plain-b", "plain-a");
+  await expect(page.locator('[data-memo-id="pin-a"] time')).toHaveAttribute("datetime", "2026-08-05T00:00:00.000Z");
+  expect(await page.evaluate(() => window.memoSortFixture.events)).toEqual(["title-desc"]);
+  expect(await page.evaluate(() => window.memoSortFixture.pinnedEvents)).toEqual(["title-asc", "drag", "created-asc"]);
+
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-fixture-ready", "true");
+  await expect(page.locator("#pinned-sort-mode")).toHaveText("created-asc");
+  await expect(page.locator("#sort-mode")).toHaveText("updated-desc");
+  await seedSortFixtureMemos(page);
+  await expectOrder("pin-c", "pin-b", "pin-a", "plain-a", "plain-b");
+  await expect(page.locator('[data-memo-id="pin-a"] time')).toHaveAttribute("datetime", "2026-08-05T00:00:00.000Z");
   expectCleanFixture();
 });
 
@@ -216,7 +328,7 @@ test("left-button hold reorders only pins and keeps the order across sorting and
   expect(await page.evaluate(() => window.memoSortFixture.openedMemos)).toEqual(["pin-a"]);
 
   await page.getByRole("button", { name: /^Sort:/ }).click();
-  await page.getByRole("menuitem", { name: "Title Z-A (Descending)" }).click();
+  await page.locator('[data-sort-section="regular"]').getByRole("menuitem", { name: "Title Z-A (Descending)" }).click();
   await expectOrder("pin-b", "pin-a", "pin-c", "plain-b", "plain-a");
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-fixture-ready", "true");

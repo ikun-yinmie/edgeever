@@ -10,6 +10,7 @@ import type { TFunction } from "i18next";
 export type Pane = "notebooks" | "memos" | "editor";
 export type MemoView = "notebook" | "trash";
 export type { MemoFilterMode, MemoSortMode } from "@edgeever/client";
+export type PinnedMemoSortMode = "drag" | MemoSortMode;
 export type NotebookSortMode = "custom" | "name-asc" | "memo-count-desc" | "updated-desc";
 export type EditorContentAlignment = "start" | "center";
 export type MemoListDensity = "preview" | "compact";
@@ -196,6 +197,11 @@ export const getMemoSortOptions = (t: TFunction): Array<{ value: MemoSortMode; l
     { value: "title-desc", label: label("titleDesc", "descending") },
   ];
 };
+
+export const getPinnedMemoSortOptions = (t: TFunction): Array<{ value: PinnedMemoSortMode; label: string }> => [
+  { value: "drag", label: t("options.memoSort.drag") },
+  ...getMemoSortOptions(t),
+];
 
 const NOTEBOOK_SORT_VALUES: NotebookSortMode[] = ["custom", "name-asc", "memo-count-desc", "updated-desc"];
 
@@ -848,10 +854,12 @@ export const compareMemoSortText = (left: string, right: string): number => {
 };
 
 // SQL LOWER folds ASCII only. Preserve whitespace and never sort by excerpt.
-const getMemoSortTitle = (memo: MemoSummary) =>
+const getMemoSortTitle = (memo: Pick<MemoSummary, "title">) =>
   (memo.title || DEFAULT_MEMO_TITLE).replace(/[A-Z]/g, (character) => character.toLowerCase());
 
-export const sortMemos = (memos: MemoSummary[], sortMode: MemoSortMode, prioritizePinned = true) =>
+type SortableMemo = Pick<MemoSummary, "id" | "title" | "createdAt" | "updatedAt" | "isPinned">;
+
+export const sortMemos = <T extends SortableMemo>(memos: T[], sortMode: MemoSortMode, prioritizePinned = true): T[] =>
   [...memos].sort((first, second) => {
     if (prioritizePinned && first.isPinned !== second.isPinned) {
       return first.isPinned ? -1 : 1;

@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   pinnedMemoOrderStorageKey,
+  pinnedMemoSortStorageKey,
   readPinnedMemoOrder,
+  readPinnedMemoSortMode,
   remapPinnedMemoOrder,
   writePinnedMemoOrder,
+  writePinnedMemoSortMode,
   type PinnedMemoOrder,
 } from "@/lib/pinned-memo-order";
+import type { PinnedMemoSortMode } from "@/lib/app-helpers";
 import { MEMO_ID_REMAPPED_EVENT } from "@/lib/sync-events";
 
 export const usePinnedMemoOrder = (scope: string) => {
@@ -39,4 +43,25 @@ export const usePinnedMemoOrder = (scope: string) => {
   }, [key, setOrder, snapshot]);
 
   return [snapshot.key === key ? snapshot.order : readPinnedMemoOrder(key), setOrder] as const;
+};
+
+export const usePinnedMemoSortMode = (scope: string) => {
+  const key = pinnedMemoSortStorageKey(scope);
+  const [snapshot, setSnapshot] = useState(() => ({ key, mode: readPinnedMemoSortMode(key) }));
+  const setMode = useCallback((mode: PinnedMemoSortMode) => {
+    writePinnedMemoSortMode(key, mode);
+    setSnapshot({ key, mode });
+  }, [key]);
+
+  useEffect(() => {
+    const reload = () => setSnapshot({ key, mode: readPinnedMemoSortMode(key) });
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === key || event.key === null) reload();
+    };
+    reload();
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [key]);
+
+  return [snapshot.key === key ? snapshot.mode : readPinnedMemoSortMode(key), setMode] as const;
 };

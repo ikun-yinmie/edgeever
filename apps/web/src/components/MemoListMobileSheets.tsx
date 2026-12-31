@@ -20,8 +20,8 @@ import {
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { getMemoSortOptions, getNotebookMoveOptions } from "@/lib/app-helpers";
-import type { MemoListDensity, MemoSortMode } from "@/lib/app-helpers";
+import { getMemoSortOptions, getNotebookMoveOptions, getPinnedMemoSortOptions } from "@/lib/app-helpers";
+import type { MemoListDensity, MemoSortMode, PinnedMemoSortMode } from "@/lib/app-helpers";
 import type { Notebook } from "@edgeever/shared";
 
 const CheckCircleCheck = ({ className }: { className?: string }) => (
@@ -65,6 +65,8 @@ export const MobileListActionsSheet = ({
   listDensity,
   listTitle,
   sortMode,
+  pinnedSortMode,
+  showPinnedSort = false,
   view,
   onClose,
   onEnterSelectionMode,
@@ -76,6 +78,7 @@ export const MobileListActionsSheet = ({
   onToggleIncludeSubNotebooks,
   onListDensityChange,
   onSortModeChange,
+  onPinnedSortModeChange,
 }: {
   canSelectMemos: boolean;
   isSelectionMode: boolean;
@@ -85,6 +88,8 @@ export const MobileListActionsSheet = ({
   listDensity: MemoListDensity;
   listTitle: string;
   sortMode: MemoSortMode;
+  pinnedSortMode: PinnedMemoSortMode;
+  showPinnedSort?: boolean;
   view: string;
   onClose: () => void;
   onEnterSelectionMode: () => void;
@@ -96,6 +101,7 @@ export const MobileListActionsSheet = ({
   onToggleIncludeSubNotebooks?: () => void;
   onListDensityChange: (value: MemoListDensity) => void;
   onSortModeChange: (value: MemoSortMode) => void;
+  onPinnedSortModeChange: (value: PinnedMemoSortMode) => void;
 }) => {
   const { t } = useTranslation();
   const memoListDensityOptions = useMemo(
@@ -106,6 +112,7 @@ export const MobileListActionsSheet = ({
     [t]
   );
   const mobileSortOptions = useMemo(() => getMemoSortOptions(t), [t]);
+  const pinnedSortOptions = useMemo(() => getPinnedMemoSortOptions(t), [t]);
 
   return (
     <Drawer open={true} onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -175,22 +182,47 @@ export const MobileListActionsSheet = ({
           </ToggleGroup>
 
           <div className="my-2 h-px bg-slate-100" />
-          <div className="px-3 py-2 text-xs font-semibold text-slate-400">{t("mobileSheets.sortMode")}</div>
-          {mobileSortOptions.map((option) => (
-            <button
-              key={option.value}
-              className={cn(
-                "flex h-11 w-full items-center gap-3 rounded-md px-3 text-left text-sm font-medium transition",
-                sortMode === option.value ? "bg-emerald-50 text-emerald-700" : "text-slate-800 hover:bg-slate-50"
-              )}
-              type="button"
-              aria-pressed={sortMode === option.value}
-              onClick={() => onSortModeChange(option.value)}
-            >
-              <span className="min-w-0 flex-1 truncate">{option.label}</span>
-              <CheckCircleCheck className={cn("h-4 w-4 shrink-0", sortMode === option.value ? "text-emerald-500" : "text-transparent")} />
-            </button>
-          ))}
+          {showPinnedSort && (
+            <div role="group" aria-label={t("memoList.pinnedSortLabel")} data-sort-section="pinned">
+              <div className="px-3 py-2 text-xs font-semibold text-slate-400">{t("memoList.pinnedSortLabel")}</div>
+              {pinnedSortOptions.map((option) => (
+                <button
+                  key={option.value}
+                  className={cn(
+                    "flex h-11 w-full items-center gap-3 rounded-md px-3 text-left text-sm font-medium transition",
+                    pinnedSortMode === option.value ? "bg-emerald-50 text-emerald-700" : "text-slate-800 hover:bg-slate-50"
+                  )}
+                  type="button"
+                  aria-pressed={pinnedSortMode === option.value}
+                  onClick={() => onPinnedSortModeChange(option.value)}
+                >
+                  <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                  <CheckCircleCheck className={cn("h-4 w-4 shrink-0", pinnedSortMode === option.value ? "text-emerald-500" : "text-transparent")} />
+                </button>
+              ))}
+              <div className="my-2 h-px bg-slate-100" />
+            </div>
+          )}
+          <div className="px-3 py-2 text-xs font-semibold text-slate-400">
+            {showPinnedSort ? t("memoList.regularSortLabel") : t("mobileSheets.sortMode")}
+          </div>
+          <div role="group" aria-label={showPinnedSort ? t("memoList.regularSortLabel") : t("mobileSheets.sortMode")} data-sort-section="regular">
+            {mobileSortOptions.map((option) => (
+              <button
+                key={option.value}
+                className={cn(
+                  "flex h-11 w-full items-center gap-3 rounded-md px-3 text-left text-sm font-medium transition",
+                  sortMode === option.value ? "bg-emerald-50 text-emerald-700" : "text-slate-800 hover:bg-slate-50"
+                )}
+                type="button"
+                aria-pressed={sortMode === option.value}
+                onClick={() => onSortModeChange(option.value)}
+              >
+                <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                <CheckCircleCheck className={cn("h-4 w-4 shrink-0", sortMode === option.value ? "text-emerald-500" : "text-transparent")} />
+              </button>
+            ))}
+          </div>
 
           <div className="my-2 h-px bg-slate-100" />
           <MobileListActionButton icon={<Tags className="h-4 w-4" />} label={t("mobileSheets.tags")} onClick={onOpenTags} />
