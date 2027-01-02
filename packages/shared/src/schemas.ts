@@ -332,6 +332,10 @@ export const FeedbackSubmitSchema = z.object({
   systemInfo: z.string().trim().max(6000).nullable().optional(),
 });
 
+export const DEFAULT_ANNOUNCEMENT_REFRESH_TOAST_SECONDS = 10;
+export const MIN_ANNOUNCEMENT_REFRESH_TOAST_SECONDS = 1;
+export const MAX_ANNOUNCEMENT_REFRESH_TOAST_SECONDS = 60;
+
 export const InstanceAdminSettingsUpdateSchema = z
   .object({
     registrationEnabled: z.boolean().optional(),
@@ -341,6 +345,13 @@ export const InstanceAdminSettingsUpdateSchema = z
     announcementEnabled: z.boolean().optional(),
     announcementTitle: z.string().trim().max(120).optional(),
     announcementContent: z.string().trim().max(5000).optional(),
+    announcementRefreshToastSeconds: z
+      .number()
+      .int()
+      .min(MIN_ANNOUNCEMENT_REFRESH_TOAST_SECONDS)
+      .max(MAX_ANNOUNCEMENT_REFRESH_TOAST_SECONDS)
+      .optional(),
+    releaseNoticeEnabled: z.boolean().optional(),
     announcementClientVersion: z.string().trim().refine(
       (value) => !value || /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(value),
       "Client version must use X.Y.Z without a prefix, suffix or leading zeros.",

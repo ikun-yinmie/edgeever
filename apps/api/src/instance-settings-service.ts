@@ -1,4 +1,8 @@
-import type { ShareServerConfig, ShareServerEntry } from "@edgeever/shared";
+import {
+  DEFAULT_ANNOUNCEMENT_REFRESH_TOAST_SECONDS,
+  type ShareServerConfig,
+  type ShareServerEntry,
+} from "@edgeever/shared";
 import { z } from "zod";
 import type { Bindings } from "./api-context";
 import { decryptSecret } from "./secret-encryption";
@@ -51,6 +55,8 @@ export type InstanceSettingsRow = {
   announcement_client_version: string | null;
   announcement_revision: string | null;
   announcement_updated_at: string | null;
+  announcement_refresh_toast_seconds: number;
+  release_notice_enabled: number;
   updated_at: string;
 };
 
@@ -163,6 +169,8 @@ export const mapInstanceSettingsRow = (row: InstanceSettingsRow) => ({
   announcementContent: row.announcement_content,
   announcementClientVersion: row.announcement_client_version,
   announcementRevision: row.announcement_revision,
+  announcementRefreshToastSeconds: row.announcement_refresh_toast_seconds,
+  releaseNoticeEnabled: Boolean(row.release_notice_enabled),
 });
 
 const SETTINGS_SELECT = `SELECT id, registration_enabled, registration_code_required,
@@ -176,7 +184,8 @@ const SETTINGS_SELECT = `SELECT id, registration_enabled, registration_code_requ
   share_linked_missing_message, share_servers, default_share_server_url, editor_shortcuts, app_shortcuts,
   desktop_session_ttl_days, site_name, site_description, site_icon, site_icon_updated_at,
   announcement_enabled, announcement_title, announcement_content, announcement_client_version,
-  announcement_revision, announcement_updated_at, updated_at
+  announcement_revision, announcement_updated_at, announcement_refresh_toast_seconds,
+  release_notice_enabled, updated_at
   FROM instance_settings WHERE id = '${INSTANCE_SETTINGS_ID}'`;
 
 export const getInstanceSettingsRow = async (
@@ -228,6 +237,8 @@ export const getInstanceSettingsRow = async (
     announcement_client_version: null,
     announcement_revision: null,
     announcement_updated_at: null,
+    announcement_refresh_toast_seconds: DEFAULT_ANNOUNCEMENT_REFRESH_TOAST_SECONDS,
+    release_notice_enabled: 1,
     updated_at: "",
   };
 };
@@ -314,6 +325,24 @@ export const getPublicInstanceAnnouncement = async (database: DatabaseAdapter) =
     clientVersion: row.announcement_client_version,
     updatedAt: row.announcement_updated_at,
   };
+};
+
+export const getAnnouncementRefreshToastSeconds = async (database: DatabaseAdapter): Promise<number> => {
+  const row = await database
+    .prepare(`SELECT announcement_refresh_toast_seconds FROM instance_settings WHERE id = '${INSTANCE_SETTINGS_ID}'`)
+    .first<{ announcement_refresh_toast_seconds: number | null }>();
+  const value = row?.announcement_refresh_toast_seconds;
+  return typeof value === "number" && Number.isInteger(value) && value > 0
+    ? value
+    : DEFAULT_ANNOUNCEMENT_REFRESH_TOAST_SECONDS;
+};
+
+/** Missing settings rows fall back to the schema default (notice shown). */
+export const isReleaseNoticeEnabled = async (database: DatabaseAdapter): Promise<boolean> => {
+  const row = await database
+    .prepare(`SELECT release_notice_enabled FROM instance_settings WHERE id = '${INSTANCE_SETTINGS_ID}'`)
+    .first<{ release_notice_enabled: number }>();
+  return row ? Boolean(row.release_notice_enabled) : true;
 };
 
 export const getSiteIconDataUrl = async (database: DatabaseAdapter) => {

@@ -13,6 +13,7 @@ import {
   getReleaseNoticeStatus,
   markReleaseNoticeSeen,
 } from "./release-notice-service.ts";
+import { isReleaseNoticeEnabled } from "./instance-settings-service.ts";
 
 const migrations = readdirSync(new URL("../../../migrations/", import.meta.url))
   .filter((name) => name.endsWith(".sql"))
@@ -69,6 +70,23 @@ describe("release notice metadata", () => {
     expect((await getReleaseNoticeStatus(storage.db, "usr_b")).seen).toBe(false);
     expect((await getReleaseNoticeStatus(storage.db, null)).authenticated).toBe(false);
   });
+
+  test("administrators can hide the release notice and restore it within the window", async () => {
+    const { sqlite, storage } = createRealDatabase();
+    const release = await getReleaseMetadata(storage.db);
+    const releasedMs = Date.parse(release.releasedAt);
+    const insideWindow = releasedMs + 1_000;
+    sqlite.query("UPDATE instance_settings SET release_notice_enabled = 0 WHERE id = 'instance'").run();
+    expect(await isReleaseNoticeEnabled(storage.db)).toBe(false);
+    const disabled = await getReleaseNoticeStatus(storage.db, null, insideWindow);
+    expect(disabled.active).toBe(false);
+    expect(disabled.remainingMs).toBeGreaterThan(0);
+    sqlite.query("UPDATE instance_settings SET release_notice_enabled = 1 WHERE id = 'instance'").run();
+    expect(await isReleaseNoticeEnabled(storage.db)).toBe(true);
+    expect((await getReleaseNoticeStatus(storage.db, null, insideWindow)).active).toBe(true);
+    sqlite.query("DELETE FROM instance_settings WHERE id = 'instance'").run();
+    expect(await isReleaseNoticeEnabled(storage.db)).toBe(true);
+  });
 });
 
 describe("release notice routes", () => {
@@ -111,5 +129,14 @@ describe("release notice routes", () => {
     expect(sqlite.query("SELECT user_id, release_key FROM release_notice_views").all()).toEqual([
       { user_id: "usr_owner", release_key: before.release.releaseKey },
     ]);
+  });
+
+  test("the public status reports inactive while the administrator disabled the notice", async () => {
+    const { sqlite, storage } = createRealDatabase();
+    sqlite.query("UPDATE instance_settings SET release_notice_enabled = 0 WHERE id = 'instance'").run();
+    const app = createApp(null);
+    const response = await app.request("/api/v1/release-notice", {}, { storage });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ active: false, remainingMs: expect.any(Number) });
   });
 });

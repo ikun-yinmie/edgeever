@@ -443,6 +443,8 @@ export type InstanceAdminSettings = {
   announcementContent: string;
   announcementClientVersion: string | null;
   announcementRevision: string | null;
+  announcementRefreshToastSeconds: number;
+  releaseNoticeEnabled: boolean;
 };
 
 export type InstanceAnnouncement = {
@@ -455,6 +457,7 @@ export type InstanceAnnouncement = {
 
 export type InstanceAnnouncementResponse = {
   announcement: InstanceAnnouncement | null;
+  refreshToastSeconds: number;
 };
 
 export type SiteBranding = {
@@ -534,6 +537,8 @@ export type InstanceAdminSettingsUpdatePayload = {
   announcementTitle?: string;
   announcementContent?: string;
   announcementClientVersion?: string | null;
+  announcementRefreshToastSeconds?: number;
+  releaseNoticeEnabled?: boolean;
   editorShortcuts?: Record<string, { key: string; ctrlOrMeta: boolean; shift: boolean; alt: boolean }> | null;
   appShortcuts?: Record<string, { key: string; ctrlOrMeta: boolean; shift: boolean; alt: boolean }> | null;
   desktopSessionTtlDays?: number | null;

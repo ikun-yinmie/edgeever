@@ -200,6 +200,8 @@ describe("instance announcements", () => {
         announcementContent: "",
         announcementClientVersion: null,
         announcementRevision: null,
+        announcementRefreshToastSeconds: 10,
+        releaseNoticeEnabled: true,
       };
       const app = createTestApp();
       const response = await app.request("/api/v1/admin/instance-settings", {}, environment);
@@ -219,12 +221,12 @@ describe("instance announcements", () => {
       const response = await app.request("/api/v1/public/announcement", {}, environment);
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(await response.json()).toEqual({ announcement: null });
+      expect(await response.json()).toEqual({ announcement: null, refreshToastSeconds: 10 });
       sqlite.query("DELETE FROM instance_settings WHERE id = 'instance'").run();
       const absent = await app.request("/api/v1/public/announcement", {}, environment);
       expect(absent.status).toBe(200);
       expect(absent.headers.get("cache-control")).toBe("no-store");
-      expect(await absent.json()).toEqual({ announcement: null });
+      expect(await absent.json()).toEqual({ announcement: null, refreshToastSeconds: 10 });
     } finally {
       sqlite.close();
     }
@@ -283,6 +285,7 @@ describe("instance announcements", () => {
           clientVersion: "1.120.0",
           updatedAt: stored.announcement_updated_at,
         },
+        refreshToastSeconds: 10,
       });
       expect(sqlite.query("SELECT smtp_host, smtp_password_encrypted FROM instance_settings").get()).toEqual({
         smtp_host: "private.smtp.example.com", smtp_password_encrypted: "private-encrypted-secret",
@@ -304,6 +307,11 @@ describe("instance announcements", () => {
         { announcementTitle: 123 },
         { announcementContent: 123 },
         { announcementEnabled: 1 },
+        { announcementRefreshToastSeconds: 0 },
+        { announcementRefreshToastSeconds: 61 },
+        { announcementRefreshToastSeconds: 2.5 },
+        { announcementRefreshToastSeconds: "10" },
+        { releaseNoticeEnabled: 1 },
       ]) {
         expect(InstanceAdminSettingsUpdateSchema.safeParse(payload).success).toBe(false);
         expect((await patchSettings(app, environment, payload)).status).toBe(400);
@@ -317,6 +325,40 @@ describe("instance announcements", () => {
       expect((await valid.json()).settings).toMatchObject({
         announcementTitle: "x".repeat(120), announcementContent: "x".repeat(5000), announcementEnabled: false,
       });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("persists toast duration and release notice visibility without republishing the announcement", async () => {
+    const { sqlite, environment } = createEnvironment();
+    try {
+      const app = createTestApp();
+      const published = await patchSettings(app, environment, {
+        announcementEnabled: true,
+        announcementContent: "Existing notice",
+      });
+      const publishedRevision = (await published.json()).settings.announcementRevision;
+      const response = await patchSettings(app, environment, {
+        announcementRefreshToastSeconds: 4,
+        releaseNoticeEnabled: false,
+      });
+      expect(response.status).toBe(200);
+      const { settings } = await response.json();
+      expect(settings).toMatchObject({
+        announcementRefreshToastSeconds: 4,
+        releaseNoticeEnabled: false,
+        announcementEnabled: true,
+        announcementContent: "Existing notice",
+        announcementRevision: publishedRevision,
+      });
+      expect(sqlite.query(
+        "SELECT announcement_refresh_toast_seconds, release_notice_enabled FROM instance_settings WHERE id = 'instance'",
+      ).get()).toEqual({ announcement_refresh_toast_seconds: 4, release_notice_enabled: 0 });
+      const publicResponse = await app.request("/api/v1/public/announcement", {}, environment);
+      const publicBody = await publicResponse.json();
+      expect(publicBody.refreshToastSeconds).toBe(4);
+      expect(publicBody.announcement.revision).toBe(publishedRevision);
     } finally {
       sqlite.close();
     }

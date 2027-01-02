@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { DEFAULT_ANNOUNCEMENT_REFRESH_TOAST_SECONDS } from "@edgeever/shared";
 import { Megaphone, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,7 @@ export const InstanceAnnouncementNotice = ({ scope }: { scope: string }) => {
   const [success, setSuccess] = useState<{ kind: "refreshed" | "upgraded"; version: string } | null>(null);
   const [systemInfoOpen, setSystemInfoOpen] = useState(false);
   const announcement = announcementQuery.data?.announcement ?? null;
+  const refreshToastSeconds = announcementQuery.data?.refreshToastSeconds ?? DEFAULT_ANNOUNCEMENT_REFRESH_TOAST_SECONDS;
   const receiptConsumed = useRef(false);
   useEffect(() => {
     if (receiptConsumed.current || !installedVersion) return;
@@ -40,9 +42,9 @@ export const InstanceAnnouncementNotice = ({ scope }: { scope: string }) => {
   useEffect(() => { setFailure(null); }, [announcement?.revision]);
   useEffect(() => {
     if (!success) return;
-    const timer = window.setTimeout(() => setSuccess(null), 10_000);
+    const timer = window.setTimeout(() => setSuccess(null), Math.max(0, refreshToastSeconds) * 1000);
     return () => window.clearTimeout(timer);
-  }, [success]);
+  }, [success, refreshToastSeconds]);
   const updateNeeded = Boolean(installedVersion && isAnnouncementClientUpdateNeeded(installedVersion, announcement?.clientVersion ?? null));
   const visible = Boolean(announcement && announcement.revision !== dismissedRevision);
   const act = async () => {

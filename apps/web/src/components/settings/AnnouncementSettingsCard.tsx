@@ -1,3 +1,7 @@
+import {
+  MAX_ANNOUNCEMENT_REFRESH_TOAST_SECONDS,
+  MIN_ANNOUNCEMENT_REFRESH_TOAST_SECONDS,
+} from "@edgeever/shared";
 import { useTranslation } from "react-i18next";
 import { Megaphone } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -42,6 +46,40 @@ export const AnnouncementSettingsCard = () => {
             checked={draft.announcementEnabled}
             onCheckedChange={(announcementEnabled) => update({ announcementEnabled })}
           />
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <div className="space-y-1">
+            <p className="text-sm font-medium" id="release-notice-visible-label">{t("adminConsole.releaseNoticeEnabled")}</p>
+            <p className="text-xs text-slate-500" id="release-notice-visible-hint">{t("adminConsole.releaseNoticeEnabledHint")}</p>
+          </div>
+          <Switch
+            aria-describedby="release-notice-visible-hint"
+            aria-labelledby="release-notice-visible-label"
+            checked={draft.releaseNoticeEnabled}
+            onCheckedChange={(releaseNoticeEnabled) => update({ releaseNoticeEnabled })}
+          />
+        </div>
+        <div className={fieldClassName}>
+          <label htmlFor="announcement-toast-seconds">{t("adminConsole.announcementRefreshToastSeconds")}</label>
+          <Input
+            aria-describedby="announcement-toast-seconds-hint"
+            className="h-9"
+            id="announcement-toast-seconds"
+            max={MAX_ANNOUNCEMENT_REFRESH_TOAST_SECONDS}
+            min={MIN_ANNOUNCEMENT_REFRESH_TOAST_SECONDS}
+            onChange={(event) => {
+              const seconds = Number(event.target.value);
+              update({
+                announcementRefreshToastSeconds: Number.isFinite(seconds) && event.target.value !== ""
+                  ? seconds
+                  : 0,
+              });
+            }}
+            step={1}
+            type="number"
+            value={draft.announcementRefreshToastSeconds}
+          />
+          <p className="font-normal text-slate-500" id="announcement-toast-seconds-hint">{t("adminConsole.announcementRefreshToastSecondsHint")}</p>
         </div>
         <div className={fieldClassName}>
           <label htmlFor="announcement-admin-title">{t("adminConsole.announcementTitle")}</label>

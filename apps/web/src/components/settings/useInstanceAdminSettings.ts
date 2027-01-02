@@ -34,6 +34,7 @@ export const useInstanceAdminSettings = () => {
       void queryClient.invalidateQueries({ queryKey: INSTANCE_ADMIN_SETTINGS_QUERY_KEY });
       void queryClient.invalidateQueries({ queryKey: ["public-feedback"] });
       void queryClient.invalidateQueries({ queryKey: ["instance-announcement"] });
+      void queryClient.invalidateQueries({ queryKey: ["release-notice"] });
     },
     onError: (error) => {
       setSaveError(error instanceof ApiRequestError && error.code === "feedback_not_configured"

@@ -1,6 +1,7 @@
 import releaseSummary from "../../../release-summary.json";
 import { isoNow } from "./entity-utils";
 import { INSTANCE_BUILD_ID } from "./instance-build";
+import { isReleaseNoticeEnabled } from "./instance-settings-service";
 import type { DatabaseAdapter } from "./storage-contract";
 
 export const RELEASE_NOTICE_WINDOW_MS = 3 * 60 * 60 * 1000;
@@ -95,10 +96,13 @@ export const getReleaseNoticeStatus = async (
   const remainingMs = Number.isFinite(releasedMs)
     ? Math.max(0, releasedMs + RELEASE_NOTICE_WINDOW_MS - nowMs)
     : 0;
+  // Administrators can switch the release notice off without changing the
+  // three-hour window; the window resumes if it is switched back on in time.
+  const enabled = database ? await isReleaseNoticeEnabled(database) : true;
 
   return {
     release,
-    active: remainingMs > 0,
+    active: enabled && remainingMs > 0,
     remainingMs,
     windowMs: RELEASE_NOTICE_WINDOW_MS,
     authenticated: Boolean(userId),

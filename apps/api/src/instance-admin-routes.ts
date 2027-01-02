@@ -19,6 +19,7 @@ import { INSTANCE_SETTINGS_ID } from "./instance-settings-service";
 import { resolvePrimaryObjectStorageEncryptionKey } from "./object-storage";
 import { decryptSecret, encryptSecret } from "./secret-encryption";
 import {
+  getAnnouncementRefreshToastSeconds,
   getEditorShortcutsDefault,
   getAppShortcutsDefault,
   getInstanceSettingsRow,
@@ -257,9 +258,13 @@ export const registerInstanceAdminRoutes = (
   // --- Public endpoints (no auth): site branding for the browser shell ---
 
   app.get("/api/v1/public/announcement", async (context) => {
-    const announcement = await getPublicInstanceAnnouncement(context.env.storage.db);
+    const database = context.env.storage.db;
+    const [announcement, refreshToastSeconds] = await Promise.all([
+      getPublicInstanceAnnouncement(database),
+      getAnnouncementRefreshToastSeconds(database),
+    ]);
     context.header("cache-control", "no-store");
-    return context.json({ announcement });
+    return context.json({ announcement, refreshToastSeconds });
   });
 
   app.get("/api/v1/public/site", async (context) => {
@@ -733,6 +738,12 @@ export const registerInstanceAdminRoutes = (
       if (announcementChanged) {
         setColumn("announcement_revision", createId("ann"), "announcementRevision");
         setColumn("announcement_updated_at", isoNow(), "announcementUpdatedAt");
+      }
+      if (input.announcementRefreshToastSeconds !== undefined) {
+        setColumn("announcement_refresh_toast_seconds", input.announcementRefreshToastSeconds, "announcementRefreshToastSeconds");
+      }
+      if (input.releaseNoticeEnabled !== undefined) {
+        setColumn("release_notice_enabled", input.releaseNoticeEnabled ? 1 : 0, "releaseNoticeEnabled");
       }
 
       if (input.shareServers !== undefined || input.defaultShareServerUrl !== undefined) {

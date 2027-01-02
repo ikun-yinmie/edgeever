@@ -9,6 +9,7 @@ const load = () => import("./announcement-settings.ts");
 const valid = {
   announcementEnabled: true, announcementTitle: " Update ",
   announcementContent: " New features\nare ready. ", announcementClientVersion: "1.2.3",
+  announcementRefreshToastSeconds: 10, releaseNoticeEnabled: true,
 };
 
 describe("announcement admin draft", () => {
@@ -17,6 +18,7 @@ describe("announcement admin draft", () => {
     expect(getAnnouncementSettingsPayload({ ...valid, siteName: "Unrelated", smtpPassword: "not-to-be-sent", announcementRevision: "server-owned" })).toEqual({
       announcementEnabled: true, announcementTitle: "Update",
       announcementContent: "New features\nare ready.", announcementClientVersion: "1.2.3",
+      announcementRefreshToastSeconds: 10, releaseNoticeEnabled: true,
     });
   });
   test("allows an empty hidden draft and treats a blank target version as ordinary notice", async () => {
@@ -39,6 +41,16 @@ describe("announcement admin draft", () => {
     expect(getAnnouncementSettingsError({ ...valid, announcementContent: "x".repeat(5001) })).toBe("adminConsole.announcementContentTooLong");
     expect(getAnnouncementSettingsError({ ...valid, announcementTitle: "x".repeat(120), announcementContent: "x".repeat(5000) })).toBeNull();
   });
+  test("accepts only whole toast durations from 1 to 60 seconds", async () => {
+    const { getAnnouncementSettingsError } = await load();
+    for (const seconds of [1, 5, 10, 60]) {
+      expect(getAnnouncementSettingsError({ ...valid, announcementRefreshToastSeconds: seconds })).toBeNull();
+    }
+    for (const seconds of [0, -1, 61, 2.5, Number.NaN]) {
+      expect(getAnnouncementSettingsError({ ...valid, announcementRefreshToastSeconds: seconds }))
+        .toBe("adminConsole.announcementRefreshToastSecondsInvalid");
+    }
+  });
 });
 
 describe("announcement settings reachability and copy", () => {
@@ -50,12 +62,14 @@ describe("announcement settings reachability and copy", () => {
     expect(card).toContain("getAnnouncementSettingsPayload(draft)");
     expect(card).toContain("getAnnouncementSettingsError(draft)");
     expect(card).toContain('aria-labelledby="announcement-visible-label"');
+    expect(card).toContain('aria-labelledby="release-notice-visible-label"');
+    expect(card).toContain('id="announcement-toast-seconds"');
     expect(card).not.toContain("dangerouslySetInnerHTML");
   });
   test.each([["zh-CN", zhCN], ["en-US", enUS], ["ja", ja]])("provides announcement and admin text in %s", async (locale, catalog) => {
     const i18n = createInstance();
     await i18n.init({ lng: locale, resources: { [locale]: { translation: catalog } } });
-    for (const key of ["navAnnouncement", "announcementSection", "announcementDescription", "announcementEnabled", "announcementEnabledHint", "announcementTitle", "announcementContent", "announcementClientVersion", "announcementClientVersionHint", "announcementContentRequired", "announcementVersionInvalid", "announcementTitleTooLong", "announcementContentTooLong", "announcementPreview", "announcementPublishHint"]) {
+    for (const key of ["navAnnouncement", "announcementSection", "announcementDescription", "announcementEnabled", "announcementEnabledHint", "announcementRefreshToastSeconds", "announcementRefreshToastSecondsHint", "announcementRefreshToastSecondsInvalid", "releaseNoticeEnabled", "releaseNoticeEnabledHint", "announcementTitle", "announcementContent", "announcementClientVersion", "announcementClientVersionHint", "announcementContentRequired", "announcementVersionInvalid", "announcementTitleTooLong", "announcementContentTooLong", "announcementPreview", "announcementPublishHint"]) {
       expect(i18n.exists(`adminConsole.${key}`)).toBe(true);
     }
     for (const key of ["title", "refresh", "refreshing", "later", "retry", "blocked", "conflict", "offline", "pending", "failed", "refreshed", "upgraded", "updateClient", "clientHint", "currentClient", "close", "refreshHint", "resourceFailed"]) {
