@@ -1,14 +1,14 @@
 {
-  "version": "1.131.1",
+  "version": "1.132.0",
   "changes": {
     "en-US": [
-      "Fixed the release notice in workspaces and shared pages: a tab that already runs the deployed build no longer announces itself, and deployments sharing a version number now show their commit prefix so they can be told apart."
+      "Admins can now set how long the post-refresh \"welcome back\" toast stays visible (1–60 seconds, default 10) and switch the release notice off for the whole instance."
     ],
     "zh-CN": [
-      "修复工作区与分享页的版本更新提示：已经在运行当前部署构建的页面不再提示自身更新；版本号相同但构建不同的部署会显示提交前缀以便区分。"
+      "管理后台新增设置：可将刷新或更新后顶部“欢迎回来”提示的显示时长设为 1–60 秒（默认 10 秒），并可单独关闭全站的版本更新提示。"
     ],
     "ja": [
-      "ワークスペースと共有ページの更新通知を修正しました。すでにデプロイ済みのビルドを実行しているページでは通知を表示せず、同じバージョン番号の異なるビルドはコミット接頭辞で区別されます。"
+      "管理画面で、更新後の「おかえりなさい」トーストの表示時間を 1～60 秒（既定 10 秒）で設定できるようになり、リリース通知をインスタンス全体でオフにできるようになりました。"
     ]
   }
 }
