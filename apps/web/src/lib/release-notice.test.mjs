@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
+  formatReleaseNoticeVersions,
   hasSeenReleaseNoticeOnDevice,
+  isRunningDeployedRelease,
   markReleaseNoticeSeenOnDevice,
   releaseNoticeDeviceSeenKey,
   shouldShowReleaseNotice,
@@ -68,5 +70,45 @@ describe("release notice visibility", () => {
     expect(hasSeenReleaseNoticeOnDevice("v1.0.0:abc")).toBe(true);
     expect(hasSeenReleaseNoticeOnDevice("v1.1.0:def")).toBe(false);
     expect(values.has(releaseNoticeDeviceSeenKey("v1.0.0:abc"))).toBe(true);
+  });
+
+  test("never announces the release this tab already runs", () => {
+    const release = {
+      release: { version: "1.131.0", build: "aaaaaaaaaaaa", releaseKey: "1.131.0:aaaaaaaaaaaa", releasedAt: null },
+    };
+    const sameBuild = { version: "1.131.0", build: "aaaaaaaaaaaa" };
+    const olderBuild = { version: "1.131.0", build: "bbbbbbbbbbbb" };
+    const legacyCurrent = { version: "1.131.0", build: "local" };
+    const legacyOlder = { version: "1.130.0", build: "local" };
+    expect(isRunningDeployedRelease(release, sameBuild)).toBe(true);
+    expect(isRunningDeployedRelease(release, olderBuild)).toBe(false);
+    expect(isRunningDeployedRelease(release, legacyCurrent)).toBe(true);
+    expect(isRunningDeployedRelease(release, legacyOlder)).toBe(false);
+    expect(shouldShowReleaseNotice({
+      status: { ...status(), ...release }, surface: "workspace", deviceSeen: false, client: sameBuild,
+    })).toBe(false);
+    expect(shouldShowReleaseNotice({
+      status: { ...status(), ...release }, surface: "workspace", deviceSeen: false, client: olderBuild,
+    })).toBe(true);
+    expect(shouldShowReleaseNotice({
+      status: { ...status(), ...release }, surface: "share", deviceSeen: false, client: legacyCurrent,
+    })).toBe(false);
+    expect(shouldShowReleaseNotice({
+      status: { ...status(), ...release }, surface: "share", deviceSeen: false, client: legacyOlder,
+    })).toBe(true);
+  });
+
+  test("distinguishes builds when the version string alone cannot", () => {
+    const release = {
+      release: { version: "1.131.0", build: "bbbbbbbbbbbb", releaseKey: "1.131.0:bbbbbbbbbbbb", releasedAt: null },
+    };
+    expect(formatReleaseNoticeVersions(release, { version: "1.131.0", build: "aaaaaaaaaaaa" }))
+      .toEqual({ current: "1.131.0 (aaaaaaa)", latest: "1.131.0 (bbbbbbb)" });
+    expect(formatReleaseNoticeVersions(release, { version: "1.131.0+2", build: "aaaaaaaaaaaa" }))
+      .toEqual({ current: "1.131.0+2 (aaaaaaa)", latest: "1.131.0 (bbbbbbb)" });
+    expect(formatReleaseNoticeVersions(release, { version: "1.130.0", build: "aaaaaaaaaaaa" }))
+      .toEqual({ current: "1.130.0", latest: "1.131.0" });
+    expect(formatReleaseNoticeVersions(release, { version: "1.131.0", build: "local" }))
+      .toEqual({ current: "1.131.0", latest: "1.131.0" });
   });
 });

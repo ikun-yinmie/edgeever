@@ -74,7 +74,7 @@ test.beforeAll(async () => {
     bundle: true, write: false, format: "esm", platform: "browser", outdir: "pwa-notice-fixture", jsx: "automatic",
     define: {
       "process.env.NODE_ENV": '"development"', "import.meta.env": JSON.stringify({ DEV: false, PROD: true, BASE_URL: "/" }),
-      __EDGEEVER_APP_VERSION__: '"1.119.0"', __EDGEEVER_BUILD_ID__: '"fixture-old-build"',
+      __EDGEEVER_APP_VERSION__: '"1.119.0"', __EDGEEVER_BUILD_ID__: '"111111111111"',
       __EDGEEVER_BUILD_LABEL__: '"fixture"', __EDGEEVER_DESKTOP_BUILD__: "false", __EDGEEVER_DEVELOPMENT_PROFILE__: '""',
     },
   });
@@ -171,6 +171,43 @@ test("shows both the running version and the available instance version", async 
   await expect(notice).toContainText("最新版本");
   await expect(notice).toContainText("1.120.0");
   await expect.poll(() => state.seenPosts).toBe(1);
+  expect(errors).toEqual([]);
+  expect(unexpected).toEqual([]);
+});
+
+test("running the deployed build never shows the notice", async ({ page }) => {
+  const { errors, unexpected } = await openFixture(page, "/", {
+    status: {
+      ...defaultStatus(),
+      release: {
+        ...defaultStatus().release,
+        version: "1.119.0",
+        build: "111111111111",
+        releaseKey: "1.119.0:111111111111",
+      },
+    },
+  });
+  await page.waitForTimeout(300);
+  await expect(page.getByRole("status")).toHaveCount(0);
+  expect(errors).toEqual([]);
+  expect(unexpected).toEqual([]);
+});
+
+test("same-version deployments show the build suffix on both versions", async ({ page }) => {
+  const { errors, unexpected } = await openFixture(page, "/", {
+    status: {
+      ...defaultStatus(),
+      release: {
+        ...defaultStatus().release,
+        version: "1.119.0",
+        build: "222222222222",
+        releaseKey: "1.119.0:222222222222",
+      },
+    },
+  });
+  const notice = page.getByRole("status");
+  await expect(notice).toContainText("1.119.0 (1111111)");
+  await expect(notice).toContainText("1.119.0 (2222222)");
   expect(errors).toEqual([]);
   expect(unexpected).toEqual([]);
 });

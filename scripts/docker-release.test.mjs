@@ -81,6 +81,7 @@ describe("Docker release contract", () => {
       "bun build scripts/self-hosted-server.mjs --target=bun --format=esm --outdir=dist/self-hosted --sourcemap=none",
     );
     expect(dockerfile).toContain("RUN bun run build:web && bun run build:self-hosted");
+    expect(dockerfile).toContain("ENV GITHUB_SHA=${EDGE_EVER_BUILD_ID}");
     expect(runtimeStage).toContain(
       "COPY --from=build /app/dist/self-hosted/self-hosted-server.js ./scripts/self-hosted-server.js",
     );

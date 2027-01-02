@@ -9,6 +9,7 @@ import {
   applyAvailableServiceWorker,
 } from "@/lib/pwa-update-notice";
 import {
+  formatReleaseNoticeVersions,
   hasSeenReleaseNoticeOnDevice,
   markReleaseNoticeSeenOnDevice,
   shouldShowReleaseNotice,
@@ -19,6 +20,7 @@ import { recordAnnouncementRefresh } from "@/lib/announcement-notice";
 import { getActiveSyncScope } from "@/lib/sync-preferences";
 
 const isDesktopClient = () => typeof window !== "undefined" && window.edgeeverDesktop?.isAvailable === true;
+const runningRelease = { version: __EDGEEVER_APP_VERSION__, build: __EDGEEVER_BUILD_ID__ };
 const currentRouteKey = () =>
   typeof window === "undefined" ? "" : `${window.location.pathname}${window.location.search}${window.location.hash}`;
 
@@ -59,7 +61,7 @@ export const ReleaseUpdateNotice = ({ surface }: { surface: ReleaseNoticeSurface
     && status
     && releaseKey
     && hiddenKey !== releaseKey
-    && shouldShowReleaseNotice({ status, surface, deviceSeen }),
+    && shouldShowReleaseNotice({ status, surface, deviceSeen, client: runningRelease }),
   );
 
   useEffect(() => {
@@ -137,6 +139,7 @@ export const ReleaseUpdateNotice = ({ surface }: { surface: ReleaseNoticeSurface
 
   if (!visible || !status || !releaseKey) return null;
   const publicShare = surface === "share";
+  const versions = formatReleaseNoticeVersions(status, runningRelease);
 
   return (
     <section
@@ -159,9 +162,9 @@ export const ReleaseUpdateNotice = ({ surface }: { surface: ReleaseNoticeSurface
       </div>
       <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-slate-500">
         <dt>{t("desktopUpdate.currentVersion")}</dt>
-        <dd className="break-all">{__EDGEEVER_APP_VERSION__}</dd>
+        <dd className="break-all">{versions.current}</dd>
         <dt>{t("desktopUpdate.latestVersion")}</dt>
-        <dd className="break-all">{status.release.version}</dd>
+        <dd className="break-all">{versions.latest}</dd>
       </dl>
       <p className="mt-2 text-xs text-slate-500">{t(publicShare ? "pwa.readyDescription" : "announcement.refreshHint")}</p>
       {failure ? (

@@ -31,6 +31,10 @@ COPY docs docs
 COPY release-summary.json release-summary.json
 COPY scripts/self-hosted-config.mjs scripts/self-hosted-secrets.mjs scripts/self-hosted-server.mjs scripts/
 COPY tsconfig.json tailwind.config.ts ./
+# The web bundle embeds this commit id so the update notice can tell whether
+# the running tab already matches the deployed build.
+ARG EDGE_EVER_BUILD_ID=unknown
+ENV GITHUB_SHA=${EDGE_EVER_BUILD_ID}
 RUN bun run build:web && bun run build:self-hosted
 
 FROM oven/bun:1.4.2-alpine AS runtime
