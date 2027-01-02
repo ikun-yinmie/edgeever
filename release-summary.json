@@ -1,20 +1,14 @@
 {
-  "version": "1.131.0",
+  "version": "1.131.1",
   "changes": {
     "en-US": [
-      "When another session blocks a login on the same platform, the sign-in page shows its domain when available. You can confirm to sign out that session and continue on this device.",
-      "For three hours after a deployment, web workspaces and shared pages show an update notice once per account or per device for anonymous visitors. The workspace checks that notes are saved and synced before refreshing.",
-      "On desktop, hover over pinned or regular notes in the toolbar or context menu to see the sorting options for that group."
+      "Fixed the release notice in workspaces and shared pages: a tab that already runs the deployed build no longer announces itself, and deployments sharing a version number now show their commit prefix so they can be told apart."
     ],
     "zh-CN": [
-      "同平台登录冲突时，登录页会在可用时显示原登录域名。确认后可退出原会话并在当前设备继续登录。",
-      "新版部署后的三小时内，网页版工作区和分享页会提示更新。每个账号只提示一次，匿名访客按设备记录。刷新工作区前仍会检查保存和同步状态。",
-      "桌面端的工具栏和右键菜单将置顶笔记与普通笔记的排序选项分开显示，悬停即可展开对应子菜单。"
+      "修复工作区与分享页的版本更新提示：已经在运行当前部署构建的页面不再提示自身更新；版本号相同但构建不同的部署会显示提交前缀以便区分。"
     ],
     "ja": [
-      "同じプラットフォームでログインが競合した場合、取得できれば元のドメインを表示します。確認すると元のセッションからログアウトし、この端末でログインを続けられます。",
-      "新版の導入後3時間、ウェブのワークスペースと共有ページにアカウントごとに一度だけ更新通知を表示します。匿名の訪問者は端末ごとに記録し、ワークスペースの再読み込み前には保存と同期の状態を確認します。",
-      "デスクトップでは、ツールバーと右クリックメニューでピン留めしたノートと通常のノートの並び替えを分けました。各項目にポインターを合わせると選択肢が開きます。"
+      "ワークスペースと共有ページの更新通知を修正しました。すでにデプロイ済みのビルドを実行しているページでは通知を表示せず、同じバージョン番号の異なるビルドはコミット接頭辞で区別されます。"
     ]
   }
 }
